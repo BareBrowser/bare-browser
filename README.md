@@ -31,6 +31,9 @@ work, and uBlock Origin comes installed.
 - Find Settings grouped into Your Browser, Preferences & tools and Bare. Pick an app icon (Light,
   Dark or Retro), let the System theme use true black, and make pages fit the phone's width while
   keeping the user agent you chose.
+- Keep a user-agent preset and use Bare's Default user agent for selected domains. Open Developer
+  options, choose **Sites that use the Default user agent**, and enter one domain per line. Restart
+  Bare to apply the list.
 - Manage extensions on a phone-sized page that shows each one's version and status, with switches
   for Enabled and Allow in Incognito, Install CRX, Load unpacked and Update all. Bare offers to
   install a `.crx` when it finishes downloading, and the Chrome Web Store is laid out as a phone

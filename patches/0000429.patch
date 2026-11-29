@@ -1,0 +1,528 @@
+diff --git a/chrome/android/java/res/xml/developer_preferences.xml b/chrome/android/java/res/xml/developer_preferences.xml
+index 5f1665d2bddedb3b8a54a7b607c074e2aca3b6d2..a122ea8383bc91b02f1bf2096f9b78266648fb7f 100644
+--- a/chrome/android/java/res/xml/developer_preferences.xml
++++ b/chrome/android/java/res/xml/developer_preferences.xml
+@@ -20,6 +20,10 @@ found in the LICENSE file.
+         android:persistent="false"
+         android:title="@string/bare_user_agent_fit_title"
+         android:summary="@string/bare_user_agent_fit_summary" />
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:key="user_agent_default_sites"
++        android:title="@string/bare_user_agent_default_sites_title"
++        android:summary="@string/bare_user_agent_default_sites_summary" />
+     <org.chromium.components.browser_ui.settings.TextMessagePreference
+         android:key="user_agent_note"
+         android:title="@string/bare_user_agent_note"
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tracing/settings/DeveloperSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/tracing/settings/DeveloperSettings.java
+index deb014d7d82b337f86a9a02a5e0570a060fc63cf..623afa753b29e87067522ab549d32376713dfb69 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tracing/settings/DeveloperSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tracing/settings/DeveloperSettings.java
+@@ -42,6 +42,7 @@ public class DeveloperSettings extends ChromeBaseSettingsFragment
+         implements EmbeddableSettingsPage {
+     private static final String UI_PREF_BETA_STABLE_HINT = "beta_stable_hint";
+     private static final String UI_PREF_USER_AGENT = "user_agent";
++    private static final String UI_PREF_USER_AGENT_DEFAULT_SITES = "user_agent_default_sites";
+     private static final String UI_PREF_USER_AGENT_FIT = "user_agent_fit_phone";
+ 
+     // Non-translated strings:
+@@ -89,6 +90,15 @@ public class DeveloperSettings extends ChromeBaseSettingsFragment
+         }
+         updateUserAgentSummary();
+ 
++        Preference defaultSites = findPreference(UI_PREF_USER_AGENT_DEFAULT_SITES);
++        if (defaultSites != null) {
++            defaultSites.setOnPreferenceClickListener(
++                    preference -> {
++                        showDefaultUserAgentSites();
++                        return true;
++                    });
++        }
++
+         ChromeSwitchPreference fit = findPreference(UI_PREF_USER_AGENT_FIT);
+         if (fit != null) {
+             fit.setChecked(UserAgentPresets.isFitPhoneSaved());
+@@ -142,6 +152,42 @@ public class DeveloperSettings extends ChromeBaseSettingsFragment
+                 .show();
+     }
+ 
++    private void showDefaultUserAgentSites() {
++        Context context = requireContext();
++        EditText input = new EditText(context);
++        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
++        input.setHint(R.string.bare_user_agent_default_sites_hint);
++        String saved = UserAgentPresets.getSavedDefaultSites();
++        input.setText(saved.replace(',', '\n'));
++        FrameLayout container = new FrameLayout(context);
++        int padding =
++                context.getResources().getDimensionPixelSize(R.dimen.dialog_padding_sides);
++        container.setPadding(padding, 0, padding, 0);
++        container.addView(input);
++        AlertDialog dialog =
++                new AlertDialog.Builder(context, R.style.ThemeOverlay_BrowserUI_AlertDialog)
++                        .setTitle(R.string.bare_user_agent_default_sites_title)
++                        .setView(container)
++                        .setPositiveButton(android.R.string.ok, null)
++                        .setNegativeButton(android.R.string.cancel, null)
++                        .show();
++        dialog.getButton(AlertDialog.BUTTON_POSITIVE)
++                .setOnClickListener(
++                        view -> {
++                            String sites =
++                                    UserAgentPresets.parseDefaultSites(input.getText().toString());
++                            if (sites == null) {
++                                input.setError(
++                                        getString(R.string.bare_user_agent_default_sites_invalid));
++                                return;
++                            }
++                            dialog.dismiss();
++                            if (sites.equals(saved)) return;
++                            UserAgentPresets.saveDefaultSites(sites);
++                            if (UserAgentPresets.isActive()) showUserAgentRestartDialog();
++                        });
++    }
++
+     private void showCustomUserAgentDialog() {
+         Context context = requireContext();
+         EditText input = new EditText(context);
+@@ -182,7 +228,10 @@ public class DeveloperSettings extends ChromeBaseSettingsFragment
+                         && (!id.equals(UserAgentPresets.CUSTOM)
+                                 || UserAgentPresets.getSavedCustom()
+                                         .equals(UserAgentPresets.getActiveCustom()));
+-        if (matchesRunning) return;
++        if (!matchesRunning) showUserAgentRestartDialog();
++    }
++
++    private void showUserAgentRestartDialog() {
+         new AlertDialog.Builder(requireContext(), R.style.ThemeOverlay_BrowserUI_AlertDialog)
+                 .setMessage(R.string.bare_user_agent_restart_message)
+                 .setPositiveButton(
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tracing/settings/UserAgentPresets.java b/chrome/android/java/src/org/chromium/chrome/browser/tracing/settings/UserAgentPresets.java
+index 67a684dde1a37091236e4058c10c1f22394ca95a..571c38782812ea178923d373ad12bd17be05d9c6 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tracing/settings/UserAgentPresets.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tracing/settings/UserAgentPresets.java
+@@ -14,6 +14,11 @@ import org.chromium.chrome.R;
+ import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
+ import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+ 
++import java.net.IDN;
++import java.util.LinkedHashSet;
++import java.util.Locale;
++import java.util.Set;
++
+ /**
+  * The user agents offered in Developer options. The saved choice is passed to native code as a
+  * switch before it starts, so a change applies after a restart.
+@@ -25,6 +30,8 @@ public final class UserAgentPresets {
+ 
+     public static final String SWITCH_CUSTOM = "bare-user-agent-custom";
+ 
++    private static final String SWITCH_DEFAULT_SITES = "bare-user-agent-default-sites";
++
+     /** Read by content/browser/web_contents/web_contents_impl.cc under the same name. */
+     public static final String SWITCH_FIT_PHONE = "bare-user-agent-fit-phone";
+ 
+@@ -75,6 +82,10 @@ public final class UserAgentPresets {
+             commandLine.appendSwitchWithValue(SWITCH_CUSTOM, custom);
+         }
+         commandLine.appendSwitchWithValue(SWITCH_PRESET, id);
++        String defaultSites = getSavedDefaultSites();
++        if (!defaultSites.isEmpty()) {
++            commandLine.appendSwitchWithValue(SWITCH_DEFAULT_SITES, defaultSites);
++        }
+         if (isFitPhoneSaved()) commandLine.appendSwitch(SWITCH_FIT_PHONE);
+     }
+ 
+@@ -126,6 +137,35 @@ public final class UserAgentPresets {
+         }
+     }
+ 
++    static String getSavedDefaultSites() {
++        String sites =
++                ChromeSharedPreferences.getInstance()
++                        .readString(ChromePreferenceKeys.BARE_USER_AGENT_DEFAULT_SITES, "");
++        return sites == null ? "" : sites;
++    }
++
++    static void saveDefaultSites(String sites) {
++        ChromeSharedPreferences.getInstance()
++                .writeString(ChromePreferenceKeys.BARE_USER_AGENT_DEFAULT_SITES, sites);
++    }
++
++    static @Nullable String parseDefaultSites(String input) {
++        Set<String> sites = new LinkedHashSet<>();
++        for (String line : input.split("\\R")) {
++            String site = line.trim();
++            if (site.isEmpty()) continue;
++            try {
++                site = IDN.toASCII(site, IDN.USE_STD3_ASCII_RULES).toLowerCase(Locale.ROOT);
++            } catch (IllegalArgumentException e) {
++                return null;
++            }
++            if (site.endsWith(".")) site = site.substring(0, site.length() - 1);
++            if (!site.contains(".") || site.length() > 253) return null;
++            sites.add(site);
++        }
++        return String.join(",", sites);
++    }
++
+     static int indexOf(String id) {
+         for (int i = 0; i < IDS.length; i++) {
+             if (IDS[i].equals(id)) return i;
+diff --git a/chrome/browser/content_settings/BUILD.gn b/chrome/browser/content_settings/BUILD.gn
+index 12fb8ea14390a61dd0f55d3c165c767a9aab981c..001ada21e4c601f275b14bcca224937c9b950926 100644
+--- a/chrome/browser/content_settings/BUILD.gn
++++ b/chrome/browser/content_settings/BUILD.gn
+@@ -42,7 +42,10 @@ source_set("content_settings") {
+       "javascript_optimizer_provider_android.h",
+       "request_desktop_site_web_contents_observer_android.h",
+     ]
+-    public_deps += [ "//chrome/browser/preferences:android" ]
++    public_deps += [
++      "//chrome/browser/preferences:android",
++      "//third_party/blink/public/common:headers",
++    ]
+   } else {
+     sources += [
+       "generated_cookie_prefs.h",
+diff --git a/chrome/browser/content_settings/request_desktop_site_web_contents_observer_android.cc b/chrome/browser/content_settings/request_desktop_site_web_contents_observer_android.cc
+index 2a6d5d27d1f0927dbfa2f2037b1c85067fa2ac72..bcc5ab8aaa2545b9beeddf5621aeff3905d1f5bf 100644
+--- a/chrome/browser/content_settings/request_desktop_site_web_contents_observer_android.cc
++++ b/chrome/browser/content_settings/request_desktop_site_web_contents_observer_android.cc
+@@ -28,6 +28,7 @@
+ #include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/web_contents.h"
+ #include "content/public/common/isolated_world_ids.h"
+ #include "content/public/common/content_features.h"
+ #include "services/metrics/public/cpp/ukm_builders.h"
+@@ -103,16 +104,19 @@ void RequestDesktopSiteWebContentsObserverAndroid::DidStartNavigation(
+ 
+   desktop_mode |= ShouldRequestDesktopWebStore(host_content_settings_map_, url);
+ 
+-  // With a user-agent preset from Developer options the preset decides, and
+-  // only the store rule above still applies.
++  // A preset takes precedence over desktop mode outside the Web Store.
++  // A site exception can use Bare's default identity instead.
++  bool siteUserAgentApplied = false;
+   if (embedder_support::IsUserAgentPresetActive()) {
+     desktop_mode = ShouldRequestDesktopWebStore(host_content_settings_map_, url);
++    siteUserAgentApplied =
++        applyPresetSiteUserAgent(navigation_handle, desktop_mode);
+   }
+ 
+   // Override UA for renderer initiated navigation only. UA override for browser
+   // initiated navigation is handled on Java side. This is to workaround known
+   // issues crbug.com/40801643 and crbug.com/40799177.
+-  if (navigation_handle->IsRendererInitiated()) {
++  if (navigation_handle->IsRendererInitiated() && !siteUserAgentApplied) {
+     navigation_handle->SetIsOverridingUserAgent(desktop_mode);
+   }
+ 
+@@ -135,6 +139,70 @@ void RequestDesktopSiteWebContentsObserverAndroid::DidStartNavigation(
+       .Record(ukm::UkmRecorder::Get());
+ }
+ 
++void RequestDesktopSiteWebContentsObserverAndroid::DidRedirectNavigation(
++    content::NavigationHandle* navigation_handle) {
++  if (embedder_support::IsUserAgentPresetActive()) {
++    applyPresetSiteUserAgent(
++        navigation_handle, ShouldRequestDesktopWebStore(
++                               host_content_settings_map_,
++                               navigation_handle->GetURL()));
++  }
++}
++
++void RequestDesktopSiteWebContentsObserverAndroid::DidFinishNavigation(
++    content::NavigationHandle* navigation_handle) {
++  if (siteUserAgentNavigationId != navigation_handle->GetNavigationId()) {
++    return;
++  }
++  siteUserAgentNavigationId.reset();
++  if (!navigation_handle->HasCommitted()) {
++    const GURL& url = web_contents()->GetLastCommittedURL();
++    updateSiteUserAgentOverride(
++        url, ShouldRequestDesktopWebStore(host_content_settings_map_, url));
++  }
++}
++
++bool RequestDesktopSiteWebContentsObserverAndroid::applyPresetSiteUserAgent(
++    content::NavigationHandle* navigationHandle,
++    bool desktopSite) {
++  if (!navigationHandle->IsInPrimaryMainFrame() ||
++      navigationHandle->IsSameDocument() ||
++      !updateSiteUserAgentOverride(navigationHandle->GetURL(), desktopSite)) {
++    return false;
++  }
++
++  siteUserAgentNavigationId = navigationHandle->GetNavigationId();
++  navigationHandle->SetIsOverridingUserAgent(
++      desktopSite || desktopUserAgentBeforeException.has_value());
++  return true;
++}
++
++bool RequestDesktopSiteWebContentsObserverAndroid::updateSiteUserAgentOverride(
++    const GURL& url,
++    bool desktopSite) {
++  if (!desktopSite && url.SchemeIsHTTPOrHTTPS() &&
++      embedder_support::shouldUseDefaultUserAgentForHost(url.host_piece())) {
++    if (!desktopUserAgentBeforeException) {
++      desktopUserAgentBeforeException = web_contents()->GetUserAgentOverride();
++      blink::UserAgentOverride defaultUa;
++      defaultUa.ua_string_override = embedder_support::getDefaultUserAgent();
++      defaultUa.ua_metadata_override =
++          embedder_support::GetDefaultUserAgentMetadata();
++      web_contents()->SetUserAgentOverride(defaultUa,
++                                          /*override_in_new_tabs=*/false);
++    }
++    return true;
++  }
++
++  if (!desktopUserAgentBeforeException) {
++    return false;
++  }
++  web_contents()->SetUserAgentOverride(*desktopUserAgentBeforeException,
++                                      /*override_in_new_tabs=*/false);
++  desktopUserAgentBeforeException.reset();
++  return true;
++}
++
+ namespace {
+ 
+ // Gives the Chrome Web Store a phone-first view.
+diff --git a/chrome/browser/content_settings/request_desktop_site_web_contents_observer_android.h b/chrome/browser/content_settings/request_desktop_site_web_contents_observer_android.h
+index ea9a1620729f490c780d5bcbbf9715aac517de0f..6d97b967f1fa790926575a141319227ad4f171ec 100644
+--- a/chrome/browser/content_settings/request_desktop_site_web_contents_observer_android.h
++++ b/chrome/browser/content_settings/request_desktop_site_web_contents_observer_android.h
+@@ -5,9 +5,13 @@
+ #ifndef CHROME_BROWSER_CONTENT_SETTINGS_REQUEST_DESKTOP_SITE_WEB_CONTENTS_OBSERVER_ANDROID_H_
+ #define CHROME_BROWSER_CONTENT_SETTINGS_REQUEST_DESKTOP_SITE_WEB_CONTENTS_OBSERVER_ANDROID_H_
+ 
++#include <cstdint>
++#include <optional>
++
+ #include "components/content_settings/core/browser/host_content_settings_map.h"
+ #include "content/public/browser/web_contents_observer.h"
+ #include "content/public/browser/web_contents_user_data.h"
++#include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
+ 
+ // This observer is Android-specific and intercepts each navigation on the main
+ // frame. For sites configured so, it overrides the user agent to request the
+@@ -28,6 +32,10 @@ class RequestDesktopSiteWebContentsObserverAndroid
+   // content::WebContentsObserver implementation.
+   void DidStartNavigation(
+       content::NavigationHandle* navigation_handle) override;
++  void DidRedirectNavigation(
++      content::NavigationHandle* navigation_handle) override;
++  void DidFinishNavigation(
++      content::NavigationHandle* navigation_handle) override;
+   void DOMContentLoaded(content::RenderFrameHost* render_frame_host) override;
+ 
+   // The Chrome Web Store shows its install button only to a desktop user
+@@ -51,6 +59,12 @@ class RequestDesktopSiteWebContentsObserverAndroid
+   // Determines if desktop mode should be allowed based on external display
+   // conditions and OEM allowlist.
+   bool ShouldAllowOnExternalDisplay(bool is_global_setting);
++  bool applyPresetSiteUserAgent(content::NavigationHandle* navigationHandle,
++                                bool desktopSite);
++  bool updateSiteUserAgentOverride(const GURL& url, bool desktopSite);
++  std::optional<int64_t> siteUserAgentNavigationId;
++  std::optional<blink::UserAgentOverride> desktopUserAgentBeforeException;
++
+   raw_ptr<HostContentSettingsMap> host_content_settings_map_;
+   raw_ptr<PrefService> pref_service_;
+ 
+diff --git a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
+index 1dc8781dc3c8c33a503547ddd1a2a87bdf79ec1d..20e488db079772c2e75b70be2a8a3bee84df0612 100644
+--- a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
++++ b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
+@@ -522,6 +522,9 @@ public final class ChromePreferenceKeys {
+     /** De-Googled build: the user agent string typed under Other in Developer options. */
+     public static final String BARE_USER_AGENT_CUSTOM = "Bare.UserAgent.Custom";
+ 
++    /** Domains that use the default user agent while a preset is active. */
++    public static final String BARE_USER_AGENT_DEFAULT_SITES = "Bare.UserAgent.DefaultSites";
++
+     /**
+      * Whether a chosen user agent is kept to the phone's own width instead of the page's default
+      * wide viewport. Passed to native code as a switch at startup.
+@@ -1518,6 +1521,7 @@ public final class ChromePreferenceKeys {
+                 DOWNLOAD_USE_EXTERNAL_DOWNLOAD_MANAGER,
+                 DOWNLOAD_EXTERNAL_SEND_SIGN_IN,
+                 BARE_USER_AGENT_CUSTOM,
++                BARE_USER_AGENT_DEFAULT_SITES,
+                 BARE_USER_AGENT_FIT_PHONE,
+                 BARE_APP_MENU_HIDDEN_ITEMS,
+                 BARE_INCOGNITO_BIOMETRIC_ONLY,
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 160d514b648e32a6bbd96c58926980f4b5a16fe2..f7955502fb1d26d4f418c748483d4635e2ab5223 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -1217,6 +1217,18 @@ For example, some websites may respond to this request by showing you ads that a
+       <message name="IDS_BARE_CLEAR_ON_EXIT_HEADER" desc="Explanation at the top of the Clear on exit screen.">
+         Exit closes Bare. Anything selected here is deleted first. With more than one window open, Exit closes this window. Bookmarks, extensions and settings are never deleted.
+       </message>
++      <message name="IDS_BARE_USER_AGENT_DEFAULT_SITES_TITLE" desc="Developer options row that lists sites that use the browser's default user agent.">
++        Sites that use the Default user agent
++      </message>
++      <message name="IDS_BARE_USER_AGENT_DEFAULT_SITES_SUMMARY" desc="Explanation for the list of sites that use the default user agent.">
++        Use Bare’s normal user agent on these sites and their subdomains. Applies after a restart.
++      </message>
++      <message name="IDS_BARE_USER_AGENT_DEFAULT_SITES_HINT" desc="Hint for entering domain names.">
++        Enter one domain per line
++      </message>
++      <message name="IDS_BARE_USER_AGENT_DEFAULT_SITES_INVALID" desc="Error when the entry is not a domain name.">
++        Enter domain names only, such as example.com.
++      </message>
+       <message name="IDS_BARE_USER_AGENT_TITLE" desc="Title of the Developer options row that picks which browser Bare identifies as. [CHAR_LIMIT=32]">
+         User agent
+       </message>
+diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedder_support/user_agent_utils.cc
+index a6127b839a67a6b5165138b746a32f42a8ba7790..66dae84084cc69ff02909016e853b27ca04e5d75 100644
+--- a/components/embedder_support/user_agent_utils.cc
++++ b/components/embedder_support/user_agent_utils.cc
+@@ -20,6 +20,7 @@
+ #include "base/no_destructor.h"
+ #include "base/strings/strcat.h"
+ #include "base/strings/string_number_conversions.h"
++#include "base/strings/string_split.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/system/sys_info.h"
+@@ -624,6 +625,31 @@ std::string GetUserAgent() {
+   return GetUserAgentInternal();
+ }
+ 
++std::string getDefaultUserAgent() {
++  return GetUserAgentInternal();
++}
++
++bool shouldUseDefaultUserAgentForHost(std::string_view host) {
++  if (host.empty() || !IsUserAgentPresetActive()) {
++    return false;
++  }
++  if (host.ends_with('.')) {
++    host.remove_suffix(1);
++  }
++  const std::string sites =
++      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++          "bare-user-agent-default-sites");
++  for (std::string_view site : base::SplitStringPiece(
++           sites, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
++    if (host == site ||
++        (host.size() > site.size() && host.ends_with(site) &&
++         host[host.size() - site.size() - 1] == '.')) {
++      return true;
++    }
++  }
++  return false;
++}
++
+ bool IsUserAgentPresetActive() {
+   return !GetUserAgentFromCommandLine().has_value() &&
+          GetUserAgentPreset().has_value();
+diff --git a/components/embedder_support/user_agent_utils.h b/components/embedder_support/user_agent_utils.h
+index 78cee80fea78070b575902cc920ef17b52bf135a..b8a482f525fb3fb0fe20776905a71115fab4a8ba 100644
+--- a/components/embedder_support/user_agent_utils.h
++++ b/components/embedder_support/user_agent_utils.h
+@@ -7,6 +7,7 @@
+ 
+ #include <optional>
+ #include <string>
++#include <string_view>
+ 
+ #include "build/build_config.h"
+ #include "third_party/blink/public/common/user_agent/user_agent_brand_version_type.h"
+@@ -34,6 +35,12 @@ std::optional<std::string> GetUserAgentFromCommandLine();
+ // User-Agent reduction phase features.
+ std::string GetUserAgent();
+ 
++// The browser's normal user agent before applying any command-line override.
++std::string getDefaultUserAgent();
++
++// Whether an active preset has an exception for this canonical host.
++bool shouldUseDefaultUserAgentForHost(std::string_view host);
++
+ // Return UserAgentMetadata, `only_low_entropy_ch` indicates whether only
+ // populate the low entropy client hints.
+ blink::UserAgentMetadata GetUserAgentMetadata(bool only_low_entropy_ch = false);
+diff --git a/components/embedder_support/user_agent_utils_unittest.cc b/components/embedder_support/user_agent_utils_unittest.cc
+index 55e50ab9e0ecfbf0bfdfce482c67317c747abb15..b4527cbb05e78a8f89ed3fe87c3cb082fe567a4a 100644
+--- a/components/embedder_support/user_agent_utils_unittest.cc
++++ b/components/embedder_support/user_agent_utils_unittest.cc
+@@ -301,6 +301,25 @@ TEST_F(UserAgentUtilsTest, UserAgentStringFull) {
+   { VerifyGetUserAgentFunctions(); }
+ }
+ 
++TEST_F(UserAgentUtilsTest, BareDefaultUserAgentSites) {
++  base::test::ScopedCommandLine scoped_command_line;
++  auto* command_line = scoped_command_line.GetProcessCommandLine();
++  const std::string defaultAgent = GetUserAgent();
++  command_line->AppendSwitchASCII("bare-user-agent-default-sites",
++                                  "example.com,example.org");
++  EXPECT_FALSE(shouldUseDefaultUserAgentForHost("example.com"));
++
++  command_line->AppendSwitchASCII("bare-user-agent-preset", "safari-iphone");
++  EXPECT_EQ(getDefaultUserAgent(), defaultAgent);
++  EXPECT_NE(GetUserAgent(), defaultAgent);
++  EXPECT_TRUE(shouldUseDefaultUserAgentForHost("example.com"));
++  EXPECT_TRUE(shouldUseDefaultUserAgentForHost("www.example.com"));
++  EXPECT_TRUE(shouldUseDefaultUserAgentForHost("example.org."));
++  EXPECT_FALSE(shouldUseDefaultUserAgentForHost("otherexample.com"));
++  EXPECT_FALSE(shouldUseDefaultUserAgentForHost("example.com.example.net"));
++  EXPECT_FALSE(shouldUseDefaultUserAgentForHost(""));
++}
++
+ TEST_F(UserAgentUtilsTest, UserAgentMetadata) {
+   auto metadata = GetUserAgentMetadata();
+ 
+diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
+index 5749c08549141d1506c27053387207fc674f7ccf..8acee6274644bce460e2b301f9d6dd4a18d99719 100644
+--- a/content/browser/renderer_host/navigation_request.cc
++++ b/content/browser/renderer_host/navigation_request.cc
+@@ -9357,6 +9357,8 @@ void NavigationRequest::OnWillRedirectRequestProcessed(
+       // WebView can avoid the synchronous deletion case.
+ #if BUILDFLAG(IS_ANDROID)
+       base::WeakPtr<NavigationRequest> this_ptr(weak_factory_.GetWeakPtr());
++      const bool saved_ua_change_requires_reload = ua_change_requires_reload_;
++      ua_change_requires_reload_ = false;
+ #else
+       CHECK(is_safe_to_delete_);
+       base::AutoReset<bool> resetter(&is_safe_to_delete_, false);
+@@ -9367,6 +9369,7 @@ void NavigationRequest::OnWillRedirectRequestProcessed(
+         // The NavigationRequest was deleted during the above call.
+         return;
+       }
++      ua_change_requires_reload_ = saved_ua_change_requires_reload;
+ #endif
+     }
+   } else {
+@@ -11343,9 +11346,13 @@ void NavigationRequest::SetIsOverridingUserAgent(bool override_ua) {
+     return;
+   }
+ 
+-  // This code assumes it is only called from DidStartNavigation().
+-  CHECK(!ua_change_requires_reload_);
++  if (state_ == WILL_REDIRECT_REQUEST) {
++    // OnRedirectChecksComplete() will rebuild UA and client hint headers.
++    commit_params_->is_overriding_user_agent = override_ua;
++    return;
++  }
+ 
++  CHECK(!ua_change_requires_reload_);
+   commit_params_->is_overriding_user_agent = override_ua;
+   // The new document, created by this navigation, will be honoring the new
+   // value. It will be reflected into its NavigationEntry's when committing the
+diff --git a/content/public/browser/navigation_handle.h b/content/public/browser/navigation_handle.h
+index 4fc105d0cfaa9ae02137c6e0955e0946debc5441..d77810cf3fe0e630857c68f7b1e79eb7830cdf44 100644
+--- a/content/public/browser/navigation_handle.h
++++ b/content/public/browser/navigation_handle.h
+@@ -730,7 +730,7 @@ class CONTENT_EXPORT NavigationHandle : public base::SupportsUserData {
+       const std::vector<std::string>& trials) = 0;
+ 
+   // Store whether or not we're overriding the user agent. This may only be
+-  // called from DidStartNavigation().
++  // called from DidStartNavigation() or DidRedirectNavigation().
+   virtual void SetIsOverridingUserAgent(bool override_ua) = 0;
+ 
+   // Suppress any errors during a navigation and behave as if the user cancelled
