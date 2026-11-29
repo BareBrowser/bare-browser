@@ -1,8 +1,44 @@
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareVerticalTabsDrawer.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareVerticalTabsDrawer.java
-index ac7ff542684..8e6026d40a2 100644
+index ac7ff542684..e86c78ec362 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareVerticalTabsDrawer.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareVerticalTabsDrawer.java
-@@ -611,8 +611,11 @@ public final class BareVerticalTabsDrawer {
+@@ -239,6 +239,7 @@ public final class BareVerticalTabsDrawer {
+         mScrollToSelected = true;
+         mSnapNext = true;
+         refresh();
++        captureCurrentTabPicture(selector);
+         // The window's insets are read directly: a parent in the activity may already have used
+         // them up by the time they would reach this view.
+         WindowInsets windowInsets = mActivity.getWindow().getDecorView().getRootWindowInsets();
+@@ -257,6 +258,27 @@ public final class BareVerticalTabsDrawer {
+         }
+     }
+ 
++    /**
++     * The picture of a tab is saved when it is left, so the tab on screen has none yet. Saves it
++     * now and draws its card again once it is there. Incognito tabs are not saved: their
++     * pictures would end up in storage.
++     */
++    private void captureCurrentTabPicture(TabModelSelector selector) {
++        Tab current = selector.getCurrentTab();
++        TabContentManager content = mContentSupplier.get();
++        if (current == null || content == null || current.isIncognito() || current.isClosing()) {
++            return;
++        }
++        int tabId = current.getId();
++        content.cacheTabThumbnailWithCallback(
++                current,
++                /* returnBitmap= */ false,
++                bitmap -> {
++                    TabAdapter adapter = mAdapter;
++                    if (mOpen && adapter != null) adapter.rebindTab(tabId);
++                });
++    }
++
+     public void close() {
+         if (!mOpen) return;
+         mOpen = false;
+@@ -611,8 +633,11 @@ public final class BareVerticalTabsDrawer {
          if (panel == null) return;
          panel.setSide(mSide);
          // Opening from the right, the panel is drawn the other way round: its header, its rows and
@@ -16,7 +52,7 @@ index ac7ff542684..8e6026d40a2 100644
          if (mToggle != null) {
              mToggle.setImageResource(
                      onRight
-@@ -620,7 +623,7 @@ public final class BareVerticalTabsDrawer {
+@@ -620,7 +645,7 @@ public final class BareVerticalTabsDrawer {
                              : R.drawable.ic_bare_vertical_tabs);
          }
          FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) panel.getLayoutParams();
@@ -25,6 +61,64 @@ index ac7ff542684..8e6026d40a2 100644
          if (params.gravity != gravity) {
              params.gravity = gravity;
              panel.setLayoutParams(params);
+@@ -876,13 +901,38 @@ public final class BareVerticalTabsDrawer {
+                     if (fromBottom) layoutManager.scrollToPositionWithOffset(tabs.size() - 1, 0);
+                 } else {
+                     // Opens on the tab being viewed, about halfway down, however many are open.
++                    // It is placed before the first frame, not after it, so the cards never
++                    // visibly run down to it: now when the list has a size, otherwise as soon as
++                    // its first layout gives it one, which is still ahead of the first draw.
+                     RecyclerView list = mList;
+                     if (list != null) {
+-                        list.post(
++                        Runnable place =
+                                 () ->
+                                         layoutManager.scrollToPositionWithOffset(
+                                                 position,
+-                                                Math.max(0, list.getHeight() / 2 - dp(120))));
++                                                Math.max(0, list.getHeight() / 2 - dp(120)));
++                        if (list.getHeight() > 0) {
++                            place.run();
++                        } else {
++                            list.addOnLayoutChangeListener(
++                                    new View.OnLayoutChangeListener() {
++                                        @Override
++                                        public void onLayoutChange(
++                                                View v,
++                                                int l,
++                                                int t,
++                                                int r,
++                                                int b,
++                                                int ol,
++                                                int ot,
++                                                int or,
++                                                int ob) {
++                                            if (b - t <= 0) return;
++                                            v.removeOnLayoutChangeListener(this);
++                                            place.run();
++                                        }
++                                    });
++                        }
+                     }
+                 }
+             }
+@@ -1212,6 +1262,16 @@ public final class BareVerticalTabsDrawer {
+         private List<Tab> mTabs = new ArrayList<>();
+         private int mSelectedId = -1;
+ 
++        /** Draws the card of one tab again, for instance when its picture has just been saved. */
++        void rebindTab(int tabId) {
++            for (int i = 0; i < mTabs.size(); i++) {
++                if (mTabs.get(i).getId() == tabId) {
++                    notifyItemChanged(i, REBIND);
++                    return;
++                }
++            }
++        }
++
+         void submit(List<Tab> tabs, int selectedId, boolean animate) {
+             List<Tab> old = mTabs;
+             int oldSelectedId = mSelectedId;
 diff --git a/chrome/browser/ui/android/appmenu/internal/java/src/org/chromium/chrome/browser/ui/appmenu/AppMenu.java b/chrome/browser/ui/android/appmenu/internal/java/src/org/chromium/chrome/browser/ui/appmenu/AppMenu.java
 index b6f8fbf5504..ecb785854ad 100644
 --- a/chrome/browser/ui/android/appmenu/internal/java/src/org/chromium/chrome/browser/ui/appmenu/AppMenu.java

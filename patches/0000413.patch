@@ -1,12 +1,18 @@
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
-index baf221f9260..ce21c0bb782 100644
+index baf221f9260..8eb5586164b 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
-@@ -1278,6 +1278,7 @@ public class ToolbarManager
+@@ -1278,6 +1278,13 @@ public class ToolbarManager
                  mProgressBarContainer.findViewById(R.id.toolbar_progress_bar);
          progressBar.setAnimatingView(
                  mProgressBarContainer.findViewById(R.id.progress_bar_animating_view));
-+        if (!mIsCustomTab && mToolbarLayout instanceof ToolbarPhone) progressBar.useBareLine();
++        // The wide (tablet) toolbar draws the same pill, so it takes the same line, with the old bar
++        // and its white sweep left out.
++        if (!mIsCustomTab
++                && (mToolbarLayout instanceof ToolbarPhone
++                        || mToolbarLayout instanceof ToolbarTablet)) {
++            progressBar.useBareLine();
++        }
          mBrowserControlsSizer.addObserver(progressBar);
          mToolbarProgressBarLayer =
                  new ToolbarProgressBarLayer(
@@ -87,7 +93,7 @@ index f4e024d177e..9f0b7ef8b1c 100644
          if (!mFocused) {
              mCurrentInputCanBeWrapped = false;
 diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/ToolbarProgressBar.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/ToolbarProgressBar.java
-index 6ddd0b7e4d6..f34eef7affc 100644
+index 6ddd0b7e4d6..bf90b405a4d 100644
 --- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/ToolbarProgressBar.java
 +++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/ToolbarProgressBar.java
 @@ -28,6 +28,7 @@ import org.chromium.chrome.browser.flags.ChromeFeatureList;
@@ -108,7 +114,24 @@ index 6ddd0b7e4d6..f34eef7affc 100644
      /** The target progress the smooth animation should move to (when animating smoothly). */
      private float mTargetProgress;
  
-@@ -299,7 +303,37 @@ public class ToolbarProgressBar extends ClipDrawableProgressBar
+@@ -125,12 +129,14 @@ public class ToolbarProgressBar extends ClipDrawableProgressBar
+                                                 - getDrawable().getBounds().left);
+                         mAnimatingView.update(getProgress() * width);
+ 
+-                        if (shouldAnimateCompositedLayer()
++                        if (!mBareLine
++                                && shouldAnimateCompositedLayer()
+                                 && ChromeFeatureList.sAndroidApb144Patch1.isEnabled()
+                                 && getDesiredAndroidVisibility() == VISIBLE) {
+                             mAnimatingView.setVisibility(VISIBLE);
+                         }
+-                        mAnimatingView.startAnimation();
++                        // Bare: the pill draws the progress; the sweep stays hidden.
++                        if (!mBareLine) mAnimatingView.startAnimation();
+                     }
+                 }
+             };
+@@ -299,7 +305,45 @@ public class ToolbarProgressBar extends ClipDrawableProgressBar
      @Override
      public void setAlpha(float alpha) {
          super.setAlpha(alpha);
@@ -123,7 +146,10 @@ index 6ddd0b7e4d6..f34eef7affc 100644
 +     */
 +    public void useBareLine() {
 +        mBareLine = true;
-+        if (mAnimatingView != null) mAnimatingView.setAlpha(0f);
++        if (mAnimatingView != null) {
++            mAnimatingView.setAlpha(0f);
++            mAnimatingView.setVisibility(GONE);
++        }
 +    }
 +
 +    /** Bare: the bar the compositor draws above the address bar is as empty as the view. */
@@ -135,6 +161,11 @@ index 6ddd0b7e4d6..f34eef7affc 100644
 +        drawingInfoOut.progressBarColor = android.graphics.Color.TRANSPARENT;
 +        drawingInfoOut.progressBarBackgroundColor = android.graphics.Color.TRANSPARENT;
 +        drawingInfoOut.progressBarStaticBackgroundColor = android.graphics.Color.TRANSPARENT;
++        drawingInfoOut.progressBarVisualUpdateAvailable = false;
++        drawingInfoOut.cornerRadius = 0;
++        drawingInfoOut.progressBarRect.setEmpty();
++        drawingInfoOut.progressBarBackgroundRect.setEmpty();
++        drawingInfoOut.progressBarStaticBackgroundRect.setEmpty();
 +    }
 +
 +    @Override
@@ -147,6 +178,79 @@ index 6ddd0b7e4d6..f34eef7affc 100644
      }
  
      @Override
+@@ -529,7 +573,7 @@ public class ToolbarProgressBar extends ClipDrawableProgressBar
+     public void setVisibility(int visibility) {
+         // Hide the progress bar if it is being forced externally.
+         super.setVisibility(visibility);
+-        if (mAnimatingView != null) {
++        if (mAnimatingView != null && !mBareLine) {
+             boolean shouldUpdateAnimatingView = true;
+             if (shouldAnimateCompositedLayer()
+                     && visibility == VISIBLE
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+index 97eb4ee12f5..4401ad4c323 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+@@ -868,6 +868,21 @@ public class ToolbarPhone extends ToolbarLayout
+         keepUrlTextClearOfExtensions();
+     }
+ 
++    private final View.OnLayoutChangeListener mBareEndIconListener =
++            (v, l, t, r, b, ol, ot, or, ob) -> {
++                if (l != ol || r != or || t != ot || b != ob) {
++                    post(this::keepUrlTextClearOfExtensions);
++                }
++            };
++    private final java.util.Set<View> mBareWatchedEndIcons =
++            java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
++
++    /** Runs the padding again whenever an end icon appears, goes, or changes size. */
++    private void watchEndIcon(@Nullable View icon) {
++        if (icon == null || !mBareWatchedEndIcons.add(icon)) return;
++        icon.addOnLayoutChangeListener(mBareEndIconListener);
++    }
++
+     /**
+      * Puts the site settings button just left of the extensions icon, or of the shortcut, or at the
+      * end of the address bar, and stops the address text running under whichever icon comes first,
+@@ -887,18 +902,33 @@ public class ToolbarPhone extends ToolbarLayout
+         int iconsLeft = innerRight;
+         View container = mToolbarButtonsContainer.findViewById(R.id.extensions_toolbar_container);
+         View shortcut = locationBar.findViewById(R.id.optional_button);
++        watchEndIcon(container);
++        watchEndIcon(shortcut);
++        // Every end icon counts, not only the first one found: the leftmost wins.
+         if (getExtensionsWidthInsideLocationBar() > 0
+                 && !BottomBarConfigUtils.isMinimalLayout()
+                 && container != null
+                 && container.getWidth() > 0) {
+             int[] containerAt = new int[2];
+             container.getLocationInWindow(containerAt);
+-            // The icon sits in the middle of its 40dp box, 10dp in from the left edge.
+-            iconsLeft = containerAt[0] + Math.round(10 * density) - Math.round(8 * density);
+-        } else if (shortcut != null && shortcut.getVisibility() == View.VISIBLE) {
++            // The leftmost icon inside the box, such as the shield with its badge. If none has
++            // been laid out yet the icon is taken to sit 10dp in from the left edge of its box.
++            int inset = Math.round(10 * density);
++            if (container instanceof ViewGroup group) {
++                for (int i = 0; i < group.getChildCount(); i++) {
++                    View child = group.getChildAt(i);
++                    if (child.getVisibility() == View.VISIBLE && child.getWidth() > 0) {
++                        inset = Math.min(inset, child.getLeft());
++                        break;
++                    }
++                }
++            }
++            iconsLeft = Math.min(iconsLeft, containerAt[0] + inset - Math.round(8 * density));
++        }
++        if (shortcut != null && shortcut.getVisibility() == View.VISIBLE && shortcut.getWidth() > 0) {
+             int[] shortcutAt = new int[2];
+             shortcut.getLocationInWindow(shortcutAt);
+-            iconsLeft = shortcutAt[0];
++            iconsLeft = Math.min(iconsLeft, shortcutAt[0]);
+         }
+ 
+         View siteSettings = locationBar.findViewById(R.id.location_bar_site_settings_button);
 diff --git a/components/browser_ui/widget/android/BUILD.gn b/components/browser_ui/widget/android/BUILD.gn
 index d8acba9945c..27d4af0e537 100644
 --- a/components/browser_ui/widget/android/BUILD.gn

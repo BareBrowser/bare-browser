@@ -1,0 +1,126 @@
+diff --git a/chrome/browser/ui/android/appmenu/internal/java/src/org/chromium/chrome/browser/ui/appmenu/AppMenu.java b/chrome/browser/ui/android/appmenu/internal/java/src/org/chromium/chrome/browser/ui/appmenu/AppMenu.java
+index ecb785854ad..87e40a074db 100644
+--- a/chrome/browser/ui/android/appmenu/internal/java/src/org/chromium/chrome/browser/ui/appmenu/AppMenu.java
++++ b/chrome/browser/ui/android/appmenu/internal/java/src/org/chromium/chrome/browser/ui/appmenu/AppMenu.java
+@@ -377,7 +377,7 @@ class AppMenu implements OnKeyListener {
+      *     by a permanent hardware button.
+      */
+     void show(
+-            Context context,
++            Context baseContext,
+             final View anchorView,
+             boolean isByPermanentButton,
+             int screenRotation,
+@@ -391,6 +391,20 @@ class AppMenu implements OnKeyListener {
+             boolean isFromBottomBar,
+             int reservedTopSpace,
+             FlyoutHandler<AppMenuPopup> flyoutHandler) {
++        // Bare: on phones the menu is a sheet the colour of the toolbar. Its rows take their text
++        // from the theme, so the theme follows the sheet's colour (incognito's dark bar in a light
++        // phone, a light bar in a dark one) and the text stays readable.
++        boolean bareSheet =
++                !isByPermanentButton
++                        && ContextUtils.getAppSharedPreferences()
++                                .getBoolean("Bare.Appearance.MenuCard", true)
++                        && !DeviceInfo.isDesktop()
++                        && baseContext.getResources().getConfiguration().smallestScreenWidthDp
++                                < 600;
++        Context context =
++                bareSheet
++                        ? BareMenuSheet.matchTheme(baseContext, anchorView.getRootView())
++                        : baseContext;
+         mContext = context;
+         PopupWindow popup = new PopupWindow(context);
+         popup.setFocusable(true);
+@@ -599,11 +613,7 @@ class AppMenu implements OnKeyListener {
+         mSheet = null;
+         View popupContent = contentView;
+         int[] position = popupPosition;
+-        if (!isByPermanentButton
+-                && ContextUtils.getAppSharedPreferences()
+-                        .getBoolean("Bare.Appearance.MenuCard", true)
+-                && !DeviceInfo.isDesktop()
+-                && context.getResources().getConfiguration().smallestScreenWidthDp < 600) {
++        if (bareSheet) {
+             View root = anchorView.getRootView();
+             int windowBottom = BareMenuSheet.toolbarTop(root, visibleDisplayFrame.bottom);
+             int windowHeight = Math.max(1, windowBottom - visibleDisplayFrame.top);
+@@ -617,7 +627,7 @@ class AppMenu implements OnKeyListener {
+                             contentView,
+                             assumeNonNull(mListView),
+                             Math.round(windowHeight * BareMenuSheet.HEIGHT),
+-                            BareMenuSheet.toolbarColor(root, context),
++                            BareMenuSheet.sheetColor(root, context),
+                             this::dismiss,
+                             new BareMenuSheet.MoveHandler() {
+                                 @Override
+diff --git a/chrome/browser/ui/android/appmenu/internal/java/src/org/chromium/chrome/browser/ui/appmenu/BareMenuSheet.java b/chrome/browser/ui/android/appmenu/internal/java/src/org/chromium/chrome/browser/ui/appmenu/BareMenuSheet.java
+index 62553b640df..4ab9968fe9d 100644
+--- a/chrome/browser/ui/android/appmenu/internal/java/src/org/chromium/chrome/browser/ui/appmenu/BareMenuSheet.java
++++ b/chrome/browser/ui/android/appmenu/internal/java/src/org/chromium/chrome/browser/ui/appmenu/BareMenuSheet.java
+@@ -8,6 +8,7 @@ import android.animation.Animator;
+ import android.animation.AnimatorListenerAdapter;
+ import android.animation.ValueAnimator;
+ import android.content.Context;
++import android.content.res.Configuration;
+ import android.graphics.Bitmap;
+ import android.graphics.Canvas;
+ import android.graphics.Color;
+@@ -16,6 +17,7 @@ import android.graphics.drawable.ColorDrawable;
+ import android.graphics.drawable.Drawable;
+ import android.graphics.drawable.GradientDrawable;
+ import android.view.Choreographer;
++import android.view.ContextThemeWrapper;
+ import android.view.Gravity;
+ import android.view.MotionEvent;
+ import android.view.VelocityTracker;
+@@ -32,6 +34,8 @@ import android.widget.ListAdapter;
+ import android.widget.ListView;
+ 
+ import androidx.annotation.ColorInt;
++import androidx.core.graphics.ColorUtils;
++import androidx.core.graphics.ColorUtils;
+ 
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+@@ -218,6 +222,40 @@ final class BareMenuSheet {
+         return color != null ? color : RiseSheet.barColor(root);
+     }
+ 
++    /**
++     * The context with the menu's day or night look set from the sheet's colour: night when the
++     * bar is dark, day when it is light, whatever the phone's own setting is.
++     */
++    static Context matchTheme(Context context, View root) {
++        boolean dark = ColorUtils.calculateLuminance(toolbarColor(root, context)) < 0.5;
++        Configuration config = new Configuration(context.getResources().getConfiguration());
++        boolean night = (config.uiMode & Configuration.UI_MODE_NIGHT_MASK)
++                == Configuration.UI_MODE_NIGHT_YES;
++        if (dark == night) return context;
++        config.uiMode =
++                (config.uiMode & ~Configuration.UI_MODE_NIGHT_MASK)
++                        | (dark ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO);
++        ContextThemeWrapper wrapper = new ContextThemeWrapper(context, 0);
++        wrapper.applyOverrideConfiguration(config);
++        return wrapper;
++    }
++
++    /**
++     * The sheet's colour: the toolbar's, unless that is dark while the menu's text is dark (an
++     * incognito bar on a light phone) or light while the text is light (a light Custom Tab bar
++     * with the app set to dark). Then the menu's own background, which the text was made for.
++     */
++    static @ColorInt int sheetColor(View root, Context context) {
++        int color = toolbarColor(root, context);
++        boolean darkSheet = ColorUtils.calculateLuminance(color) < 0.5;
++        boolean darkText =
++                ColorUtils.calculateLuminance(SemanticColorUtils.getDefaultTextColor(context))
++                        < 0.5;
++        // A dark sheet needs light text and a light sheet needs dark text.
++        if (darkSheet == !darkText) return color;
++        return SemanticColorUtils.getMenuBgColor(context);
++    }
++
+     private static @Nullable Integer plainColor(View view, int depth) {
+         Drawable background = view.getBackground();
+         if (view.getVisibility() == View.VISIBLE

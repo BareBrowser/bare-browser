@@ -1,0 +1,199 @@
+diff --git a/chrome/android/chrome_java_resources.gni b/chrome/android/chrome_java_resources.gni
+index d577c05c9a0..320565ff53e 100644
+--- a/chrome/android/chrome_java_resources.gni
++++ b/chrome/android/chrome_java_resources.gni
+@@ -483,6 +483,7 @@ chrome_java_resources = [
+   "java/res/drawable/bare_player_play.xml",
+   "java/res/drawable/bare_player_replay.xml",
+   "java/res/drawable/bare_player_rotate.xml",
++  "java/res/drawable/bare_player_site_player.xml",
+   "java/res/drawable/bare_player_unlock.xml",
+   "java/res/drawable/bare_settings_ic_shield.xml",
+   "java/res/drawable/bare_settings_ic_puzzle.xml",
+diff --git a/chrome/android/java/res/drawable/bare_player_site_player.xml b/chrome/android/java/res/drawable/bare_player_site_player.xml
+new file mode 100644
+index 00000000000..17fc2cc6859
+--- /dev/null
++++ b/chrome/android/java/res/drawable/bare_player_site_player.xml
+@@ -0,0 +1,15 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 The Chromium Authors
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="@android:color/white"
++        android:pathData="M19,19H5V5h7V3H5c-1.11,0 -2,0.9 -2,2v14c0,1.1 0.89,2 2,2h14c1.1,0 2,-0.9 2,-2v-7h-2v7zM14,3v2h3.59l-9.83,9.83 1.41,1.41L19,6.41V10h2V3h-7z" />
++</vector>
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerController.java
+index ab6278d49f8..a252654359a 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerController.java
+@@ -129,6 +129,10 @@ public final class BarePlayerController implements FullscreenManager.Observer, B
+     private boolean mCapActive;
+     private @Nullable Drawable mSavedWindowBackground;
+ 
++    // The page whose video was handed to the site's own player. Its fullscreen is left alone until
++    // the page leaves fullscreen, so Bare does not take the video straight back.
++    private @Nullable WeakReference<WebContents> mSitePlayerContents;
++
+     // The video's own file, when it plays one straight from an http(s) address.
+     private @Nullable String mDirectSource;
+ 
+@@ -220,6 +224,7 @@ public final class BarePlayerController implements FullscreenManager.Observer, B
+     public void onEnterFullscreen(Tab tab, FullscreenOptions options) {
+         WebContents webContents = tab.getWebContents();
+         if (webContents == null) return;
++        if (isSitePlayer(webContents)) return;
+         // The player's own request for fullscreen on the video comes back through here.
+         if (mView != null && webContents == mWebContents) return;
+         if (!BarePlayerSettings.isEnabled() && !isLocal(webContents)) return;
+@@ -235,10 +240,16 @@ public final class BarePlayerController implements FullscreenManager.Observer, B
+ 
+     @Override
+     public void onExitFullscreen(Tab tab) {
++        if (isSitePlayer(tab.getWebContents())) mSitePlayerContents = null;
+         if (tab != mTab) return;
+         tearDown();
+     }
+ 
++    private boolean isSitePlayer(@Nullable WebContents webContents) {
++        WeakReference<WebContents> held = mSitePlayerContents;
++        return held != null && held.get() == webContents;
++    }
++
+     /**
+      * Asks every frame for the video it is showing fullscreen. The page may still be building its
+      * fullscreen layout when the browser hears about it, so this looks a few times.
+@@ -550,6 +561,21 @@ public final class BarePlayerController implements FullscreenManager.Observer, B
+         tearDown();
+     }
+ 
++    @Override
++    public void onSitePlayer() {
++        WebContents webContents = mWebContents;
++        if (webContents == null || webContents.isDestroyed()) return;
++        mSitePlayerContents = new WeakReference<>(webContents);
++        // The tap is the user's, so the frame gets the activation the site's fullscreen needs.
++        BarePlayerBridge.evaluateIn(
++                webContents,
++                mFrameId,
++                BarePlayerScripts.TO_SITE_PLAYER,
++                /* activate= */ true,
++                r -> Log.i(TAG, "Handed to the site's own player: " + r));
++        tearDown();
++    }
++
+     @Override
+     public void onTogglePlay() {
+         run(BarePlayerScripts.TOGGLE_PLAY, true);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerIcon.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerIcon.java
+index 7c6d6989625..d84b26174a7 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerIcon.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerIcon.java
+@@ -37,6 +37,7 @@ final class BarePlayerIcon extends AppCompatImageView {
+     static final int REPLAY = 11;
+     static final int PIP = 12;
+     static final int DOWNLOAD = 13;
++    static final int SITE_PLAYER = 14;
+ 
+     private int mKind = -1;
+     private boolean mPressFeedback;
+@@ -123,6 +124,8 @@ final class BarePlayerIcon extends AppCompatImageView {
+                 return R.drawable.bare_player_replay;
+             case PIP:
+                 return R.drawable.bare_player_pip;
++            case SITE_PLAYER:
++                return R.drawable.bare_player_site_player;
+             case DOWNLOAD:
+             default:
+                 return R.drawable.bare_player_download;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerScripts.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerScripts.java
+index 798e13fee75..0f4731af572 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerScripts.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerScripts.java
+@@ -72,6 +72,9 @@ final class BarePlayerScripts {
+                     + "st.setProperty('offset-distance','100%','important');"
+                     + "st.setProperty('offset-rotate','0deg','important');"
+                     + "st.setProperty('offset-anchor','0 0','important');};"
++                    // Whether a is v or holds it, through shadow roots too.
++                    + "bp.holds=(a,v)=>{for(let n=v;n;n=n.parentNode||n.host)if(n===a)return true;"
++                    + "return false;};"
+                     + "bp.showControls=()=>{if(!bp.sheet)return;const root=bp.sheetRoot,sh=bp.sheet;"
+                     + "root.adoptedStyleSheets=root.adoptedStyleSheets.filter(x=>x!==sh);"
+                     + "bp.sheet=null;bp.sheetRoot=null;};"
+@@ -95,6 +98,9 @@ final class BarePlayerScripts {
+                             // not a video to take over.
+                             + "const self=bp.isFs(v);"
+                             + "if(!self&&i.cov<0.5)return {k:'small',cov:i.cov};"
++                            // What the site itself put into fullscreen, so the player's
++                            // switch to the site's own player can give it back.
++                            + "bp.site=self?(bp.site&&bp.site.isConnected&&bp.holds(bp.site,v)?bp.site:null):fs;"
+                             + "bp.v=v;i.k='video';i.self=self;return i;");
+ 
+     /**
+@@ -310,6 +316,26 @@ final class BarePlayerScripts {
+                             + "else v.style.removeProperty('border-radius');bp.rad0=undefined;}}"
+                             + "bp.showControls();bp.v=null;return true;");
+ 
++    /**
++     * Hands the video back to the site's own player: the element the site had put into fullscreen
++     * goes fullscreen again, with the video still inside it, so position and play state carry
++     * over. When the site never made a container fullscreen (the video itself did, or the long-press
++     * menu started it) the video stays fullscreen with the browser's own controls. Answers
++     * {@code site}, {@code native} or {@code gone}.
++     */
++    static final String TO_SITE_PLAYER =
++            wrap(
++                    "const v=bp.v;if(!v||!v.isConnected)return 'gone';"
++                            + "const site=bp.site;"
++                            + "v.style.removeProperty('scale');bp.move(v.style,0,0,1);"
++                            + "v.style.removeProperty('translate');v.style.removeProperty('transition');"
++                            + "if(bp.rad0!==undefined){if(bp.rad0)v.style.setProperty('border-radius',bp.rad0);"
++                            + "else v.style.removeProperty('border-radius');bp.rad0=undefined;}"
++                            + "bp.showControls();bp.v=null;bp.site=null;"
++                            + "if(site&&site.isConnected&&site!==v){"
++                            + "site.requestFullscreen({navigationUI:'hide'}).catch(()=>{});return 'site';}"
++                            + "return 'native';");
++
+     /** Hides the browser's controls when the video was already fullscreen on its own. */
+     static final String HIDE_CONTROLS = wrap("const v=bp.v;if(v)bp.hideControls(v);return true;");
+ }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerView.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerView.java
+index 844abb9364c..284825c259e 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerView.java
+@@ -92,6 +92,9 @@ final class BarePlayerView extends FrameLayout {
+         /** Hands the video to the browser's picture-in-picture window. */
+         void onPip();
+ 
++        /** Leaves Bare Player and puts the same video into the site's own fullscreen player. */
++        void onSitePlayer();
++
+         /** Offers the video's file for download; {@code anchor} is the button pressed. */
+         void onDownload(View anchor);
+ 
+@@ -121,6 +124,7 @@ final class BarePlayerView extends FrameLayout {
+     private final BarePlayerIcon mLockButton;
+     private final BarePlayerIcon mPip;
+     private final BarePlayerIcon mDownload;
++    private final BarePlayerIcon mSitePlayer;
+     private final BarePlayerIcon mUnlock;
+     private final TextView mSpeed;
+     private final TextView mQuality;
+@@ -284,6 +288,9 @@ final class BarePlayerView extends FrameLayout {
+         mQuality.setVisibility(GONE);
+         updateQualityLabel();
+         top.addView(mQuality, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)));
++        mSitePlayer = icon(BarePlayerIcon.SITE_PLAYER, R.string.bare_player_site_player, 48, 24);
++        mSitePlayer.setOnClickListener(v -> mDelegate.onSitePlayer());
++        top.addView(mSitePlayer);
+         mDownload = icon(BarePlayerIcon.DOWNLOAD, R.string.bare_player_download, 48, 24);
+         mDownload.setOnClickListener(v -> act(() -> mDelegate.onDownload(v)));
+         mDownload.setVisibility(GONE);

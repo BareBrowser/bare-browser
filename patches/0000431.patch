@@ -1,0 +1,422 @@
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 7a6d83dbca4..15013662ddb 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -313,6 +313,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/bare/BareToolbarActionCatalogue.java",
+   "java/src/org/chromium/chrome/browser/bare/BareUpdateCheck.java",
+   "java/src/org/chromium/chrome/browser/bare/BareBackupUpgradeOverlay.java",
++  "java/src/org/chromium/chrome/browser/bare/BareStartupProgress.java",
+   "java/src/org/chromium/chrome/browser/bare/BareWelcomeOverlay.java",
+   "java/src/org/chromium/chrome/browser/bare/notices/BareNotices.java",
+   "java/src/org/chromium/chrome/browser/bare/notices/BareNoticesFragment.java",
+diff --git a/chrome/android/java/res/xml/bare_look_and_feel_preferences.xml b/chrome/android/java/res/xml/bare_look_and_feel_preferences.xml
+index 01f22996534..0528bdcc5b1 100644
+--- a/chrome/android/java/res/xml/bare_look_and_feel_preferences.xml
++++ b/chrome/android/java/res/xml/bare_look_and_feel_preferences.xml
+@@ -40,4 +40,11 @@ found in the LICENSE file.
+         android:title="@string/bare_snackbars_title"
+         android:summary="@string/bare_snackbars_summary" />
+ 
++    <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
++        android:key="bare_startup_progress"
++        android:order="5"
++        android:persistent="false"
++        android:title="@string/bare_startup_progress_title"
++        android:summary="@string/bare_startup_progress_summary" />
++
+ </PreferenceScreen>
+diff --git a/chrome/android/java/res_chromium_base/values/channel_constants.xml b/chrome/android/java/res_chromium_base/values/channel_constants.xml
+index 7658ca524f6..c499604dec8 100644
+--- a/chrome/android/java/res_chromium_base/values/channel_constants.xml
++++ b/chrome/android/java/res_chromium_base/values/channel_constants.xml
+@@ -196,6 +196,11 @@ found in the LICENSE file.
+     <string name="bare_ntp_logo_summary">Show the Bare icon in the middle of a new tab</string>
+     <string name="bare_glass_title">Frosted glass</string>
+     <string name="bare_glass_summary">Translucent, blurred panels, starting with the tabs drawer</string>
++    <string name="bare_startup_progress_title">Startup progress</string>
++    <string name="bare_startup_progress_summary">Show a progress bar and what Bare is doing while it starts</string>
++    <string name="bare_startup_starting">Starting Bare</string>
++    <string name="bare_startup_tabs">Restoring tabs</string>
++    <string name="bare_startup_page">Opening your page</string>
+     <string name="bare_incognito_mode">Incognito mode</string>
+     <string name="bare_incognito_fact_cookies">Session cookies cleared when done</string>
+     <string name="bare_incognito_fact_downloads">Downloads and bookmarks stay</string>
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+index fb954fdd0f6..e5bc8ebab87 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -120,6 +120,7 @@ import org.chromium.chrome.browser.back_press.MinimizeAppAndCloseTabBackPressHan
+ import org.chromium.chrome.browser.back_press.MinimizeAppAndCloseTabBackPressHandler.MinimizeAppAndCloseTabType;
+ import org.chromium.chrome.browser.bookmarks.BookmarkManagerOpenerImpl;
+ import org.chromium.chrome.browser.bare.BareUpdateCheck;
++import org.chromium.chrome.browser.bare.BareStartupProgress;
+ import org.chromium.chrome.browser.bare.BareWelcomeOverlay;
+ import org.chromium.chrome.browser.bare.notices.BareNotices;
+ import org.chromium.chrome.browser.bare.player.BarePlayerController;
+@@ -836,6 +837,8 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
+         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+             getSplashScreen().setOnExitAnimationListener(splashView -> splashView.remove());
+         }
++        // Bare: the window looks like the system splash until the startup screen is up.
++        if (BareStartupProgress.isPending()) BareStartupProgress.applyWindowBackground(this);
+         super.onPreCreate();
+         mMultiInstanceManager =
+                 MultiInstanceManagerFactory.create(
+@@ -3776,6 +3779,8 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
+         // Bare Browser: the one-time welcome, layered over this Activity rather than run as its
+         // own, so the first launch does not play a second window open animation.
+         BareWelcomeOverlay.maybeShow(this);
++        // Bare: the cold start progress screen, on unless Settings turned it off.
++        BareStartupProgress.start(this, getLifecycleDispatcher(), getTabModelSelector());
+ 
+         TabModelSelector tabModelSelector = getTabModelSelector();
+         IncognitoProfileDestroyer.observeTabModelSelector(tabModelSelector);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareStartupProgress.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareStartupProgress.java
+new file mode 100644
+index 00000000000..492eac41c42
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareStartupProgress.java
+@@ -0,0 +1,278 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.bare;
++
++import android.app.Activity;
++import android.content.Context;
++import android.graphics.Color;
++import android.graphics.drawable.Drawable;
++import android.graphics.drawable.GradientDrawable;
++import android.os.Handler;
++import android.os.Looper;
++import android.util.TypedValue;
++import android.view.Gravity;
++import android.view.View;
++import android.view.ViewGroup;
++import android.widget.FrameLayout;
++import android.widget.ImageView;
++import android.widget.TextView;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
++import org.chromium.chrome.browser.lifecycle.NativeInitObserver;
++import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
++import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
++import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.chrome.browser.tab.TabObserver;
++import org.chromium.chrome.browser.tabmodel.TabModelSelector;
++import org.chromium.chrome.browser.tabmodel.TabModelUtils;
++import org.chromium.components.embedder_support.util.UrlConstants;
++import org.chromium.url.GURL;
++
++/**
++ * The cold start screen: the Bare icon on black where the system splash had it, a thin bar under
++ * it and one line naming the step that is really running. The steps follow real signals only:
++ * the window is up (Starting Bare), the native side has finished starting and the tabs are being
++ * read (Restoring tabs), and the tabs are back and the first page is on its way (Opening your
++ * page). It goes when that page has painted, or after a time limit so it can never get stuck.
++ * Settings can turn it off; then nothing here runs.
++ */
++@NullMarked
++public final class BareStartupProgress {
++    /**
++     * The screen never stays longer than this after the tabs are back. A page that has already
++     * painted before the tabs were reported has no paint left to wait for, so a slow page does not
++     * hold the screen up either.
++     */
++    private static final long PAGE_WAIT_LIMIT_MS = 3000;
++
++    private static final long FADE_OUT_MS = 150;
++
++    /** Set once the screen has gone: the rest of the process runs plain. */
++    private static boolean sFinished;
++
++    private static boolean sRunning;
++
++    private final Activity mActivity;
++    private final ViewGroup mRoot;
++    private final FrameLayout mOverlay;
++    private final TextView mLine;
++    private final View mFill;
++    private final float mBarWidthPx;
++    private final Handler mHandler = new Handler(Looper.getMainLooper());
++    private final Runnable mGiveUp = this::dismiss;
++    private @Nullable Tab mWatchedTab;
++    private @Nullable TabObserver mTabObserver;
++    private boolean mDismissed;
++
++    private BareStartupProgress(Activity activity, ViewGroup root) {
++        mActivity = activity;
++        mRoot = root;
++        float density = activity.getResources().getDisplayMetrics().density;
++
++        mOverlay = new FrameLayout(activity);
++        mOverlay.setBackgroundColor(activity.getColor(R.color.splash_screen_bg));
++        mOverlay.setClickable(true);
++        mOverlay.setSaveFromParentEnabled(false);
++        mOverlay.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
++
++        // The system splash draws the icon's foreground (the wing) 288dp across on the splash
++        // colour, with no disc behind it.
++        int iconSize = Math.round(288 * density);
++        ImageView icon = new ImageView(activity);
++        Drawable drawable = activity.getDrawable(R.mipmap.bare_icon_v5_foreground);
++        if (drawable != null) icon.setImageDrawable(drawable);
++        FrameLayout.LayoutParams iconParams = new FrameLayout.LayoutParams(iconSize, iconSize);
++        iconParams.gravity = Gravity.CENTER;
++        mOverlay.addView(icon, iconParams);
++
++        // The bar and the line sit below the icon, measured from the middle of the screen.
++        int below = Math.round(80 * density);
++        mBarWidthPx = 120 * density;
++        FrameLayout track = new FrameLayout(activity);
++        track.setBackground(pill(0x33FFFFFF, density));
++        FrameLayout.LayoutParams trackParams =
++                new FrameLayout.LayoutParams(Math.round(mBarWidthPx), Math.round(3 * density));
++        trackParams.gravity = Gravity.CENTER;
++        trackParams.topMargin = 2 * (below + Math.round(26 * density));
++        mOverlay.addView(track, trackParams);
++
++        mFill = new View(activity);
++        mFill.setBackground(pill(0xFF8AB4F8, density));
++        track.addView(mFill, new FrameLayout.LayoutParams(Math.round(mBarWidthPx), -1));
++        mFill.setPivotX(0f);
++        mFill.setScaleX(0.05f);
++
++        mLine = new TextView(activity);
++        mLine.setTextColor(0xB3FFFFFF);
++        mLine.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
++        mLine.setGravity(Gravity.CENTER);
++        FrameLayout.LayoutParams lineParams =
++                new FrameLayout.LayoutParams(
++                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
++        lineParams.gravity = Gravity.CENTER;
++        lineParams.topMargin = 2 * (below + Math.round(46 * density));
++        mOverlay.addView(mLine, lineParams);
++    }
++
++    private static Drawable pill(int color, float density) {
++        GradientDrawable shape = new GradientDrawable();
++        shape.setColor(color);
++        shape.setCornerRadius(2 * density);
++        return shape;
++    }
++
++    /**
++     * Makes the window itself look like the system splash: the splash colour with the wing in the
++     * middle. Without it the window's own light background shows for a moment between the system
++     * splash and this screen.
++     */
++    public static void applyWindowBackground(Activity activity) {
++        Drawable wing = activity.getDrawable(R.mipmap.bare_icon_v5_foreground);
++        if (wing == null) return;
++        int size = Math.round(288 * activity.getResources().getDisplayMetrics().density);
++        android.graphics.drawable.LayerDrawable layers =
++                new android.graphics.drawable.LayerDrawable(
++                        new Drawable[] {
++                            new android.graphics.drawable.ColorDrawable(
++                                    activity.getColor(R.color.splash_screen_bg)),
++                            wing
++                        });
++        layers.setLayerGravity(1, Gravity.CENTER);
++        layers.setLayerSize(1, size, size);
++        activity.getWindow().setBackgroundDrawable(layers);
++    }
++
++    /** Whether Settings has the cold start screen on. It is on unless the user turned it off. */
++    public static boolean isEnabled() {
++        return ChromeSharedPreferences.getInstance()
++                .readBoolean(ChromePreferenceKeys.BARE_STARTUP_PROGRESS, true);
++    }
++
++    /** Whether this process still has its cold start screen to come, so nothing else covers it. */
++    public static boolean isPending() {
++        return !sFinished && isEnabled();
++    }
++
++    /**
++     * Shows the screen over the browser as it starts. Does nothing when it is off, when this
++     * process has already shown it, or when there is nothing to put it on.
++     */
++    public static void start(
++            Activity activity,
++            ActivityLifecycleDispatcher dispatcher,
++            @Nullable TabModelSelector selector) {
++        if (sFinished || sRunning || !isEnabled() || selector == null) return;
++        @Nullable ViewGroup root = activity.findViewById(android.R.id.content);
++        if (root == null) return;
++        sRunning = true;
++        BareStartupProgress screen = new BareStartupProgress(activity, root);
++        root.addView(
++                screen.mOverlay,
++                new FrameLayout.LayoutParams(
++                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
++        screen.show(R.string.bare_startup_starting, 0.12f);
++        screen.follow(dispatcher, selector);
++    }
++
++    private void show(int stringId, float fraction) {
++        if (mDismissed) return;
++        mLine.setText(mActivity.getString(stringId));
++        mFill.animate().scaleX(fraction).setDuration(260).start();
++    }
++
++    private void follow(ActivityLifecycleDispatcher dispatcher, TabModelSelector selector) {
++        // The step names move on only when the thing they name has really happened.
++        Runnable restoring =
++                () -> {
++                    if (selector.isTabStateInitialized()) return;
++                    show(R.string.bare_startup_tabs, 0.45f);
++                };
++        if (dispatcher.isNativeInitializationFinished()) {
++            restoring.run();
++        } else {
++            dispatcher.register(
++                    new NativeInitObserver() {
++                        @Override
++                        public void onFinishNativeInitialization() {
++                            dispatcher.unregister(this);
++                            restoring.run();
++                        }
++                    });
++        }
++        TabModelUtils.runOnTabStateInitialized(
++                selector,
++                ignored -> {
++                    show(R.string.bare_startup_page, 0.8f);
++                    mHandler.postDelayed(mGiveUp, PAGE_WAIT_LIMIT_MS);
++                    watchFirstPage(selector.getCurrentTab());
++                });
++    }
++
++    private void watchFirstPage(@Nullable Tab tab) {
++        // No tab, or one that is not a web page (the new tab page and the like) has nothing more
++        // to wait for.
++        if (tab == null || tab.isNativePage() || isNativeUrl(tab.getUrl())) {
++            mHandler.postDelayed(mGiveUp, 250);
++            return;
++        }
++        mWatchedTab = tab;
++        mTabObserver =
++                new TabObserver() {
++                    @Override
++                    public void didFirstVisuallyNonEmptyPaint(Tab t) {
++                        dismiss();
++                    }
++
++                    @Override
++                    public void onPageLoadFinished(Tab t, GURL url) {
++                        dismiss();
++                    }
++
++                    @Override
++                    public void onPageLoadFailed(Tab t, int errorCode) {
++                        dismiss();
++                    }
++
++                    @Override
++                    public void onCrash(Tab t) {
++                        dismiss();
++                    }
++
++                    @Override
++                    public void onDestroyed(Tab t) {
++                        dismiss();
++                    }
++                };
++        tab.addObserver(mTabObserver);
++        // A restored tab that has not started loading yet (it loads when it is shown) has not
++        // painted either, so it is not done.
++        if (!tab.isLoading() && !tab.isFrozen()) dismiss();
++    }
++
++    private static boolean isNativeUrl(GURL url) {
++        return UrlConstants.CHROME_NATIVE_SCHEME.equals(url.getScheme());
++    }
++
++    private void dismiss() {
++        if (mDismissed) return;
++        mDismissed = true;
++        sFinished = true;
++        sRunning = false;
++        mHandler.removeCallbacks(mGiveUp);
++        if (mWatchedTab != null && mTabObserver != null) {
++            mWatchedTab.removeObserver(mTabObserver);
++        }
++        mFill.animate().scaleX(1f).setDuration(120).start();
++        mOverlay.animate()
++                .alpha(0f)
++                .setStartDelay(100)
++                .setDuration(FADE_OUT_MS)
++                .withEndAction(() -> mRoot.removeView(mOverlay))
++                .start();
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/settings/BareLookAndFeelSettingsFragment.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/settings/BareLookAndFeelSettingsFragment.java
+index 73ca79be1b9..8eaa58f5832 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/settings/BareLookAndFeelSettingsFragment.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/settings/BareLookAndFeelSettingsFragment.java
+@@ -42,6 +42,7 @@ public class BareLookAndFeelSettingsFragment extends ChromeBaseSettingsFragment
+     static final String PREF_MENU_CARD = "bare_menu_card";
+     static final String PREF_GLASS = "bare_glass";
+     static final String PREF_SNACKBARS = "bare_snackbars";
++    static final String PREF_STARTUP_PROGRESS = "bare_startup_progress";
+ 
+     private final SettableMonotonicObservableSupplier<String> mPageTitle =
+             ObservableSuppliers.createMonotonic();
+@@ -56,6 +57,7 @@ public class BareLookAndFeelSettingsFragment extends ChromeBaseSettingsFragment
+         setUpSwitch(PREF_MENU_CARD, ChromePreferenceKeys.BARE_MENU_CARD);
+         setUpSwitch(PREF_GLASS, ChromePreferenceKeys.BARE_GLASS);
+         setUpSnackbarsRow();
++        setUpSwitch(PREF_STARTUP_PROGRESS, ChromePreferenceKeys.BARE_STARTUP_PROGRESS);
+     }
+ 
+     /** The row for the app icon: it says which one is in use and opens the three to choose from. */
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ui/AppLaunchDrawBlocker.java b/chrome/android/java/src/org/chromium/chrome/browser/ui/AppLaunchDrawBlocker.java
+index 055a78c7e6d..fdaf50b5c7e 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ui/AppLaunchDrawBlocker.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ui/AppLaunchDrawBlocker.java
+@@ -16,6 +16,7 @@ import org.chromium.base.metrics.RecordHistogram;
+ import org.chromium.base.supplier.MonotonicObservableSupplier;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.chrome.browser.IntentHandler;
++import org.chromium.chrome.browser.bare.BareStartupProgress;
+ import org.chromium.chrome.browser.homepage.HomepageManager;
+ import org.chromium.chrome.browser.incognito.IncognitoTabLauncher;
+ import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
+@@ -222,6 +223,9 @@ public class AppLaunchDrawBlocker {
+ 
+     /** Only block the draw if we believe the initial tab will be the NTP. */
+     private void maybeBlockDrawForInitialTab() {
++        // Bare: the startup progress screen covers the browser while it starts, so the first frame
++        // is that screen rather than a wait.
++        if (BareStartupProgress.isPending()) return;
+         @ActiveTabState int tabState = TabPersistentStoreImpl.readLastKnownActiveTabStatePref();
+         boolean singleUrlBarMode = NewTabPage.isInSingleUrlBarMode(mIsTabletSupplier.get());
+ 
+diff --git a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
+index 1dc8781dc3c..183c4022492 100644
+--- a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
++++ b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
+@@ -548,6 +548,9 @@ public final class ChromePreferenceKeys {
+ 
+     /** Whether panels are frosted glass where the system allows it. On unless turned off. */
+     public static final String BARE_GLASS = "Bare.Glass";
++
++    /** Whether a cold start shows the progress screen. On unless the user turned it off. */
++    public static final String BARE_STARTUP_PROGRESS = "Bare.StartupProgress";
+     public static final String BARE_TOOLBAR_ALWAYS_VISIBLE = "Bare.ToolbarAlwaysVisible";
+ 
+     /** Whether screenshots are blocked in Incognito. Off unless the user turned it on. */
+@@ -1526,6 +1529,7 @@ public final class ChromePreferenceKeys {
+                 BARE_INCOGNITO_QUIET_ENTRY,
+                 BARE_HAPTICS,
+                 BARE_GLASS,
++                BARE_STARTUP_PROGRESS,
+                 BARE_TOOLBAR_ALWAYS_VISIBLE,
+                 BARE_INCOGNITO_BLOCK_SCREENSHOTS,
+                 BARE_INCOGNITO_ENTRY_HAPTIC,

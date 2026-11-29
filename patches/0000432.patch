@@ -1,0 +1,530 @@
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 15013662ddb..5c2c238ee55 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -314,6 +314,8 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/bare/BareUpdateCheck.java",
+   "java/src/org/chromium/chrome/browser/bare/BareBackupUpgradeOverlay.java",
+   "java/src/org/chromium/chrome/browser/bare/BareStartupProgress.java",
++  "java/src/org/chromium/chrome/browser/bare/BareWideTabs.java",
++  "java/src/org/chromium/chrome/browser/bare/BareWideTabsButton.java",
+   "java/src/org/chromium/chrome/browser/bare/BareWelcomeOverlay.java",
+   "java/src/org/chromium/chrome/browser/bare/notices/BareNotices.java",
+   "java/src/org/chromium/chrome/browser/bare/notices/BareNoticesFragment.java",
+diff --git a/chrome/android/java/res/xml/appearance_preferences.xml b/chrome/android/java/res/xml/appearance_preferences.xml
+index 2474414e0bb..be8c8fd5c60 100644
+--- a/chrome/android/java/res/xml/appearance_preferences.xml
++++ b/chrome/android/java/res/xml/appearance_preferences.xml
+@@ -63,4 +63,11 @@ exclusive options. -->
+         android:order="6"
+         android:title="@string/tab_position_settings_title" />
+ 
++    <ListPreference
++        android:key="bare_tab_style"
++        android:order="7"
++        android:persistent="false"
++        android:title="@string/bare_tab_style_title"
++        android:summary="@string/bare_tab_style_summary" />
++
+ </PreferenceScreen>
+diff --git a/chrome/android/java/res_chromium_base/values/channel_constants.xml b/chrome/android/java/res_chromium_base/values/channel_constants.xml
+index c499604dec8..3225d0e9256 100644
+--- a/chrome/android/java/res_chromium_base/values/channel_constants.xml
++++ b/chrome/android/java/res_chromium_base/values/channel_constants.xml
+@@ -201,6 +201,10 @@ found in the LICENSE file.
+     <string name="bare_startup_starting">Starting Bare</string>
+     <string name="bare_startup_tabs">Restoring tabs</string>
+     <string name="bare_startup_page">Opening your page</string>
++    <string name="bare_tab_style_title">Tab style</string>
++    <string name="bare_tab_style_summary">Applies on wide screens. Phones always use vertical tabs.</string>
++    <string name="bare_tab_style_strip">Tab strip</string>
++    <string name="bare_tab_style_vertical">Vertical tabs</string>
+     <string name="bare_incognito_mode">Incognito mode</string>
+     <string name="bare_incognito_fact_cookies">Session cookies cleared when done</string>
+     <string name="bare_incognito_fact_downloads">Downloads and bookmarks stay</string>
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/appearance/settings/AppearanceSettingsFragment.java b/chrome/android/java/src/org/chromium/chrome/browser/appearance/settings/AppearanceSettingsFragment.java
+index 11b23c0949c..ad96bfe6482 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/appearance/settings/AppearanceSettingsFragment.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/appearance/settings/AppearanceSettingsFragment.java
+@@ -9,6 +9,7 @@ import android.content.SharedPreferences.OnSharedPreferenceChangeListener;
+ import android.os.Bundle;
+ 
+ import androidx.annotation.StringRes;
++import androidx.preference.ListPreference;
+ import androidx.preference.Preference;
+ 
+ import org.chromium.base.Callback;
+@@ -63,6 +64,9 @@ public class AppearanceSettingsFragment extends ChromeBaseSettingsFragment
+     public static final String PREF_UI_THEME = "ui_theme";
+     public static final String PREF_TAB_POSITION = "tab_position";
+     private static final String PREF_BARE_TOOLBAR = "bare_toolbar";
++    private static final String PREF_BARE_TAB_STYLE = "bare_tab_style";
++    private static final String TAB_STYLE_STRIP = "strip";
++    private static final String TAB_STYLE_VERTICAL = "vertical";
+ 
+     private static final String USER_ACTION_BOTTOM_BAR_ENABLED = "Settings.BottomBar.Enabled";
+     private static final String USER_ACTION_BOTTOM_BAR_DISABLED = "Settings.BottomBar.Disabled";
+@@ -92,6 +96,7 @@ public class AppearanceSettingsFragment extends ChromeBaseSettingsFragment
+         initHomepagePref();
+         initTabPositionPref();
+         initMinimalLayoutPref();
++        initBareTabStylePref();
+     }
+ 
+     @Override
+@@ -389,6 +394,34 @@ public class AppearanceSettingsFragment extends ChromeBaseSettingsFragment
+     }
+ 
+     /** The bottom bar's own shortcuts mean nothing in the layout that has no bar. */
++    /**
++     * Bare: Tab strip (the default) or Vertical tabs for wide screens. One setting for the device;
++     * a wide screen reads it as it changes, and phones always use the drawer.
++     */
++    private void initBareTabStylePref() {
++        ListPreference style = findPreference(PREF_BARE_TAB_STYLE);
++        if (style == null) return;
++        style.setEntries(
++                new CharSequence[] {
++                    getString(R.string.bare_tab_style_strip),
++                    getString(R.string.bare_tab_style_vertical)
++                });
++        style.setEntryValues(new CharSequence[] {TAB_STYLE_STRIP, TAB_STYLE_VERTICAL});
++        style.setValue(
++                ChromeSharedPreferences.getInstance()
++                                .readBoolean(ChromePreferenceKeys.BARE_TAB_STYLE_VERTICAL, false)
++                        ? TAB_STYLE_VERTICAL
++                        : TAB_STYLE_STRIP);
++        style.setOnPreferenceChangeListener(
++                (pref, newValue) -> {
++                    ChromeSharedPreferences.getInstance()
++                            .writeBoolean(
++                                    ChromePreferenceKeys.BARE_TAB_STYLE_VERTICAL,
++                                    TAB_STYLE_VERTICAL.equals(newValue));
++                    return true;
++                });
++    }
++
+     private void initMinimalLayoutPref() {
+         // Bare: the minimal layout keeps this page, because the button at the left of its address
+         // bar is chosen here, tap and hold.
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareWideTabs.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareWideTabs.java
+new file mode 100644
+index 00000000000..e499bf9966b
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareWideTabs.java
+@@ -0,0 +1,30 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.bare;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++
++/**
++ * Lets the toolbar open the vertical tabs drawer on a wide screen. The drawer belongs to the
++ * window's root UI; it registers how to toggle it here, and the toolbar's tabs button calls it.
++ */
++@NullMarked
++public final class BareWideTabs {
++    private static @Nullable Runnable sOpener;
++
++    private BareWideTabs() {}
++
++    /** The root UI registers how to toggle the drawer; null when it goes away. */
++    public static void setOpener(@Nullable Runnable opener) {
++        sOpener = opener;
++    }
++
++    /** Opens the drawer, or closes it if it is open. Does nothing when there is no window. */
++    public static void toggle() {
++        Runnable opener = sOpener;
++        if (opener != null) opener.run();
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareWideTabsButton.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareWideTabsButton.java
+new file mode 100644
+index 00000000000..5158991a982
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareWideTabsButton.java
+@@ -0,0 +1,71 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.bare;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++
++import org.chromium.base.ContextUtils;
++import org.chromium.base.lifetime.Destroyable;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
++import org.chromium.chrome.browser.toolbar.ToolbarVariationUtils;
++import org.chromium.chrome.browser.toolbar.home_button.HomeButtonCoordinator;
++import org.chromium.ui.base.DeviceFormFactor;
++
++/**
++ * On a wide screen with Vertical tabs chosen, the toolbar's Home button becomes the button that
++ * opens the vertical tabs drawer. With the tab strip chosen, or on a phone, it stays Home.
++ */
++@NullMarked
++public final class BareWideTabsButton
++        implements Destroyable, SharedPreferences.OnSharedPreferenceChangeListener {
++    private final HomeButtonCoordinator mCoordinator;
++    private final Context mContext;
++    private final Runnable mOnStyleChanged;
++
++    /** Only wide screens have a Home button to take over. */
++    public static @Nullable BareWideTabsButton maybeCreate(
++            HomeButtonCoordinator coordinator, Context context, Runnable onStyleChanged) {
++        if (!DeviceFormFactor.isNonMultiDisplayContextOnTablet(context)) return null;
++        return new BareWideTabsButton(coordinator, context, onStyleChanged);
++    }
++
++    private BareWideTabsButton(
++            HomeButtonCoordinator coordinator, Context context, Runnable onStyleChanged) {
++        mCoordinator = coordinator;
++        mContext = context;
++        mOnStyleChanged = onStyleChanged;
++        ContextUtils.getAppSharedPreferences().registerOnSharedPreferenceChangeListener(this);
++        bind();
++    }
++
++    private void bind() {
++        if (ToolbarVariationUtils.isVerticalTabsOnWide(mContext)) {
++            mCoordinator.setOverride(
++                    v -> BareWideTabs.toggle(),
++                    null,
++                    R.drawable.ic_bare_vertical_tabs,
++                    R.string.bare_toolbar_action_vertical_tabs);
++        } else {
++            mCoordinator.setOverride(null, null, 0, 0);
++        }
++    }
++
++    @Override
++    public void onSharedPreferenceChanged(SharedPreferences preferences, @Nullable String key) {
++        if (!ChromePreferenceKeys.BARE_TAB_STYLE_VERTICAL.equals(key)) return;
++        bind();
++        mOnStyleChanged.run();
++    }
++
++    @Override
++    public void destroy() {
++        ContextUtils.getAppSharedPreferences().unregisterOnSharedPreferenceChangeListener(this);
++        mCoordinator.setOverride(null, null, 0, 0);
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedRootUiCoordinator.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedRootUiCoordinator.java
+index ed0b4489e08..b9fcff285d1 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedRootUiCoordinator.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedRootUiCoordinator.java
+@@ -74,6 +74,7 @@ import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
+ import org.chromium.chrome.browser.back_press.BackPressManager;
+ import org.chromium.chrome.browser.bare.BareToolbarActionCatalogue;
+ import org.chromium.chrome.browser.bare.BareVerticalTabsDrawer;
++import org.chromium.chrome.browser.bare.BareWideTabs;
+ import org.chromium.chrome.browser.bookmarks.BookmarkManagerOpener;
+ import org.chromium.chrome.browser.bookmarks.BookmarkManagerOpenerImpl;
+ import org.chromium.chrome.browser.bookmarks.BookmarkModel;
+@@ -237,6 +238,7 @@ import org.chromium.chrome.browser.tasks.tab_management.vertical_tabs.VerticalTa
+ import org.chromium.chrome.browser.tasks.tab_management.vertical_tabs.VerticalTabsSideUiCoordinator;
+ import org.chromium.chrome.browser.tips.TipsOptInCoordinator;
+ import org.chromium.chrome.browser.tips.TipsUtils;
++import org.chromium.chrome.browser.toolbar.ToolbarVariationUtils;
+ import org.chromium.chrome.browser.toolbar.ToolbarButtonInProductHelpController;
+ import org.chromium.chrome.browser.toolbar.ToolbarFeatures;
+ import org.chromium.chrome.browser.toolbar.ToolbarIntentMetadata;
+@@ -753,6 +755,9 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
+             ActionUtils.registerBottomBarActions(mActionRegistry);
+         }
+ 
++        // Bare: on a wide screen set to Vertical tabs the toolbar's tabs button opens the drawer.
++        BareWideTabs.setOpener(this::toggleBareVerticalTabsDrawer);
++
+         mInsetObserver = insetObserver;
+         mBackButtonShouldCloseTabFn = backButtonShouldCloseTabFn;
+         mSendToBackground = sendToBackground;
+@@ -897,6 +902,7 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
+             mBareToolbarActionCatalogue.destroy();
+             mBareToolbarActionCatalogue = null;
+         }
++        BareWideTabs.setOpener(null);
+         if (mBareVerticalTabsDrawer != null) {
+             mBareVerticalTabsDrawer.destroy();
+             mBareVerticalTabsDrawer = null;
+@@ -1208,17 +1214,7 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
+                                 Tab tab = mActivityTabProvider.get();
+                                 if (tab != null && tab.canGoForward()) tab.goForward();
+                             },
+-                            () -> {
+-                                if (mBareVerticalTabsDrawer == null) {
+-                                    mBareVerticalTabsDrawer =
+-                                            new BareVerticalTabsDrawer(
+-                                                    mActivity,
+-                                                    () -> mTabModelSelectorSupplier.get(),
+-                                                    () -> mTabCreatorManagerSupplier.get(),
+-                                                    () -> mTabContentManagerSupplier.get());
+-                                }
+-                                mBareVerticalTabsDrawer.toggle();
+-                            },
++                            this::toggleBareVerticalTabsDrawer,
+                             () ->
+                                     // The card is opened by the activity, which the root
+                                     // coordinator's own handler does not reach.
+@@ -1228,6 +1224,19 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
+         }
+     }
+ 
++    /** Opens the vertical tabs drawer, or closes it if it is open. */
++    private void toggleBareVerticalTabsDrawer() {
++        if (mBareVerticalTabsDrawer == null) {
++            mBareVerticalTabsDrawer =
++                    new BareVerticalTabsDrawer(
++                            mActivity,
++                            () -> mTabModelSelectorSupplier.get(),
++                            () -> mTabCreatorManagerSupplier.get(),
++                            () -> mTabContentManagerSupplier.get());
++        }
++        mBareVerticalTabsDrawer.toggle();
++    }
++
+     @Override
+     protected void onFindToolbarShown() {
+         super.onFindToolbarShown();
+@@ -2951,7 +2960,11 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
+ 
+     @Override
+     protected boolean shouldSuppressTabStripAtStart() {
+-        return VerticalTabUtils.isVerticalTabsEnabled(mActivity);
++        // Bare: Vertical tabs on a wide screen starts with no strip, in every place that sizes the
++        // top controls from this answer (the toolbar manager, the toolbar coordinator and the
++        // strip transition coordinator), so none of them reserves the strip's height.
++        return VerticalTabUtils.isVerticalTabsEnabled(mActivity)
++                || ToolbarVariationUtils.isVerticalTabsOnWide(mActivity);
+     }
+ 
+     @Override
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+index 8eb5586164b..7feefb71482 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+@@ -206,6 +206,7 @@ import org.chromium.chrome.browser.toolbar.extensions.ExtensionsToolbarCoordinat
+ import org.chromium.chrome.browser.toolbar.forward_button.ForwardButtonCoordinator;
+ import org.chromium.chrome.browser.bare.BareMinimalLeftButton;
+ import org.chromium.chrome.browser.bare.BareMinimalRightButton;
++import org.chromium.chrome.browser.bare.BareWideTabsButton;
+ import org.chromium.chrome.browser.toolbar.home_button.HomeButtonCoordinator;
+ import org.chromium.chrome.browser.toolbar.load_progress.LoadProgressCoordinator;
+ import org.chromium.chrome.browser.toolbar.menu_button.MenuButton;
+@@ -469,6 +470,7 @@ public class ToolbarManager
+ 
+     private @MonotonicNonNull HomeButtonCoordinator mHomeButtonCoordinator;
+     private @Nullable BareMinimalLeftButton mBareMinimalLeftButton;
++    private @Nullable BareWideTabsButton mBareWideTabsButton;
+     private @Nullable BareMinimalRightButton mBareMinimalRightButton;
+     private @MonotonicNonNull ToggleTabStackButtonCoordinator mTabSwitcherButtonCoordinator;
+     private @MonotonicNonNull TabSwitcherActionProvider mTabSwitcherActionProvider;
+@@ -1206,6 +1208,9 @@ public class ToolbarManager
+                             mActionRegistry);
+             mBareMinimalLeftButton =
+                     BareMinimalLeftButton.maybeCreate(mHomeButtonCoordinator, mActionRegistry);
++            mBareWideTabsButton =
++                    BareWideTabsButton.maybeCreate(
++                            mHomeButtonCoordinator, mActivity, this::updateButtonStatus);
+         }
+ 
+         ChromeImageButton backButton = mControlContainer.findViewById(R.id.back_button);
+@@ -2323,7 +2328,8 @@ public class ToolbarManager
+                 () -> {
+                     mHomepageEnabledSupplier.set(
+                             HomepageManager.getInstance()
+-                                    .shouldShowHomeButtonOnToolbar(isNewTabPage()));
++                                            .shouldShowHomeButtonOnToolbar(isNewTabPage())
++                                    || ToolbarVariationUtils.isVerticalTabsOnWide(mActivity));
+                 };
+ 
+         HomepageManager.getInstance().addListener(mHomepageStateListener);
+@@ -3403,6 +3409,10 @@ public class ToolbarManager
+             mBareMinimalLeftButton.destroy();
+             mBareMinimalLeftButton = null;
+         }
++        if (mBareWideTabsButton != null) {
++            mBareWideTabsButton.destroy();
++            mBareWideTabsButton = null;
++        }
+         if (mHomeButtonCoordinator != null) {
+             mHomeButtonCoordinator.destroy();
+         }
+@@ -3899,8 +3909,10 @@ public class ToolbarManager
+ 
+         Tab currentTab = mLocationBarModel.getTab();
+         boolean tabCrashed = currentTab != null && SadTab.isShowing(currentTab);
++        // Bare: with Vertical tabs on a wide screen the button is the tabs button and always shows.
+         boolean shouldShowOnToolbar =
+-                HomepageManager.getInstance().shouldShowHomeButtonOnToolbar(isNewTabPage());
++                HomepageManager.getInstance().shouldShowHomeButtonOnToolbar(isNewTabPage())
++                        || ToolbarVariationUtils.isVerticalTabsOnWide(mActivity);
+         mHomepageEnabledSupplier.set(shouldShowOnToolbar);
+ 
+         mToolbar.updateButtonVisibility();
+diff --git a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
+index 183c4022492..1af129ac45f 100644
+--- a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
++++ b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
+@@ -551,6 +551,12 @@ public final class ChromePreferenceKeys {
+ 
+     /** Whether a cold start shows the progress screen. On unless the user turned it off. */
+     public static final String BARE_STARTUP_PROGRESS = "Bare.StartupProgress";
++
++    /**
++     * Whether wide screens use the vertical tabs drawer in place of the tab strip. Off unless the
++     * user chose Vertical tabs; one setting for the whole device.
++     */
++    public static final String BARE_TAB_STYLE_VERTICAL = "Bare.TabStyleVertical";
+     public static final String BARE_TOOLBAR_ALWAYS_VISIBLE = "Bare.ToolbarAlwaysVisible";
+ 
+     /** Whether screenshots are blocked in Incognito. Off unless the user turned it on. */
+@@ -1530,6 +1536,7 @@ public final class ChromePreferenceKeys {
+                 BARE_HAPTICS,
+                 BARE_GLASS,
+                 BARE_STARTUP_PROGRESS,
++                BARE_TAB_STYLE_VERTICAL,
+                 BARE_TOOLBAR_ALWAYS_VISIBLE,
+                 BARE_INCOGNITO_BLOCK_SCREENSHOTS,
+                 BARE_INCOGNITO_ENTRY_HAPTIC,
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/ToolbarVariationUtils.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/ToolbarVariationUtils.java
+index 305174d209f..9adf492edc1 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/ToolbarVariationUtils.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/ToolbarVariationUtils.java
+@@ -11,6 +11,7 @@ import org.chromium.chrome.browser.flags.ChromeFeatureList;
+ import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
+ import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+ import org.chromium.chrome.browser.ui.bottombar.BottomBarConfigUtils;
++import org.chromium.ui.base.DeviceFormFactor;
+ 
+ /** Utility class for determining the configuration of the toolbar variations. */
+ @NullMarked
+@@ -27,6 +28,17 @@ public final class ToolbarVariationUtils {
+                 .readBoolean(ChromePreferenceKeys.BARE_ADDRESS_BAR_BACK_BUTTON, false);
+     }
+ 
++    /**
++     * Bare: whether this is a wide screen that was set to Vertical tabs. The tab strip is left out
++     * and the toolbar opens the tabs drawer. Phones and the outer screen of a foldable always use
++     * the drawer and are not affected; the tab strip is the default.
++     */
++    public static boolean isVerticalTabsOnWide(Context context) {
++        return DeviceFormFactor.isNonMultiDisplayContextOnTablet(context)
++                && ChromeSharedPreferences.getInstance()
++                        .readBoolean(ChromePreferenceKeys.BARE_TAB_STYLE_VERTICAL, false);
++    }
++
+     /** Whether the back button should be in the omnibox. */
+     public static boolean shouldBackButtonBeInOmnibox() {
+         // Returns true if app menu is not kept in toolbar (Arm 1A).
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/tab_strip/TabStripTransitionCoordinator.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/tab_strip/TabStripTransitionCoordinator.java
+index 26cf5333ea1..59032907c9a 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/tab_strip/TabStripTransitionCoordinator.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/tab_strip/TabStripTransitionCoordinator.java
+@@ -14,8 +14,11 @@ import android.view.View.OnLayoutChangeListener;
+ 
+ import androidx.annotation.IntDef;
+ 
++import android.content.SharedPreferences;
++
+ import org.chromium.base.Callback;
+ import org.chromium.base.CallbackController;
++import org.chromium.base.ContextUtils;
+ import org.chromium.base.Log;
+ import org.chromium.base.ObserverList;
+ import org.chromium.base.ResettersForTesting;
+@@ -23,9 +26,11 @@ import org.chromium.base.supplier.OneshotSupplier;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.browser.flags.ChromeFeatureList;
++import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
+ import org.chromium.chrome.browser.tab.TabObscuringHandler;
+ import org.chromium.chrome.browser.toolbar.ControlContainer;
+ import org.chromium.chrome.browser.toolbar.R;
++import org.chromium.chrome.browser.toolbar.ToolbarVariationUtils;
+ import org.chromium.chrome.browser.ui.desktop_windowing.AppHeaderUtils;
+ import org.chromium.components.browser_ui.desktop_windowing.AppHeaderState;
+ import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateManager;
+@@ -211,6 +216,15 @@ public class TabStripTransitionCoordinator implements ComponentCallbacks, AppHea
+         mDesktopWindowStateManager = desktopWindowStateManager;
+         mHandler = new Handler(Looper.getMainLooper());
+         mTabStripTransitionDelegateSupplier = tabStripTransitionDelegateSupplier;
++        mSuppressRequested = suppressTabStripAtStart;
++        Handler handler = mHandler;
++        mBareStyleListener =
++                (preferences, key) -> {
++                    if (ChromePreferenceKeys.BARE_TAB_STYLE_VERTICAL.equals(key)) {
++                        handler.post(this::applyBareTabStyle);
++                    }
++                };
++        suppressTabStripAtStart = suppressTabStripAtStart || bareForcesStripHidden();
+         mHeightTransitionHandler =
+                 new HeightTransitionHandler(
+                         controlContainer,
+@@ -241,6 +255,8 @@ public class TabStripTransitionCoordinator implements ComponentCallbacks, AppHea
+                     onLayoutWidthChanged(windowWidth, Callsite.LAYOUT_CHANGE);
+                 };
+         controlContainerView().addOnLayoutChangeListener(mOnLayoutChangedListener);
++        ContextUtils.getAppSharedPreferences()
++                .registerOnSharedPreferenceChangeListener(mBareStyleListener);
+ 
+         // Wrap the callback in makeCancelable so that if the coordinator is destroyed before the
+         // delegate becomes available, the callback is canceled and will not run on a destroyed
+@@ -273,6 +289,7 @@ public class TabStripTransitionCoordinator implements ComponentCallbacks, AppHea
+     @Override
+     public void onConfigurationChanged(Configuration newConfig) {
+         updateTabStripTransitionThreshold();
++        applyBareTabStyle();
+     }
+ 
+     @Override
+@@ -323,6 +340,8 @@ public class TabStripTransitionCoordinator implements ComponentCallbacks, AppHea
+ 
+     /** Remove observers and release reference to dependencies. */
+     public void destroy() {
++        ContextUtils.getAppSharedPreferences()
++                .unregisterOnSharedPreferenceChangeListener(mBareStyleListener);
+         if (mOnLayoutChangedListener != null) {
+             controlContainerView().removeOnLayoutChangeListener(mOnLayoutChangedListener);
+             mOnLayoutChangedListener = null;
+@@ -338,6 +357,19 @@ public class TabStripTransitionCoordinator implements ComponentCallbacks, AppHea
+         mHeightTransitionHandler.destroy();
+     }
+ 
++    // Bare: Vertical tabs on a wide screen. What others last asked for is kept so the strip comes
++    // back to it when the user goes back to the tab strip.
++    private boolean mSuppressRequested;
++    private final SharedPreferences.OnSharedPreferenceChangeListener mBareStyleListener;
++
++    private boolean bareForcesStripHidden() {
++        return ToolbarVariationUtils.isVerticalTabsOnWide(controlContainerView().getContext());
++    }
++
++    private void applyBareTabStyle() {
++        suppressTabStrip(mSuppressRequested);
++    }
++
+     /** Return the current tab strip height. */
+     public int getTabStripHeight() {
+         return mHeightTransitionHandler.getTabStripHeight();
+@@ -345,6 +377,9 @@ public class TabStripTransitionCoordinator implements ComponentCallbacks, AppHea
+ 
+     /** Set whether the tab strip should be suppressed for other UIs. */
+     public void suppressTabStrip(boolean suppress) {
++        mSuppressRequested = suppress;
++        // Bare: on a wide screen set to Vertical tabs the strip stays out whatever else asks.
++        suppress = suppress || bareForcesStripHidden();
+         mHeightTransitionHandler.suppressTabStrip(suppress);
+         mFadeTransitionHandler.suppressTabStrip(
+                 suppress,

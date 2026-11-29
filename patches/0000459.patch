@@ -1,0 +1,517 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/messages/MessageContainerCoordinator.java b/chrome/android/java/src/org/chromium/chrome/browser/messages/MessageContainerCoordinator.java
+index 1e8efe7f847..26b0f757f43 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/messages/MessageContainerCoordinator.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/messages/MessageContainerCoordinator.java
+@@ -6,8 +6,16 @@ package org.chromium.chrome.browser.messages;
+ 
+ import android.content.res.Resources;
+ import android.graphics.Rect;
++import android.view.Gravity;
+ import android.view.View;
+ import android.view.ViewGroup;
++import android.view.ViewTreeObserver;
++import android.widget.FrameLayout;
++
++import androidx.coordinatorlayout.widget.CoordinatorLayout;
++import androidx.core.graphics.Insets;
++import androidx.core.view.ViewCompat;
++import androidx.core.view.WindowInsetsCompat;
+ 
+ import org.chromium.base.ObserverList;
+ import org.chromium.build.annotations.NullMarked;
+@@ -30,6 +38,15 @@ public class MessageContainerCoordinator implements BrowserControlsStateProvider
+     /** The list of observers for the message container. */
+     private final ObserverList<MessageContainerObserver> mObservers = new ObserverList<>();
+ 
++    // With the address bar at the bottom the container sits just above it. The keyboard and the
++    // gesture bar can change the space under it without a browser controls event, so a layout
++    // listener keeps the margin right while a message is up.
++    private boolean mLaidOutAtBottom;
++    private final ViewTreeObserver.OnGlobalLayoutListener mBottomLayoutListener =
++            () -> {
++                if (mLaidOutAtBottom) updateMargins();
++            };
++
+     public MessageContainerCoordinator(
+             MessageContainer container, BrowserControlsManager controlsManager) {
+         mContainer = container;
+@@ -40,6 +57,9 @@ public class MessageContainerCoordinator implements BrowserControlsStateProvider
+     @SuppressWarnings("NullAway")
+     public void destroy() {
+         mControlsManager.removeObserver(this);
++        if (mContainer != null) {
++            mContainer.getViewTreeObserver().removeOnGlobalLayoutListener(mBottomLayoutListener);
++        }
+         mContainer = null;
+         mControlsManager = null;
+         mObservers.clear();
+@@ -62,10 +82,45 @@ public class MessageContainerCoordinator implements BrowserControlsStateProvider
+         }
+         ViewGroup.MarginLayoutParams params =
+                 (ViewGroup.MarginLayoutParams) mContainer.getLayoutParams();
++        if (isAnchoredToBottom()) {
++            int bottomMargin = getContainerBottomOffset();
++            if (mLaidOutAtBottom && params.bottomMargin == bottomMargin) return;
++            if (!mLaidOutAtBottom) {
++                setGravity(params, Gravity.START | Gravity.BOTTOM);
++                params.topMargin = 0;
++                mContainer.setAnchoredToBottom(true);
++                mContainer.getViewTreeObserver().addOnGlobalLayoutListener(mBottomLayoutListener);
++                mLaidOutAtBottom = true;
++            }
++            params.bottomMargin = bottomMargin;
++            mContainer.setLayoutParams(params);
++            return;
++        }
++        if (mLaidOutAtBottom) {
++            setGravity(params, Gravity.START | Gravity.TOP);
++            params.bottomMargin = 0;
++            mContainer.setAnchoredToBottom(false);
++            mContainer.getViewTreeObserver().removeOnGlobalLayoutListener(mBottomLayoutListener);
++            mLaidOutAtBottom = false;
++        }
+         params.topMargin = getContainerTopOffset();
+         mContainer.setLayoutParams(params);
+     }
+ 
++    private static void setGravity(ViewGroup.MarginLayoutParams params, int gravity) {
++        if (params instanceof CoordinatorLayout.LayoutParams coordinatorParams) {
++            coordinatorParams.gravity = gravity;
++        } else if (params instanceof FrameLayout.LayoutParams frameParams) {
++            frameParams.gravity = gravity;
++        }
++    }
++
++    /** Whether messages come up from the bottom: only when the address bar is at the bottom. */
++    private boolean isAnchoredToBottom() {
++        return mControlsManager.getControlsPosition()
++                == BrowserControlsStateProvider.ControlsPosition.BOTTOM;
++    }
++
+     protected void showMessageContainer() {
+         assert mContainer != null;
+         mContainer.setVisibility(View.VISIBLE);
+@@ -102,6 +157,17 @@ public class MessageContainerCoordinator implements BrowserControlsStateProvider
+     protected void hideMessageContainer() {
+         assert mContainer != null;
+         int viewId = mContainer.getId();
++        if (mLaidOutAtBottom) {
++            // Laid out again from scratch on the next show; nothing listens while hidden.
++            mContainer.getViewTreeObserver().removeOnGlobalLayoutListener(mBottomLayoutListener);
++            ViewGroup.MarginLayoutParams params =
++                    (ViewGroup.MarginLayoutParams) mContainer.getLayoutParams();
++            setGravity(params, Gravity.START | Gravity.TOP);
++            params.bottomMargin = 0;
++            mContainer.setLayoutParams(params);
++            mContainer.setAnchoredToBottom(false);
++            mLaidOutAtBottom = false;
++        }
+ 
+         mContainer.setVisibility(View.GONE);
+         for (MessageContainerObserver o : mObservers) {
+@@ -121,7 +187,7 @@ public class MessageContainerCoordinator implements BrowserControlsStateProvider
+         assert mContainer != null;
+         // The max translation is message height + controls height (adjusted for
+         // Message container offsets)
+-        return mContainer.getMessageBannerHeight() + getContainerTopOffset();
++        return mContainer.getMessageBannerHeight() + getEdgeOffset();
+     }
+ 
+     /**
+@@ -129,7 +195,15 @@ public class MessageContainerCoordinator implements BrowserControlsStateProvider
+      */
+     public int getMessageTopOffset() {
+         // The top offset is controls height (adjusted for Message container offsets)
+-        return getContainerTopOffset();
++        return getEdgeOffset();
++    }
++
++    /**
++     * The distance a message travels to hide behind the address bar: above the container for a top
++     * bar, below it for a bottom bar.
++     */
++    private int getEdgeOffset() {
++        return isAnchoredToBottom() ? getContainerBottomOffset() : getContainerTopOffset();
+     }
+ 
+     /** Returns whether a message is currently visible. */
+@@ -171,6 +245,17 @@ public class MessageContainerCoordinator implements BrowserControlsStateProvider
+         updateMargins();
+     }
+ 
++    @Override
++    public void onBottomControlsHeightChanged(
++            int bottomControlsHeight, int bottomControlsMinHeight) {
++        if (isAnchoredToBottom() || mLaidOutAtBottom) updateMargins();
++    }
++
++    @Override
++    public void onControlsPositionChanged(int controlsPosition) {
++        updateMargins();
++    }
++
+     /**
+      * Adds an observer.
+      * @param observer The observer to add.
+@@ -187,6 +272,41 @@ public class MessageContainerCoordinator implements BrowserControlsStateProvider
+         mObservers.removeObserver(observer);
+     }
+ 
++    /**
++     * Offset of the message container from the bottom of its parent: the visible part of the bottom
++     * controls, or the keyboard or gesture bar if they cover more of the parent.
++     */
++    private int getContainerBottomOffset() {
++        assert mContainer != null;
++        int controls =
++                Math.max(
++                        0,
++                        mControlsManager.getBottomControlsHeight()
++                                - mControlsManager.getBottomControlOffset());
++        int covered = getCoveredBottom();
++        final Resources res = mContainer.getResources();
++        int inset = res.getDimensionPixelOffset(R.dimen.message_bubble_inset);
++        if (controls > covered) return controls - inset;
++        return covered;
++    }
++
++    /** How much of the container's parent the keyboard or the navigation bar covers. */
++    private int getCoveredBottom() {
++        assert mContainer != null;
++        if (!(mContainer.getParent() instanceof View parent)) return 0;
++        WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(mContainer);
++        if (insets == null) return 0;
++        Insets bottom =
++                insets.getInsets(
++                        WindowInsetsCompat.Type.ime() | WindowInsetsCompat.Type.navigationBars());
++        if (bottom.bottom == 0) return 0;
++        View root = mContainer.getRootView();
++        int[] at = new int[2];
++        parent.getLocationInWindow(at);
++        int belowParent = root.getHeight() - (at[1] + parent.getHeight());
++        return Math.max(0, bottom.bottom - Math.max(0, belowParent));
++    }
++
+     /**
+      * @return Offset of the message container from the top of the screen.
+      */
+diff --git a/chrome/android/junit/src/org/chromium/chrome/browser/messages/MessageContainerCoordinatorTest.java b/chrome/android/junit/src/org/chromium/chrome/browser/messages/MessageContainerCoordinatorTest.java
+index 79b284e8e40..a21604c544e 100644
+--- a/chrome/android/junit/src/org/chromium/chrome/browser/messages/MessageContainerCoordinatorTest.java
++++ b/chrome/android/junit/src/org/chromium/chrome/browser/messages/MessageContainerCoordinatorTest.java
+@@ -7,7 +7,9 @@ package org.chromium.chrome.browser.messages;
+ import static org.mockito.Mockito.when;
+ 
+ import android.app.Activity;
++import android.view.Gravity;
+ import android.view.View;
++import android.widget.FrameLayout;
+ 
+ import org.junit.Assert;
+ import org.junit.Before;
+@@ -98,6 +100,80 @@ public class MessageContainerCoordinatorTest {
+         Assert.assertEquals(0, offset);
+     }
+ 
++    private void setBottomBar(int bottomControlsHeight, int bottomControlOffset) {
++        when(mControlsManager.getControlsPosition())
++                .thenReturn(BrowserControlsStateProvider.ControlsPosition.BOTTOM);
++        when(mControlsManager.getBottomControlsHeight()).thenReturn(bottomControlsHeight);
++        when(mControlsManager.getBottomControlOffset()).thenReturn(bottomControlOffset);
++    }
++
++    @Test
++    public void testBottomBar_offsetIsVisibleBottomControls() {
++        setBottomBar(150, 0);
++        Assert.assertEquals(150 - mBubbleInset, mCoordinator.getMessageTopOffset());
++
++        // Partly scrolled away: only the visible part counts.
++        setBottomBar(150, 50);
++        Assert.assertEquals(100 - mBubbleInset, mCoordinator.getMessageTopOffset());
++    }
++
++    @Test
++    public void testBottomBar_containerSitsAboveBar() {
++        setBottomBar(150, 0);
++        mCoordinator.showMessageContainer();
++
++        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) mContainer.getLayoutParams();
++        Assert.assertTrue(mContainer.isAnchoredToBottom());
++        Assert.assertEquals(Gravity.START | Gravity.BOTTOM, params.gravity);
++        Assert.assertEquals(150 - mBubbleInset, params.bottomMargin);
++        Assert.assertEquals(0, params.topMargin);
++    }
++
++    @Test
++    public void testBottomBar_hideRestoresTopLayout() {
++        setBottomBar(150, 0);
++        mCoordinator.showMessageContainer();
++        mCoordinator.hideMessageContainer();
++
++        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) mContainer.getLayoutParams();
++        Assert.assertFalse(mContainer.isAnchoredToBottom());
++        Assert.assertEquals(Gravity.START | Gravity.TOP, params.gravity);
++        Assert.assertEquals(0, params.bottomMargin);
++    }
++
++    @Test
++    public void testBottomBar_movedToTopWhileShown() {
++        setBottomBar(150, 0);
++        mCoordinator.showMessageContainer();
++
++        when(mControlsManager.getControlsPosition())
++                .thenReturn(BrowserControlsStateProvider.ControlsPosition.TOP);
++        when(mControlsManager.getContentOffset()).thenReturn(100);
++        mCoordinator.onControlsPositionChanged(BrowserControlsStateProvider.ControlsPosition.TOP);
++
++        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) mContainer.getLayoutParams();
++        Assert.assertFalse(mContainer.isAnchoredToBottom());
++        Assert.assertEquals(Gravity.START | Gravity.TOP, params.gravity);
++        Assert.assertEquals(0, params.bottomMargin);
++        Assert.assertEquals(100 - mBubbleInset, params.topMargin);
++    }
++
++    @Test
++    public void testTopBar_layoutUnchanged() {
++        when(mControlsManager.getControlsPosition())
++                .thenReturn(BrowserControlsStateProvider.ControlsPosition.TOP);
++        when(mControlsManager.getContentOffset()).thenReturn(100);
++        FrameLayout.LayoutParams before = (FrameLayout.LayoutParams) mContainer.getLayoutParams();
++        int gravityBefore = before.gravity;
++        mCoordinator.showMessageContainer();
++
++        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) mContainer.getLayoutParams();
++        Assert.assertFalse(mContainer.isAnchoredToBottom());
++        Assert.assertEquals(gravityBefore, params.gravity);
++        Assert.assertEquals(0, params.bottomMargin);
++        Assert.assertEquals(100 - mBubbleInset, params.topMargin);
++    }
++
+     @Test
+     public void testIsVisible_containerNull() {
+         MessageContainerCoordinator coordinator =
+diff --git a/components/messages/android/internal/java/src/org/chromium/components/messages/MessageBannerCoordinator.java b/components/messages/android/internal/java/src/org/chromium/components/messages/MessageBannerCoordinator.java
+index 2ba81a80dcd..c82b285fd19 100644
+--- a/components/messages/android/internal/java/src/org/chromium/components/messages/MessageBannerCoordinator.java
++++ b/components/messages/android/internal/java/src/org/chromium/components/messages/MessageBannerCoordinator.java
+@@ -82,6 +82,7 @@ class MessageBannerCoordinator {
+         mAutodismissDurationMs = autodismissDurationMs;
+         mTimer = new RunnableTimer();
+         mOnTimeUp = onTimeUp;
++        mMediator.setFromBottomSupplier(view::isAnchoredToBottom);
+         view.setSwipeHandler(mMediator);
+         view.setPopupMenuShownListener(
+                 createPopupMenuShownListener(mTimer, mAutodismissDurationMs.get(), mOnTimeUp));
+diff --git a/components/messages/android/internal/java/src/org/chromium/components/messages/MessageBannerMediator.java b/components/messages/android/internal/java/src/org/chromium/components/messages/MessageBannerMediator.java
+index 75f725deed4..33e944c9a4d 100644
+--- a/components/messages/android/internal/java/src/org/chromium/components/messages/MessageBannerMediator.java
++++ b/components/messages/android/internal/java/src/org/chromium/components/messages/MessageBannerMediator.java
+@@ -46,6 +46,7 @@ import java.lang.annotation.RetentionPolicy;
+ import java.util.ArrayList;
+ import java.util.List;
+ import java.util.Set;
++import java.util.function.BooleanSupplier;
+ import java.util.function.Supplier;
+ 
+ /** Mediator responsible for the business logic in a message banner. */
+@@ -100,6 +101,7 @@ class MessageBannerMediator implements SwipeHandler {
+     private boolean mDidFling;
+     private long mTapProtectionEndTimestamp;
+     private boolean mInFront;
++    private BooleanSupplier mFromBottomSupplier = () -> false;
+ 
+     /** Constructs the message banner mediator. */
+     MessageBannerMediator(
+@@ -213,6 +215,14 @@ class MessageBannerMediator implements SwipeHandler {
+         return startAnimation(true, false, translateTo, mDefaultMarginTop, messageHidden);
+     }
+ 
++    /**
++     * Sets whether the banner comes from the bottom edge. Translations stay measured from the top;
++     * only the drag direction is mirrored, so a downward swipe pushes a bottom banner away.
++     */
++    void setFromBottomSupplier(BooleanSupplier fromBottomSupplier) {
++        mFromBottomSupplier = fromBottomSupplier;
++    }
++
+     void setOnTouchRunnable(@Nullable Runnable runnable) {
+         mModel.set(MessageBannerProperties.ON_TOUCH_RUNNABLE, runnable);
+     }
+@@ -238,7 +248,8 @@ class MessageBannerMediator implements SwipeHandler {
+     public void onSwipeUpdated(
+             MotionEvent current, float tx, float ty, float distanceX, float distanceY) {
+         if (isVertical(mSwipeDirection)) {
+-            final float currentGesturePositionY = mSwipeStartTranslation + ty;
++            final float currentGesturePositionY =
++                    mSwipeStartTranslation + (mFromBottomSupplier.getAsBoolean() ? -ty : ty);
+             final float currentTranslationY =
+                     MathUtils.clamp(currentGesturePositionY, -mMaxTranslationYSupplier.get(), 0);
+             mModel.set(TRANSLATION_Y, currentTranslationY);
+diff --git a/components/messages/android/internal/java/src/org/chromium/components/messages/MessageBannerView.java b/components/messages/android/internal/java/src/org/chromium/components/messages/MessageBannerView.java
+index e428a5b72bc..737266a0cb5 100644
+--- a/components/messages/android/internal/java/src/org/chromium/components/messages/MessageBannerView.java
++++ b/components/messages/android/internal/java/src/org/chromium/components/messages/MessageBannerView.java
+@@ -16,6 +16,7 @@ import android.graphics.drawable.BitmapDrawable;
+ import android.graphics.drawable.Drawable;
+ import android.text.TextUtils;
+ import android.util.AttributeSet;
++import android.view.Gravity;
+ import android.view.KeyEvent;
+ import android.view.MotionEvent;
+ import android.view.View;
+@@ -59,7 +60,7 @@ import java.util.function.Supplier;
+ 
+ /** View representing the message banner. */
+ @NullMarked
+-public class MessageBannerView extends RelativeLayout {
++public class MessageBannerView extends RelativeLayout implements MessageContainer.AnchorListener {
+     private View mMessageBanner;
+     private ImageView mIconView;
+     private TextView mTitle;
+@@ -83,6 +84,11 @@ public class MessageBannerView extends RelativeLayout {
+     private @Nullable Drawable mDescriptionDrawable;
+     private boolean mOverrideSecondaryIconContentDescription = true;
+     private @Nullable Supplier<Boolean> mIsWithinTapProtectionPeriodSupplier;
++    // Translation and top margin as the mediator sets them, measured from the top edge. When the
++    // container is anchored to the bottom they are mirrored onto the bottom edge.
++    private float mBannerTranslationY;
++    private int mBannerMarginTop;
++    private boolean mLaidOutFromBottom;
+ 
+     public MessageBannerView(Context context, @Nullable AttributeSet attrs) {
+         super(context, attrs);
+@@ -348,11 +354,46 @@ public class MessageBannerView extends RelativeLayout {
+     }
+ 
+     void setMarginTop(int val) {
++        mBannerMarginTop = val;
+         FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) getLayoutParams();
+-        params.topMargin = val;
++        if (isAnchoredToBottom()) {
++            // Mirrored: the banner rests on the bottom edge, a back message peeks out above.
++            params.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
++            params.bottomMargin = val;
++            params.topMargin = 0;
++            mLaidOutFromBottom = true;
++        } else {
++            if (mLaidOutFromBottom) {
++                params.gravity = Gravity.CENTER_HORIZONTAL;
++                params.bottomMargin = 0;
++                mLaidOutFromBottom = false;
++            }
++            params.topMargin = val;
++        }
+         setLayoutParams(params);
+     }
+ 
++    /**
++     * Sets the vertical translation, measured as if the message came from the top: negative moves
++     * it towards its edge. Mirrored when the container is anchored to the bottom.
++     */
++    void setBannerTranslationY(float translationY) {
++        mBannerTranslationY = translationY;
++        setTranslationY(isAnchoredToBottom() ? -translationY : translationY);
++    }
++
++    /** Whether the message sits in a container anchored to the bottom edge. */
++    boolean isAnchoredToBottom() {
++        return getParent() instanceof MessageContainer container
++                && container.isAnchoredToBottom();
++    }
++
++    @Override
++    public void onAnchorChanged() {
++        if (getLayoutParams() instanceof FrameLayout.LayoutParams) setMarginTop(mBannerMarginTop);
++        setBannerTranslationY(mBannerTranslationY);
++    }
++
+     int getTitleHeightForAnimation() {
+         return mTitle.getHeight();
+     }
+diff --git a/components/messages/android/internal/java/src/org/chromium/components/messages/MessageBannerViewBinder.java b/components/messages/android/internal/java/src/org/chromium/components/messages/MessageBannerViewBinder.java
+index 1bbe7047b0c..545ae47682d 100644
+--- a/components/messages/android/internal/java/src/org/chromium/components/messages/MessageBannerViewBinder.java
++++ b/components/messages/android/internal/java/src/org/chromium/components/messages/MessageBannerViewBinder.java
+@@ -132,11 +132,15 @@ public class MessageBannerViewBinder {
+                                         view.getResources()
+                                                 .getDimensionPixelSize(
+                                                         R.dimen.message_banner_radius);
++                                int visible = (int) (view.getHeight() * p);
++                                // From the bottom, the banner opens upwards from its bottom edge.
++                                boolean fromBottom =
++                                        ((MessageBannerView) view).isAnchoredToBottom();
+                                 outline.setRoundRect(
+                                         0,
+-                                        0,
++                                        fromBottom ? view.getHeight() - visible : 0,
+                                         view.getWidth(),
+-                                        (int) (view.getHeight() * p),
++                                        fromBottom ? view.getHeight() : visible,
+                                         cornerRadius);
+                             }
+                         };
+@@ -146,7 +150,7 @@ public class MessageBannerViewBinder {
+         } else if (propertyKey == TRANSLATION_X) {
+             view.setTranslationX(model.get(TRANSLATION_X));
+         } else if (propertyKey == TRANSLATION_Y) {
+-            view.setTranslationY(model.get(TRANSLATION_Y));
++            view.setBannerTranslationY(model.get(TRANSLATION_Y));
+         } else if (propertyKey == ELEVATION) {
+             view.setElevation(model.get(ELEVATION));
+         } else if (propertyKey == MARGIN_TOP) {
+diff --git a/components/messages/android/java/src/org/chromium/components/messages/MessageContainer.java b/components/messages/android/java/src/org/chromium/components/messages/MessageContainer.java
+index b1c307510cc..c8f4ac98d94 100644
+--- a/components/messages/android/java/src/org/chromium/components/messages/MessageContainer.java
++++ b/components/messages/android/java/src/org/chromium/components/messages/MessageContainer.java
+@@ -67,11 +67,17 @@ public class MessageContainer extends FrameLayout {
+         }
+     }
+ 
++    /** A message view that lays itself out again when the container changes its anchored edge. */
++    interface AnchorListener {
++        void onAnchorChanged();
++    }
++
+     private final MessageContainerA11yDelegateProxy mA11yDelegateProxy =
+             new MessageContainerA11yDelegateProxy();
+     private @Nullable MessageContainerA11yDelegate mA11yDelegate;
+     private boolean mIsInitializingLayout;
+     private int mA11yDismissActionId = NO_ID;
++    private boolean mAnchoredToBottom;
+ 
+     public MessageContainer(Context context, @Nullable AttributeSet attrs) {
+         super(context, attrs);
+@@ -96,6 +102,9 @@ public class MessageContainer extends FrameLayout {
+             index = cur.getElevation() > view.getElevation() ? 1 : 0;
+         }
+         super.addView(view, index);
++        if (mAnchoredToBottom && view instanceof AnchorListener listener) {
++            listener.onAnchorChanged();
++        }
+         onChildCountChanged();
+ 
+         // TODO(crbug.com/40749472): clipChildren should be set to false only when the message is in
+@@ -141,6 +150,23 @@ public class MessageContainer extends FrameLayout {
+                         });
+     }
+ 
++    /**
++     * Sets which edge the messages come from. Bottom is used when the address bar is at the bottom:
++     * the container sits just above it and messages slide up from behind it.
++     */
++    public void setAnchoredToBottom(boolean anchoredToBottom) {
++        if (mAnchoredToBottom == anchoredToBottom) return;
++        mAnchoredToBottom = anchoredToBottom;
++        for (int i = 0; i < getChildCount(); i++) {
++            if (getChildAt(i) instanceof AnchorListener listener) listener.onAnchorChanged();
++        }
++    }
++
++    /** Whether messages come from the bottom edge, see {@link #setAnchoredToBottom}. */
++    public boolean isAnchoredToBottom() {
++        return mAnchoredToBottom;
++    }
++
+     public int getMessageBannerHeight() {
+         assert getChildCount() > 0;
+         return getChildAt(0).getHeight();
