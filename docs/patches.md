@@ -1,11 +1,11 @@
 # The patch series
 
-The series in [`patches/`](../patches) is 385 files, `0000001.patch` to `0000460.patch`, numbered
+The series in [`patches/`](../patches) is 423 files, `0000001.patch` to `0000548.patch`, numbered
 in the order they apply. The files carry no descriptions.
 
 `0000210.patch` is not in the series. That number belongs to the Google Play build, which compiles
 the update check out. The GitHub build keeps the check. `0000114.patch` and `0000117.patch` are also missing: Chromium 157
-removed the code 0000117 changed, and Chromium 158 removed the old passwords row that 0000114 hid. `0000298.patch` to `0000323.patch` are not in this series either; those numbers belong to the 2.1 line.
+removed the code 0000117 changed, and Chromium 158 removed the old passwords row that 0000114 hid. `0000298.patch` to `0000323.patch` are not in this series either; those numbers belong to the 2.1 line. The Bare Passwords work is merged into `0000500.patch`, `0000504.patch`, `0000506.patch`, `0000510.patch`, `0000511.patch` and `0000512.patch`, so the numbers between them, and `0000517.patch`, are unused.
 
 From a clean Chromium checkout at the pinned revision, apply all of them in one command:
 

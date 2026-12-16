@@ -1,0 +1,137 @@
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index b6453cc54e7..cec51a7148f 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -569,6 +569,7 @@
+ #include "chrome/browser/android/tab_web_contents_delegate_android.h"  // nogncheck crbug.com/40147906
+ #include "chrome/browser/android/web_contents_theme_client.h"  // nogncheck crbug.com/40147906
+ #include "chrome/browser/chrome_content_browser_client_android.h"  // nogncheck crbug.com/40147906
++#include "chrome/browser/preferences/android/chrome_shared_preferences.h"  // nogncheck crbug.com/40147906
+ #include "chrome/browser/digital_credentials/digital_identity_provider_android.h"
+ #include "chrome/browser/flags/android/chrome_feature_list.h"
+ #include "chrome/browser/safe_browsing/android/safe_browsing_referring_app_bridge_android.h"
+@@ -583,6 +584,7 @@
+ #include "services/service_manager/public/cpp/interface_provider.h"
+ #include "ui/base/resource/resource_bundle_android.h"
+ #include "ui/base/ui_base_paths.h"
++#include "ui/display/screen.h"
+ #include "ui/display/util/display_util.h"
+ #endif
+ 
+@@ -4863,6 +4865,55 @@ bool IsDevToolsFrontend(WebContents* web_contents) {
+   return web_contents->GetPrimaryMainFrame()->GetLastCommittedURL().SchemeIs(
+       content::kChromeDevToolsScheme);
+ }
++
++// Bare: "Desktop site layout width" in Developer options. With Desktop site on, the layout
++// width is the window width (841 CSS px on the Fold's inner screen), so sites with a wider
++// desktop breakpoint show their tablet layout. 980 and 1280 use the fixed widths Blink already
++// has (the mobile and television viewport styles); the page is then scaled to fit. Zero is
++// Automatic: nothing here applies.
++constexpr char kBareDesktopLayoutWidthKey[] = "Bare.Desktop.LayoutWidth";
++
++std::optional<blink::mojom::ViewportStyle> BareDesktopViewportStyle(
++    WebContents* web_contents) {
++  content::NavigationEntry* entry =
++      web_contents->GetController().GetVisibleEntry();
++  if (!entry || !entry->GetIsOverridingUserAgent()) {
++    return std::nullopt;
++  }
++  const blink::UserAgentOverride& ua_override =
++      web_contents->GetUserAgentOverride();
++  if (!ua_override.ua_metadata_override ||
++      ua_override.ua_metadata_override->mobile) {
++    return std::nullopt;
++  }
++  const int width = android::shared_preferences::GetChromeSharedPreferences()
++                        .ReadInt(kBareDesktopLayoutWidthKey, 0);
++  if (width == 1280) {
++    return blink::mojom::ViewportStyle::kTelevision;
++  }
++  if (width == 980) {
++    return blink::mojom::ViewportStyle::kMobile;
++  }
++  return std::nullopt;
++}
++
++// The style WebContentsImpl::ComputeWebPreferences picks when nothing is forced: the tablet
++// style (window width) from 600 dp up, the mobile style below, and the tablet style when the
++// phone-width user agent switch is on.
++blink::mojom::ViewportStyle NaturalViewportStyle() {
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "bare-user-agent-fit-phone")) {
++    return blink::mojom::ViewportStyle::kDefault;
++  }
++  const display::Display display =
++      display::Screen::Get()->GetPrimaryDisplay();
++  const gfx::Size size = display.GetSizeInPixel();
++  const int min_width = std::min(size.width(), size.height());
++  const int min_width_dp =
++      static_cast<int>(min_width / display.device_scale_factor());
++  return min_width_dp >= 600 ? blink::mojom::ViewportStyle::kDefault
++                             : blink::mojom::ViewportStyle::kMobile;
++}
+ }  // namespace
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
+@@ -4883,6 +4934,10 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
+           web_contents)) {
+     web_prefs->viewport_meta_enabled = true;
+   }
++  if (std::optional<blink::mojom::ViewportStyle> forced =
++          BareDesktopViewportStyle(web_contents)) {
++    web_prefs->viewport_style = *forced;
++  }
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
+ // Fill font preferences. These are not registered on Android unless we're built
+@@ -5300,6 +5355,24 @@ bool ChromeContentBrowserClient::OverrideWebPreferencesAfterNavigation(
+     prefs_changed = true;
+   }
+ 
++  // Bare: the desktop layout width. When it is on the style is forced; when it was on and is
++  // not any more (setting back to Automatic, Desktop site off) only the two styles it uses
++  // are put back to the natural one, so any other tab keeps what it had.
++  if (!IsDevToolsFrontend(web_contents)) {
++    blink::mojom::ViewportStyle want = web_prefs->viewport_style;
++    if (std::optional<blink::mojom::ViewportStyle> forced =
++            BareDesktopViewportStyle(web_contents)) {
++      want = *forced;
++    } else if (want == blink::mojom::ViewportStyle::kTelevision ||
++               want == blink::mojom::ViewportStyle::kMobile) {
++      want = NaturalViewportStyle();
++    }
++    if (web_prefs->viewport_style != want) {
++      web_prefs->viewport_style = want;
++      prefs_changed = true;
++    }
++  }
++
+   // Web preferences are only recomputed when a navigation turns the desktop
+   // user agent on or off, so moving between the Chrome Web Store and another
+   // desktop site leaves the store's viewport rule in place, or misses it.
+diff --git a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
+index 32e288481c6..91b4c3363ba 100644
+--- a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
++++ b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
+@@ -536,6 +536,12 @@ public final class ChromePreferenceKeys {
+      */
+     public static final String BARE_USER_AGENT_FIT_PHONE = "Bare.UserAgent.FitPhone";
+ 
++    /**
++     * The fixed layout width for Desktop site, in CSS pixels: 0 (Automatic, the window width), 980
++     * or 1280. Read by native code in chrome_content_browser_client.cc under the same name.
++     */
++    public static final String BARE_DESKTOP_LAYOUT_WIDTH = "Bare.Desktop.LayoutWidth";
++
+     /** Menu items the user has hidden from the three-dot menu, as stable names, not ids. */
+     public static final String BARE_APP_MENU_HIDDEN_ITEMS = "Bare.AppMenu.HiddenItems";
+ 
+@@ -1546,6 +1552,7 @@ public final class ChromePreferenceKeys {
+                 DOWNLOAD_EXTERNAL_SEND_SIGN_IN,
+                 BARE_USER_AGENT_CUSTOM,
+                 BARE_USER_AGENT_FIT_PHONE,
++                BARE_DESKTOP_LAYOUT_WIDTH,
+                 BARE_APP_MENU_HIDDEN_ITEMS,
+                 BARE_INCOGNITO_BIOMETRIC_ONLY,
+                 BARE_INCOGNITO_WIPE_AFTER,

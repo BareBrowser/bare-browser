@@ -1,0 +1,236 @@
+diff --git a/chrome/browser/touch_to_fill/password_manager/touch_to_fill_password_manager_controller.cc b/chrome/browser/touch_to_fill/password_manager/touch_to_fill_password_manager_controller.cc
+index 46ce62339ce..2cf60d6887c 100644
+--- a/chrome/browser/touch_to_fill/password_manager/touch_to_fill_password_manager_controller.cc
++++ b/chrome/browser/touch_to_fill/password_manager/touch_to_fill_password_manager_controller.cc
+@@ -97,11 +97,18 @@ void TouchToFillPasswordManagerController::InitData(
+ bool TouchToFillPasswordManagerController::Show(
+     std::unique_ptr<TouchToFillPasswordManagerDelegate> ttf_delegate,
+     webauthn::WebAuthnCredManDelegate* cred_man_delegate) {
++  // Bare: a new request replaces a delegate that an earlier one left behind
++  // (a fill or dismissal that never reported back), and lets go of the keyboard
++  // it was holding, even when the new request then shows nothing. Refusing
++  // here kept the keyboard hidden and the key icon dead until the process
++  // restarted.
++  if (ttf_delegate_) {
++    ReleaseStaleState();
++  }
+   if (!ttf_delegate->ShouldShowTouchToFill()) {
+     return false;
+   }
+ 
+-  CHECK(!ttf_delegate_, base::NotFatalUntil::M163);
+   ttf_delegate_ = std::move(ttf_delegate);
+ 
+   cred_man_delegate_ = cred_man_delegate;
+@@ -389,10 +396,27 @@ void TouchToFillPasswordManagerController::Reset() {
+   if (visibility_controller_->IsVisible()) {
+     Close();
+   }
++  // Bare: whatever is left after the close goes too, so a fill or dismissal
++  // that never reported back cannot outlive the page or the focus it was for.
++  if (ttf_delegate_) {
++    ReleaseStaleState();
++  }
+   visibility_controller_->Reset();
+   credentials_.clear();
+ }
+ 
++void TouchToFillPasswordManagerController::ReleaseStaleState() {
++  showing_all_ = false;
++  session_subscription_ = base::CallbackListSubscription();
++  view_.reset();
++  no_passkeys_bridge_.reset();
++  ttf_delegate_.reset();
++  if (visibility_controller_) {
++    // Back to "not showing", so the keyboard is no longer held back.
++    visibility_controller_->SetShown();
++  }
++}
++
+ void TouchToFillPasswordManagerController::ActionCompleted() {
+   if (visibility_controller_) {
+     visibility_controller_->SetShown();
+diff --git a/chrome/browser/touch_to_fill/password_manager/touch_to_fill_password_manager_controller.h b/chrome/browser/touch_to_fill/password_manager/touch_to_fill_password_manager_controller.h
+index 4aa2fd6a088..3bf8df343e2 100644
+--- a/chrome/browser/touch_to_fill/password_manager/touch_to_fill_password_manager_controller.h
++++ b/chrome/browser/touch_to_fill/password_manager/touch_to_fill_password_manager_controller.h
+@@ -119,6 +119,10 @@ class TouchToFillPasswordManagerController {
+   // Resets TTF to the state as if it was never shown.
+   void Reset();
+ 
++  // Bare: drops the delegate and view an earlier request left behind and lets
++  // the keyboard back.
++  void ReleaseStaleState();
++
+ #if defined(UNIT_TEST)
+   void set_view(std::unique_ptr<TouchToFillPasswordManagerView> view) {
+     view_ = std::move(view);
+diff --git a/chrome/browser/touch_to_fill/password_manager/touch_to_fill_password_manager_credential_delegate.cc b/chrome/browser/touch_to_fill/password_manager/touch_to_fill_password_manager_credential_delegate.cc
+index de36e77bbf1..33181d6015e 100644
+--- a/chrome/browser/touch_to_fill/password_manager/touch_to_fill_password_manager_credential_delegate.cc
++++ b/chrome/browser/touch_to_fill/password_manager/touch_to_fill_password_manager_credential_delegate.cc
+@@ -204,6 +204,8 @@ void TouchToFillPasswordManagerCredentialDelegate::OnCredentialSelected(
+     const UiCredential& credential,
+     base::OnceClosure action_complete) {
+   if (!filler_) {
++    // Bare: every exit tells the controller, so it lets go of this delegate.
++    std::move(action_complete).Run();
+     return;
+   }
+ 
+@@ -259,6 +261,7 @@ void TouchToFillPasswordManagerCredentialDelegate::OnPasskeyCredentialSelected(
+     const password_manager::PasskeyCredential& credential,
+     base::OnceClosure action_complete) {
+   if (!webauthn_delegate_) {
++    std::move(action_complete).Run();
+     return;
+   }
+ 
+@@ -274,6 +277,7 @@ void TouchToFillPasswordManagerCredentialDelegate::OnManagePasswordsSelected(
+     bool passkeys_shown,
+     base::OnceClosure action_complete) {
+   if (!filler_) {
++    std::move(action_complete).Run();
+     return;
+   }
+ 
+@@ -300,6 +304,7 @@ void TouchToFillPasswordManagerCredentialDelegate::OnManagePasswordsSelected(
+ void TouchToFillPasswordManagerCredentialDelegate::OnHybridSignInSelected(
+     base::OnceClosure action_complete) {
+   if (!webauthn_delegate_) {
++    std::move(action_complete).Run();
+     return;
+   }
+ 
+@@ -314,6 +319,9 @@ void TouchToFillPasswordManagerCredentialDelegate::OnHybridSignInSelected(
+ void TouchToFillPasswordManagerCredentialDelegate::OnDismiss(
+     base::OnceClosure action_complete) {
+   if (!filler_) {
++    // A fill already finished, or a second dismissal arrives. The controller
++    // must still let go of this delegate, or it refuses every later Show().
++    std::move(action_complete).Run();
+     return;
+   }
+ 
+@@ -328,6 +336,7 @@ void TouchToFillPasswordManagerCredentialDelegate::OnDismiss(
+ void TouchToFillPasswordManagerCredentialDelegate::OnCredManDismissed(
+     base::OnceClosure action_completed) {
+   if (!filler_) {
++    std::move(action_completed).Run();
+     return;
+   }
+   std::move(action_completed).Run();
+@@ -553,10 +562,13 @@ void TouchToFillPasswordManagerCredentialDelegate::OnReauthCompleted(
+     UiCredential credential,
+     uint64_t serial,
+     bool auth_successful) {
+-  CHECK(action_complete_);
+   if (!filler_) {
++    if (action_complete_) {
++      std::move(action_complete_).Run();
++    }
+     return;
+   }
++  CHECK(action_complete_);
+ 
+   // The grant of the check this selection asked for, read here, inside the
+   // check's callback, where nothing else can have replaced it.
+diff --git a/chrome/browser/touch_to_fill/password_manager/touch_to_fill_password_manager_credential_delegate_unittest.cc b/chrome/browser/touch_to_fill/password_manager/touch_to_fill_password_manager_credential_delegate_unittest.cc
+index d9fb85a271c..44c63590ea2 100644
+--- a/chrome/browser/touch_to_fill/password_manager/touch_to_fill_password_manager_credential_delegate_unittest.cc
++++ b/chrome/browser/touch_to_fill/password_manager/touch_to_fill_password_manager_credential_delegate_unittest.cc
+@@ -729,6 +729,81 @@ TEST_F(TouchToFillControllerAutofillTest, Dismiss) {
+       1);
+ }
+ 
++// Bare: after any way out of the sheet, the next request gets a sheet. A
++// delegate that stayed behind once kept every later Show() refused and the
++// keyboard hidden.
++TEST_F(TouchToFillControllerAutofillTest, ShowFillShowAgainGetsASecondSheet) {
++  auto credential =
++      MakeUiCredential({.username = "alice", .password = "p4ssw0rd"});
++  Credential credentials[] = {credential};
++  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
++                           ElementsAreArray(credentials),
++                           TouchToFillPasswordManagerView::kNone))
++      .Times(2);
++  auto make = [&]() {
++    return MakeTouchToFillPasswordManagerDelegate(
++        SubmissionReadinessState::kNoInformation, CreateMockFiller(),
++        form_to_fill(), form_to_fill()->password_element_renderer_id,
++        TouchToFillPasswordManagerCredentialDelegate::ShowHybridOption(false));
++  };
++  EXPECT_TRUE(Show(credentials, make(), /*cred_man_delegate=*/nullptr));
++  EXPECT_CALL(*last_mock_filler(),
++              FillUsernameAndPassword(std::u16string(u"alice"),
++                                      std::u16string(u"p4ssw0rd"), _))
++      .WillOnce(RunOnceCallback<2>(/*trigger_submission=*/false));
++  touch_to_fill_controller().OnCredentialSelected(credential);
++
++  EXPECT_TRUE(Show(credentials, make(), /*cred_man_delegate=*/nullptr));
++}
++
++TEST_F(TouchToFillControllerAutofillTest, ShowAgainAfterAFillThatNeverReported) {
++  auto credential =
++      MakeUiCredential({.username = "alice", .password = "p4ssw0rd"});
++  Credential credentials[] = {credential};
++  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
++                           ElementsAreArray(credentials),
++                           TouchToFillPasswordManagerView::kNone))
++      .Times(2);
++  auto make = [&]() {
++    return MakeTouchToFillPasswordManagerDelegate(
++        SubmissionReadinessState::kNoInformation, CreateMockFiller(),
++        form_to_fill(), form_to_fill()->password_element_renderer_id,
++        TouchToFillPasswordManagerCredentialDelegate::ShowHybridOption(false));
++  };
++  EXPECT_TRUE(Show(credentials, make(), /*cred_man_delegate=*/nullptr));
++  // The fill is started but its callback never runs, and nothing dismisses
++  // the sheet: the delegate is left behind.
++  EXPECT_CALL(*last_mock_filler(), FillUsernameAndPassword(_, _, _));
++  touch_to_fill_controller().OnCredentialSelected(credential);
++
++  // The next request still gets a sheet.
++  EXPECT_TRUE(Show(credentials, make(), /*cred_man_delegate=*/nullptr));
++}
++
++TEST_F(TouchToFillControllerAutofillTest, DismissAfterFillStillReleases) {
++  auto credential =
++      MakeUiCredential({.username = "alice", .password = "p4ssw0rd"});
++  Credential credentials[] = {credential};
++  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
++                           ElementsAreArray(credentials),
++                           TouchToFillPasswordManagerView::kNone))
++      .Times(2);
++  auto make = [&]() {
++    return MakeTouchToFillPasswordManagerDelegate(
++        SubmissionReadinessState::kNoInformation, CreateMockFiller(),
++        form_to_fill(), form_to_fill()->password_element_renderer_id,
++        TouchToFillPasswordManagerCredentialDelegate::ShowHybridOption(false));
++  };
++  EXPECT_TRUE(Show(credentials, make(), /*cred_man_delegate=*/nullptr));
++  EXPECT_CALL(*last_mock_filler(), FillUsernameAndPassword(_, _, _))
++      .WillOnce(RunOnceCallback<2>(/*trigger_submission=*/false));
++  touch_to_fill_controller().OnCredentialSelected(credential);
++  // The sheet reports its close after the fill already finished.
++  touch_to_fill_controller().OnDismiss();
++
++  EXPECT_TRUE(Show(credentials, make(), /*cred_man_delegate=*/nullptr));
++}
++
+ TEST_F(TouchToFillControllerAutofillTest, ManagePasswordsSelected) {
+   Credential credentials[] = {
+       MakeUiCredential({.username = "alice", .password = "p4ssw0rd"})};
+diff --git a/components/password_manager/core/browser/password_credential_filler_impl.cc b/components/password_manager/core/browser/password_credential_filler_impl.cc
+index 08cc364f81d..920be941c13 100644
+--- a/components/password_manager/core/browser/password_credential_filler_impl.cc
++++ b/components/password_manager/core/browser/password_credential_filler_impl.cc
+@@ -44,6 +44,8 @@ void PasswordCredentialFillerImpl::FillUsernameAndPassword(
+     //   b) CHECK(driver_), which would crash.
+     // Supposedly, the user can still dismiss the UI to get out of the broken
+     // state. See crbug.com/349073346.
++    // Bare: the caller is still told, so Touch to Fill lets go of its state.
++    std::move(callback).Run(false);
+     return;
+   }
+ 

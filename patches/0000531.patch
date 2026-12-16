@@ -1,0 +1,138 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/TileGroup.java b/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/TileGroup.java
+index 02f19c67197..fab1a7c0fc7 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/TileGroup.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/TileGroup.java
+@@ -413,6 +413,38 @@ public class TileGroup implements MostVisitedSites.Observer {
+         mTileRenderer = tileRenderer;
+         mOfflineModelObserver = new OfflineModelObserver(offlinePageBridge);
+         mCustomTileModificationDelegate = new CustomTileModificationDelegateImpl();
++        org.chromium.base.ContextUtils.getAppSharedPreferences()
++                .registerOnSharedPreferenceChangeListener(mBareShortcutsListener);
++    }
++
++    // Bare: "Show only pinned shortcuts" in Customize your new tab page.
++    private static final String BARE_ONLY_MINE = "Bare.Appearance.NtpOnlyMyShortcuts";
++
++    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener
++            mBareShortcutsListener =
++                    (prefs, key) -> {
++                        if (!BARE_ONLY_MINE.equals(key)) return;
++                        if (prefs.getBoolean(BARE_ONLY_MINE, false) && bareStartCustomList()) {
++                            return; // The new list arrives from native and reloads the tiles.
++                        }
++                        reloadTilesFromCurrentSuggestions();
++                    };
++
++    /**
++     * With no shortcuts of the user's own yet, the first pin makes native start the custom list
++     * from the tiles on screen, so turning the switch on does not leave the page empty.
++     */
++    private boolean bareStartCustomList() {
++        if (mCurrentSiteSuggestions == null) return false;
++        List<SiteSuggestion> toPin = new ArrayList<>();
++        for (SiteSuggestion s : mCurrentSiteSuggestions) {
++            if (s.isCustomLink()) return false;
++            if (s.sectionType == TileSectionType.PERSONALIZED) toPin.add(s);
++        }
++        if (toPin.isEmpty()) return false;
++        // Native starts the custom list empty when it mixes with history, so pin each one.
++        for (SiteSuggestion s : toPin) mCustomTileModificationDelegate.convert(s);
++        return true;
+     }
+ 
+     @Override
+@@ -700,8 +732,16 @@ public class TileGroup implements MostVisitedSites.Observer {
+ 
+     private static SparseArray<List<Tile>> createTileData(List<SiteSuggestion> suggestions) {
+         SparseArray<List<Tile>> newTileData = createEmptyTileData();
++        boolean onlyMine =
++                org.chromium.base.ContextUtils.getAppSharedPreferences()
++                        .getBoolean(BARE_ONLY_MINE, false);
+         for (int i = 0; i < suggestions.size(); ++i) {
+             SiteSuggestion suggestion = suggestions.get(i);
++            if (onlyMine
++                    && suggestion.sectionType == TileSectionType.PERSONALIZED
++                    && !suggestion.isCustomLink()) {
++                continue;
++            }
+ 
+             List<Tile> sectionTiles = newTileData.get(suggestion.sectionType);
+             if (sectionTiles == null) {
+@@ -820,6 +860,8 @@ public class TileGroup implements MostVisitedSites.Observer {
+         // The mOfflineModelObserver which implements SuggestionsOfflineModelObserver adds itself
+         // as the offlinePageBridge's observer. Calling onDestroy() removes itself from subscribers.
+         mOfflineModelObserver.onDestroy();
++        org.chromium.base.ContextUtils.getAppSharedPreferences()
++                .unregisterOnSharedPreferenceChangeListener(mBareShortcutsListener);
+     }
+ 
+     private class CustomTileModificationDelegateImpl implements CustomTileModificationDelegate {
+diff --git a/chrome/browser/ntp_customization/java/res/layout/ntp_customization_main_bottom_sheet.xml b/chrome/browser/ntp_customization/java/res/layout/ntp_customization_main_bottom_sheet.xml
+index 6160fd23e7f..26f6c650971 100644
+--- a/chrome/browser/ntp_customization/java/res/layout/ntp_customization_main_bottom_sheet.xml
++++ b/chrome/browser/ntp_customization/java/res/layout/ntp_customization_main_bottom_sheet.xml
+@@ -99,6 +99,17 @@ found in the LICENSE file.
+         app:layout_constraintTop_toBottomOf="@id/ntp_customization_options_container"
+         app:layout_constraintStart_toStartOf="parent" />
+ 
++    <org.chromium.components.browser_ui.widget.MaterialSwitchWithText
++        android:id="@+id/bare_shortcuts_switch"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginTop="@dimen/ntp_customization_ntp_cards_margin"
++        android:layout_marginHorizontal="@dimen/ntp_customization_bottom_sheet_layout_padding_bottom"
++        android:paddingHorizontal="@dimen/ntp_customization_edit_icon_margin"
++        android:background="@drawable/ntp_customization_bottom_sheet_list_item_background_single"
++        app:layout_constraintTop_toBottomOf="@id/bare_logo_switch"
++        app:layout_constraintStart_toStartOf="parent" />
++
+ </androidx.constraintlayout.widget.ConstraintLayout>
+ 
+ </ScrollView>
+\ No newline at end of file
+diff --git a/chrome/browser/ntp_customization/java/res/values/bare_strings.xml b/chrome/browser/ntp_customization/java/res/values/bare_strings.xml
+index a6945f9a8c1..dde2ad08cfa 100644
+--- a/chrome/browser/ntp_customization/java/res/values/bare_strings.xml
++++ b/chrome/browser/ntp_customization/java/res/values/bare_strings.xml
+@@ -6,4 +6,5 @@ found in the LICENSE file.
+ -->
+ <resources xmlns:tools="http://schemas.android.com/tools">
+     <string name="bare_ntp_customization_logo" tools:ignore="MissingTranslation">Bare logo</string>
++    <string name="bare_ntp_customization_mine" tools:ignore="MissingTranslation">Show only pinned shortcuts</string>
+ </resources>
+diff --git a/chrome/browser/ntp_customization/java/src/org/chromium/chrome/browser/ntp_customization/NtpCustomizationCoordinator.java b/chrome/browser/ntp_customization/java/src/org/chromium/chrome/browser/ntp_customization/NtpCustomizationCoordinator.java
+index c925656bed5..353b3ca0f2d 100644
+--- a/chrome/browser/ntp_customization/java/src/org/chromium/chrome/browser/ntp_customization/NtpCustomizationCoordinator.java
++++ b/chrome/browser/ntp_customization/java/src/org/chromium/chrome/browser/ntp_customization/NtpCustomizationCoordinator.java
+@@ -173,6 +173,7 @@ public class NtpCustomizationCoordinator {
+         if (mBottomSheetType == MAIN) {
+             View mainBottomSheetView = mViewFlipperView.findViewById(R.id.main_bottom_sheet);
+             setUpBareLogoSwitch(mainBottomSheetView);
++            setUpBareShortcutsSwitch(mainBottomSheetView);
+             containerPropertyModel = new PropertyModel(LIST_CONTAINER_KEYS);
+             PropertyModelChangeProcessor.create(
+                     containerPropertyModel,
+@@ -481,6 +482,23 @@ public class NtpCustomizationCoordinator {
+                         prefs.edit().putBoolean("Bare.Appearance.NtpLogo", checked).apply());
+     }
+ 
++    private void setUpBareShortcutsSwitch(View mainBottomSheetView) {
++        org.chromium.components.browser_ui.widget.MaterialSwitchWithText mineSwitch =
++                mainBottomSheetView.findViewById(R.id.bare_shortcuts_switch);
++        if (mineSwitch == null) return;
++        android.content.SharedPreferences prefs =
++                org.chromium.base.ContextUtils.getAppSharedPreferences();
++        mineSwitch.setText(
++                mainBottomSheetView.getContext().getString(R.string.bare_ntp_customization_mine));
++        mineSwitch.setCheckedWithoutAnimation(
++                prefs.getBoolean("Bare.Appearance.NtpOnlyMyShortcuts", false));
++        mineSwitch.setOnCheckedChangeListener(
++                (button, checked) ->
++                        prefs.edit()
++                                .putBoolean("Bare.Appearance.NtpOnlyMyShortcuts", checked)
++                                .apply());
++    }
++
+     void setNtpThemeSyncHistoryCoordinatorForTesting(NtpThemeSyncHistoryCoordinator coordinator) {
+         mNtpThemeSyncHistoryCoordinator = coordinator;
+     }

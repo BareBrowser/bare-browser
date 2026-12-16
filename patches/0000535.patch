@@ -1,0 +1,71 @@
+diff --git a/chrome/browser/ui/android/bare_backup_passwords.cc b/chrome/browser/ui/android/bare_backup_passwords.cc
+index ba8f2a0f937..156866f6b2f 100644
+--- a/chrome/browser/ui/android/bare_backup_passwords.cc
++++ b/chrome/browser/ui/android/bare_backup_passwords.cc
+@@ -69,12 +69,14 @@ base::Time OrNow(base::Time time) {
+ class Collector : public password_manager::PasswordStoreConsumer {
+  public:
+   Collector(Profile* profile,
+-            base::OnceCallback<void(CollectedPasswords)> done)
++            base::OnceCallback<void(std::optional<CollectedPasswords>)> done)
+       : profile_(profile), done_(std::move(done)) {}
+ 
+   void Start() {
+     scoped_refptr<PasswordStoreInterface> store = StoreFor(profile_);
+     if (!store) {
++      // The store can't be read: no passwords is not the same as none saved.
++      failed_ = true;
+       Finish();
+       return;
+     }
+@@ -106,7 +108,11 @@ class Collector : public password_manager::PasswordStoreConsumer {
+       base::expected<std::vector<StoredCredential>,
+                      password_manager::PasswordStoreBackendError> results)
+       override {
+-    if (results.has_value()) {
++    if (!results.has_value()) {
++      // A backup without the passwords would look complete and isn't, so the
++      // caller gets nothing and the backup fails.
++      failed_ = true;
++    } else {
+       for (const StoredCredential& saved : *results) {
+         if (saved.scheme != PasswordForm::Scheme::kHtml ||
+             !IsBackupRealm(saved.signon_realm)) {
+@@ -134,13 +140,18 @@ class Collector : public password_manager::PasswordStoreConsumer {
+   }
+ 
+   void Finish() {
+-    std::move(done_).Run(std::move(collected_));
++    if (failed_) {
++      std::move(done_).Run(std::nullopt);
++    } else {
++      std::move(done_).Run(std::move(collected_));
++    }
+     delete this;
+   }
+ 
+   raw_ptr<Profile> profile_;
+-  base::OnceCallback<void(CollectedPasswords)> done_;
++  base::OnceCallback<void(std::optional<CollectedPasswords>)> done_;
+   CollectedPasswords collected_;
++  bool failed_ = false;
+   base::WeakPtrFactory<Collector> weak_factory_{this};
+ };
+ 
+@@ -451,15 +462,7 @@ void CollectPasswords(
+     std::move(done).Run(std::nullopt);
+     return;
+   }
+-  (new Collector(profile,
+-                 base::BindOnce(
+-                     [](base::OnceCallback<void(
+-                            std::optional<CollectedPasswords>)> done,
+-                        CollectedPasswords passwords) {
+-                       std::move(done).Run(std::move(passwords));
+-                     },
+-                     std::move(done))))
+-      ->Start();
++  (new Collector(profile, std::move(done)))->Start();
+ }
+ 
+ void VaultHoldsPackageData(Profile* profile,

@@ -1,0 +1,184 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/SuggestionsTileView.java b/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/SuggestionsTileView.java
+index 9ea0c6b5265..85650529d9d 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/SuggestionsTileView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/SuggestionsTileView.java
+@@ -121,6 +121,36 @@ public class SuggestionsTileView extends TileView {
+         super.togglePinnedShortcutBadge(isVisible && !isGridTile());
+     }
+ 
++    /**
++     * Bare: whether a full-size icon with see-through parts would disappear into the page, a white
++     * mark on a light page or a dark one on a dark page. Everything else is drawn on its own.
++     */
++    private boolean needsBacking(Bitmap icon) {
++        if (!icon.hasAlpha()) return false;
++        Bitmap small = Bitmap.createScaledBitmap(icon, 16, 16, true);
++        double sum = 0;
++        int count = 0;
++        for (int y = 0; y < 16; y++) {
++            for (int x = 0; x < 16; x++) {
++                int pixel = small.getPixel(x, y);
++                if (android.graphics.Color.alpha(pixel) < 128) continue;
++                sum +=
++                        (0.2126 * android.graphics.Color.red(pixel)
++                                        + 0.7152 * android.graphics.Color.green(pixel)
++                                        + 0.0722 * android.graphics.Color.blue(pixel))
++                                / 255.0;
++                count++;
++            }
++        }
++        if (count == 0) return false;
++        double luminance = sum / count;
++        boolean night =
++                (getResources().getConfiguration().uiMode
++                                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
++                        == android.content.res.Configuration.UI_MODE_NIGHT_YES;
++        return night ? luminance < 0.2 : luminance > 0.85;
++    }
++
+     private void setGridIconLayoutParams(@Nullable Drawable icon) {
+         Resources res = getResources();
+         int square = res.getDimensionPixelSize(R.dimen.bare_mvt_tile_icon_size);
+@@ -128,9 +158,13 @@ public class SuggestionsTileView extends TileView {
+         // The letter tile is drawn as a coloured square of its own.
+         boolean isLetter = icon instanceof BitmapDrawable;
+         boolean fill = isLetter;
++        // A full-size opaque icon is the tile. Small icons, and icons with see-through corners,
++        // sit on a soft backing of the same shape so every tile has the same footprint.
++        boolean opaqueFill = false;
+         if (icon instanceof RoundedBitmapDrawable rounded) {
+             Bitmap bitmap = rounded.getBitmap();
+             fill = bitmap != null && isLargeIcon(bitmap, square);
++            opaqueFill = fill && !needsBacking(bitmap);
+         }
+         int size = fill ? square : small;
+         MarginLayoutParams params = (MarginLayoutParams) mIconView.getLayoutParams();
+@@ -139,7 +173,7 @@ public class SuggestionsTileView extends TileView {
+         params.topMargin = (square - size) / 2;
+         mIconView.setLayoutParams(params);
+         if (mIconBackgroundView != null) {
+-            mIconBackgroundView.setVisibility(isLetter ? INVISIBLE : VISIBLE);
++            mIconBackgroundView.setVisibility(isLetter || opaqueFill ? INVISIBLE : VISIBLE);
+         }
+     }
+ 
+diff --git a/chrome/browser/ntp_customization/BUILD.gn b/chrome/browser/ntp_customization/BUILD.gn
+index 74c254c040f..7896eb40f93 100644
+--- a/chrome/browser/ntp_customization/BUILD.gn
++++ b/chrome/browser/ntp_customization/BUILD.gn
+@@ -311,6 +311,7 @@ android_resources("java_resources") {
+     "java/res/values-night/colors.xml",
+     "java/res/values-sw600dp/dimens.xml",
+     "java/res/values/colors.xml",
++    "java/res/values/bare_strings.xml",
+     "java/res/values/dimens.xml",
+     "java/res/values/ids.xml",
+     "java/res/values/styles.xml",
+diff --git a/chrome/browser/ntp_customization/java/res/layout/ntp_customization_main_bottom_sheet.xml b/chrome/browser/ntp_customization/java/res/layout/ntp_customization_main_bottom_sheet.xml
+index 371e68dfb41..6160fd23e7f 100644
+--- a/chrome/browser/ntp_customization/java/res/layout/ntp_customization_main_bottom_sheet.xml
++++ b/chrome/browser/ntp_customization/java/res/layout/ntp_customization_main_bottom_sheet.xml
+@@ -88,6 +88,17 @@ found in the LICENSE file.
+         app:layout_constraintStart_toStartOf="parent" >
+     </org.chromium.chrome.browser.ntp_customization.BottomSheetListContainerView>
+ 
++    <org.chromium.components.browser_ui.widget.MaterialSwitchWithText
++        android:id="@+id/bare_logo_switch"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginTop="@dimen/ntp_customization_ntp_cards_margin"
++        android:layout_marginHorizontal="@dimen/ntp_customization_bottom_sheet_layout_padding_bottom"
++        android:paddingHorizontal="@dimen/ntp_customization_edit_icon_margin"
++        android:background="@drawable/ntp_customization_bottom_sheet_list_item_background_single"
++        app:layout_constraintTop_toBottomOf="@id/ntp_customization_options_container"
++        app:layout_constraintStart_toStartOf="parent" />
++
+ </androidx.constraintlayout.widget.ConstraintLayout>
+ 
+ </ScrollView>
+\ No newline at end of file
+diff --git a/chrome/browser/ntp_customization/java/res/values/bare_strings.xml b/chrome/browser/ntp_customization/java/res/values/bare_strings.xml
+new file mode 100644
+index 00000000000..a6945f9a8c1
+--- /dev/null
++++ b/chrome/browser/ntp_customization/java/res/values/bare_strings.xml
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 The Chromium Authors
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++<resources xmlns:tools="http://schemas.android.com/tools">
++    <string name="bare_ntp_customization_logo" tools:ignore="MissingTranslation">Bare logo</string>
++</resources>
+diff --git a/chrome/browser/ntp_customization/java/src/org/chromium/chrome/browser/ntp_customization/NtpCustomizationCoordinator.java b/chrome/browser/ntp_customization/java/src/org/chromium/chrome/browser/ntp_customization/NtpCustomizationCoordinator.java
+index aa7b4983b5a..c925656bed5 100644
+--- a/chrome/browser/ntp_customization/java/src/org/chromium/chrome/browser/ntp_customization/NtpCustomizationCoordinator.java
++++ b/chrome/browser/ntp_customization/java/src/org/chromium/chrome/browser/ntp_customization/NtpCustomizationCoordinator.java
+@@ -172,6 +172,7 @@ public class NtpCustomizationCoordinator {
+         // should show.
+         if (mBottomSheetType == MAIN) {
+             View mainBottomSheetView = mViewFlipperView.findViewById(R.id.main_bottom_sheet);
++            setUpBareLogoSwitch(mainBottomSheetView);
+             containerPropertyModel = new PropertyModel(LIST_CONTAINER_KEYS);
+             PropertyModelChangeProcessor.create(
+                     containerPropertyModel,
+@@ -462,6 +463,24 @@ public class NtpCustomizationCoordinator {
+         return mNtpThemeSyncHistoryCoordinator;
+     }
+ 
++    /**
++     * Bare: the switch for the Bare logo on this page. It reads and writes the same stored value
++     * as the one in Settings, and the logo watches that value, so each follows the other.
++     */
++    private void setUpBareLogoSwitch(View mainBottomSheetView) {
++        org.chromium.components.browser_ui.widget.MaterialSwitchWithText logoSwitch =
++                mainBottomSheetView.findViewById(R.id.bare_logo_switch);
++        if (logoSwitch == null) return;
++        android.content.SharedPreferences prefs =
++                org.chromium.base.ContextUtils.getAppSharedPreferences();
++        logoSwitch.setText(
++                mainBottomSheetView.getContext().getString(R.string.bare_ntp_customization_logo));
++        logoSwitch.setCheckedWithoutAnimation(prefs.getBoolean("Bare.Appearance.NtpLogo", true));
++        logoSwitch.setOnCheckedChangeListener(
++                (button, checked) ->
++                        prefs.edit().putBoolean("Bare.Appearance.NtpLogo", checked).apply());
++    }
++
+     void setNtpThemeSyncHistoryCoordinatorForTesting(NtpThemeSyncHistoryCoordinator coordinator) {
+         mNtpThemeSyncHistoryCoordinator = coordinator;
+     }
+diff --git a/chrome/browser/ui/android/logo/java/src/org/chromium/chrome/browser/logo/LogoMediator.java b/chrome/browser/ui/android/logo/java/src/org/chromium/chrome/browser/logo/LogoMediator.java
+index bfd96bf7e1b..7ecba336cfd 100644
+--- a/chrome/browser/ui/android/logo/java/src/org/chromium/chrome/browser/logo/LogoMediator.java
++++ b/chrome/browser/ui/android/logo/java/src/org/chromium/chrome/browser/logo/LogoMediator.java
+@@ -145,8 +145,19 @@ public class LogoMediator implements TemplateUrlServiceObserver {
+         }
+         mDefaultGoogleLogoDrawable = defaultGoogleLogoDrawable;
+         mLogoModel.set(LogoProperties.LOGO_AVAILABLE_CALLBACK, onLogoAvailableCallback);
++        // Bare: the logo follows its switch at once, wherever the switch is flipped.
++        ContextUtils.getAppSharedPreferences()
++                .registerOnSharedPreferenceChangeListener(mBareLogoPrefListener);
+     }
+ 
++    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener
++            mBareLogoPrefListener =
++                    (prefs, key) -> {
++                        if ("Bare.Appearance.NtpLogo".equals(key) && !mIsDestroyed) {
++                            updateVisibility();
++                        }
++                    };
++
+     /**
+      * Initialize the mediator with the components that had native initialization dependencies, i.e.
+      * Profile..
+@@ -227,6 +238,8 @@ public class LogoMediator implements TemplateUrlServiceObserver {
+         if (mIsDestroyed) return;
+ 
+         mIsDestroyed = true;
++        ContextUtils.getAppSharedPreferences()
++                .unregisterOnSharedPreferenceChangeListener(mBareLogoPrefListener);
+         cleanUp();
+ 
+         if (mProfile != null) {

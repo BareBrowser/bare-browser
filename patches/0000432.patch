@@ -1,8 +1,8 @@
 diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
-index 15013662ddb..5c2c238ee55 100644
+index 97e4230da5e..7a4eacd8814 100644
 --- a/chrome/android/chrome_java_sources.gni
 +++ b/chrome/android/chrome_java_sources.gni
-@@ -314,6 +314,8 @@ chrome_java_sources = [
+@@ -316,6 +316,8 @@ chrome_java_sources = [
    "java/src/org/chromium/chrome/browser/bare/BareUpdateCheck.java",
    "java/src/org/chromium/chrome/browser/bare/BareBackupUpgradeOverlay.java",
    "java/src/org/chromium/chrome/browser/bare/BareStartupProgress.java",
@@ -12,11 +12,11 @@ index 15013662ddb..5c2c238ee55 100644
    "java/src/org/chromium/chrome/browser/bare/notices/BareNotices.java",
    "java/src/org/chromium/chrome/browser/bare/notices/BareNoticesFragment.java",
 diff --git a/chrome/android/java/res/xml/appearance_preferences.xml b/chrome/android/java/res/xml/appearance_preferences.xml
-index 2474414e0bb..be8c8fd5c60 100644
+index 53f62bddc7e..0b12e3dfaf3 100644
 --- a/chrome/android/java/res/xml/appearance_preferences.xml
 +++ b/chrome/android/java/res/xml/appearance_preferences.xml
-@@ -63,4 +63,11 @@ exclusive options. -->
-         android:order="6"
+@@ -69,4 +69,11 @@ exclusive options. -->
+         android:order="7"
          android:title="@string/tab_position_settings_title" />
  
 +    <ListPreference
@@ -27,23 +27,8 @@ index 2474414e0bb..be8c8fd5c60 100644
 +        android:summary="@string/bare_tab_style_summary" />
 +
  </PreferenceScreen>
-diff --git a/chrome/android/java/res_chromium_base/values/channel_constants.xml b/chrome/android/java/res_chromium_base/values/channel_constants.xml
-index c499604dec8..3225d0e9256 100644
---- a/chrome/android/java/res_chromium_base/values/channel_constants.xml
-+++ b/chrome/android/java/res_chromium_base/values/channel_constants.xml
-@@ -201,6 +201,10 @@ found in the LICENSE file.
-     <string name="bare_startup_starting">Starting Bare</string>
-     <string name="bare_startup_tabs">Restoring tabs</string>
-     <string name="bare_startup_page">Opening your page</string>
-+    <string name="bare_tab_style_title">Tab style</string>
-+    <string name="bare_tab_style_summary">Applies on wide screens. Phones always use vertical tabs.</string>
-+    <string name="bare_tab_style_strip">Tab strip</string>
-+    <string name="bare_tab_style_vertical">Vertical tabs</string>
-     <string name="bare_incognito_mode">Incognito mode</string>
-     <string name="bare_incognito_fact_cookies">Session cookies cleared when done</string>
-     <string name="bare_incognito_fact_downloads">Downloads and bookmarks stay</string>
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/appearance/settings/AppearanceSettingsFragment.java b/chrome/android/java/src/org/chromium/chrome/browser/appearance/settings/AppearanceSettingsFragment.java
-index 11b23c0949c..ad96bfe6482 100644
+index f7b3dd8d503..33b2e77cf23 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/appearance/settings/AppearanceSettingsFragment.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/appearance/settings/AppearanceSettingsFragment.java
 @@ -9,6 +9,7 @@ import android.content.SharedPreferences.OnSharedPreferenceChangeListener;
@@ -54,7 +39,7 @@ index 11b23c0949c..ad96bfe6482 100644
  import androidx.preference.Preference;
  
  import org.chromium.base.Callback;
-@@ -63,6 +64,9 @@ public class AppearanceSettingsFragment extends ChromeBaseSettingsFragment
+@@ -66,6 +67,9 @@ public class AppearanceSettingsFragment extends ChromeBaseSettingsFragment
      public static final String PREF_UI_THEME = "ui_theme";
      public static final String PREF_TAB_POSITION = "tab_position";
      private static final String PREF_BARE_TOOLBAR = "bare_toolbar";
@@ -64,7 +49,7 @@ index 11b23c0949c..ad96bfe6482 100644
  
      private static final String USER_ACTION_BOTTOM_BAR_ENABLED = "Settings.BottomBar.Enabled";
      private static final String USER_ACTION_BOTTOM_BAR_DISABLED = "Settings.BottomBar.Disabled";
-@@ -92,6 +96,7 @@ public class AppearanceSettingsFragment extends ChromeBaseSettingsFragment
+@@ -100,6 +104,7 @@ public class AppearanceSettingsFragment extends ChromeBaseSettingsFragment
          initHomepagePref();
          initTabPositionPref();
          initMinimalLayoutPref();
@@ -72,7 +57,7 @@ index 11b23c0949c..ad96bfe6482 100644
      }
  
      @Override
-@@ -389,6 +394,34 @@ public class AppearanceSettingsFragment extends ChromeBaseSettingsFragment
+@@ -441,6 +446,48 @@ public class AppearanceSettingsFragment extends ChromeBaseSettingsFragment
      }
  
      /** The bottom bar's own shortcuts mean nothing in the layout that has no bar. */
@@ -94,6 +79,20 @@ index 11b23c0949c..ad96bfe6482 100644
 +                                .readBoolean(ChromePreferenceKeys.BARE_TAB_STYLE_VERTICAL, false)
 +                        ? TAB_STYLE_VERTICAL
 +                        : TAB_STYLE_STRIP);
++        // Tab style only changes anything on a wide screen (tablet, desktop, an unfolded foldable).
++        // A phone has no row. A folded foldable keeps it, switched off, and says to unfold. The
++        // entries are always set first: a dialog restored after a fold needs them even while the
++        // row is off.
++        if (!DeviceFormFactor.isNonMultiDisplayContextOnTablet(requireContext())) {
++            if (DeviceInfo.isFoldable()) {
++                style.setSummaryProvider(null);
++                style.setSummary(R.string.bare_tab_style_unfold);
++                style.setEnabled(false);
++            } else {
++                style.setVisible(false);
++            }
++            return;
++        }
 +        style.setOnPreferenceChangeListener(
 +                (pref, newValue) -> {
 +                    ChromeSharedPreferences.getInstance()
@@ -221,18 +220,19 @@ index 00000000000..5158991a982
 +    }
 +}
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedRootUiCoordinator.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedRootUiCoordinator.java
-index ed0b4489e08..b9fcff285d1 100644
+index d6b8f76d7fc..9d2859c6a47 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedRootUiCoordinator.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedRootUiCoordinator.java
-@@ -74,6 +74,7 @@ import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
+@@ -75,6 +75,8 @@ import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
  import org.chromium.chrome.browser.back_press.BackPressManager;
  import org.chromium.chrome.browser.bare.BareToolbarActionCatalogue;
  import org.chromium.chrome.browser.bare.BareVerticalTabsDrawer;
 +import org.chromium.chrome.browser.bare.BareWideTabs;
++import org.chromium.chrome.browser.bare.passwords.BarePasswordsCard;
  import org.chromium.chrome.browser.bookmarks.BookmarkManagerOpener;
  import org.chromium.chrome.browser.bookmarks.BookmarkManagerOpenerImpl;
  import org.chromium.chrome.browser.bookmarks.BookmarkModel;
-@@ -237,6 +238,7 @@ import org.chromium.chrome.browser.tasks.tab_management.vertical_tabs.VerticalTa
+@@ -244,6 +246,7 @@ import org.chromium.chrome.browser.tasks.tab_management.vertical_tabs.VerticalTa
  import org.chromium.chrome.browser.tasks.tab_management.vertical_tabs.VerticalTabsSideUiCoordinator;
  import org.chromium.chrome.browser.tips.TipsOptInCoordinator;
  import org.chromium.chrome.browser.tips.TipsUtils;
@@ -240,7 +240,7 @@ index ed0b4489e08..b9fcff285d1 100644
  import org.chromium.chrome.browser.toolbar.ToolbarButtonInProductHelpController;
  import org.chromium.chrome.browser.toolbar.ToolbarFeatures;
  import org.chromium.chrome.browser.toolbar.ToolbarIntentMetadata;
-@@ -753,6 +755,9 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
+@@ -765,6 +768,9 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
              ActionUtils.registerBottomBarActions(mActionRegistry);
          }
  
@@ -250,7 +250,7 @@ index ed0b4489e08..b9fcff285d1 100644
          mInsetObserver = insetObserver;
          mBackButtonShouldCloseTabFn = backButtonShouldCloseTabFn;
          mSendToBackground = sendToBackground;
-@@ -897,6 +902,7 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
+@@ -914,6 +920,7 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
              mBareToolbarActionCatalogue.destroy();
              mBareToolbarActionCatalogue = null;
          }
@@ -258,7 +258,7 @@ index ed0b4489e08..b9fcff285d1 100644
          if (mBareVerticalTabsDrawer != null) {
              mBareVerticalTabsDrawer.destroy();
              mBareVerticalTabsDrawer = null;
-@@ -1208,17 +1214,7 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
+@@ -1226,24 +1233,28 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
                                  Tab tab = mActivityTabProvider.get();
                                  if (tab != null && tab.canGoForward()) tab.goForward();
                              },
@@ -277,10 +277,14 @@ index ed0b4489e08..b9fcff285d1 100644
                              () ->
                                      // The card is opened by the activity, which the root
                                      // coordinator's own handler does not reach.
-@@ -1228,6 +1224,19 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
-         }
-     }
- 
+                                     ((ChromeActivity) mActivity)
+                                             .onMenuOrKeyboardAction(
+-                                                    R.id.task_manager, false, null, null));
++                                                    R.id.task_manager, false, null, null),
++                            () -> BarePasswordsCard.show(mActivity));
++        }
++    }
++
 +    /** Opens the vertical tabs drawer, or closes it if it is open. */
 +    private void toggleBareVerticalTabsDrawer() {
 +        if (mBareVerticalTabsDrawer == null) {
@@ -290,14 +294,12 @@ index ed0b4489e08..b9fcff285d1 100644
 +                            () -> mTabModelSelectorSupplier.get(),
 +                            () -> mTabCreatorManagerSupplier.get(),
 +                            () -> mTabContentManagerSupplier.get());
-+        }
+         }
 +        mBareVerticalTabsDrawer.toggle();
-+    }
-+
+     }
+ 
      @Override
-     protected void onFindToolbarShown() {
-         super.onFindToolbarShown();
-@@ -2951,7 +2960,11 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
+@@ -3060,7 +3071,11 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
  
      @Override
      protected boolean shouldSuppressTabStripAtStart() {
@@ -311,10 +313,10 @@ index ed0b4489e08..b9fcff285d1 100644
  
      @Override
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
-index 8eb5586164b..7feefb71482 100644
+index 8e0ff64d335..a8b22ab9b2c 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
-@@ -206,6 +206,7 @@ import org.chromium.chrome.browser.toolbar.extensions.ExtensionsToolbarCoordinat
+@@ -210,6 +210,7 @@ import org.chromium.chrome.browser.toolbar.extensions.ExtensionsToolbarCoordinat
  import org.chromium.chrome.browser.toolbar.forward_button.ForwardButtonCoordinator;
  import org.chromium.chrome.browser.bare.BareMinimalLeftButton;
  import org.chromium.chrome.browser.bare.BareMinimalRightButton;
@@ -322,7 +324,7 @@ index 8eb5586164b..7feefb71482 100644
  import org.chromium.chrome.browser.toolbar.home_button.HomeButtonCoordinator;
  import org.chromium.chrome.browser.toolbar.load_progress.LoadProgressCoordinator;
  import org.chromium.chrome.browser.toolbar.menu_button.MenuButton;
-@@ -469,6 +470,7 @@ public class ToolbarManager
+@@ -473,6 +474,7 @@ public class ToolbarManager
  
      private @MonotonicNonNull HomeButtonCoordinator mHomeButtonCoordinator;
      private @Nullable BareMinimalLeftButton mBareMinimalLeftButton;
@@ -330,7 +332,7 @@ index 8eb5586164b..7feefb71482 100644
      private @Nullable BareMinimalRightButton mBareMinimalRightButton;
      private @MonotonicNonNull ToggleTabStackButtonCoordinator mTabSwitcherButtonCoordinator;
      private @MonotonicNonNull TabSwitcherActionProvider mTabSwitcherActionProvider;
-@@ -1206,6 +1208,9 @@ public class ToolbarManager
+@@ -1208,6 +1210,9 @@ public class ToolbarManager
                              mActionRegistry);
              mBareMinimalLeftButton =
                      BareMinimalLeftButton.maybeCreate(mHomeButtonCoordinator, mActionRegistry);
@@ -340,7 +342,7 @@ index 8eb5586164b..7feefb71482 100644
          }
  
          ChromeImageButton backButton = mControlContainer.findViewById(R.id.back_button);
-@@ -2323,7 +2328,8 @@ public class ToolbarManager
+@@ -2326,7 +2331,8 @@ public class ToolbarManager
                  () -> {
                      mHomepageEnabledSupplier.set(
                              HomepageManager.getInstance()
@@ -350,7 +352,7 @@ index 8eb5586164b..7feefb71482 100644
                  };
  
          HomepageManager.getInstance().addListener(mHomepageStateListener);
-@@ -3403,6 +3409,10 @@ public class ToolbarManager
+@@ -3402,6 +3408,10 @@ public class ToolbarManager
              mBareMinimalLeftButton.destroy();
              mBareMinimalLeftButton = null;
          }
@@ -361,7 +363,7 @@ index 8eb5586164b..7feefb71482 100644
          if (mHomeButtonCoordinator != null) {
              mHomeButtonCoordinator.destroy();
          }
-@@ -3899,8 +3909,10 @@ public class ToolbarManager
+@@ -3898,8 +3908,10 @@ public class ToolbarManager
  
          Tab currentTab = mLocationBarModel.getTab();
          boolean tabCrashed = currentTab != null && SadTab.isShowing(currentTab);
@@ -374,10 +376,10 @@ index 8eb5586164b..7feefb71482 100644
  
          mToolbar.updateButtonVisibility();
 diff --git a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
-index 183c4022492..1af129ac45f 100644
+index c2117c9dbae..32e288481c6 100644
 --- a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
 +++ b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
-@@ -551,6 +551,12 @@ public final class ChromePreferenceKeys {
+@@ -559,6 +559,12 @@ public final class ChromePreferenceKeys {
  
      /** Whether a cold start shows the progress screen. On unless the user turned it off. */
      public static final String BARE_STARTUP_PROGRESS = "Bare.StartupProgress";
@@ -390,7 +392,7 @@ index 183c4022492..1af129ac45f 100644
      public static final String BARE_TOOLBAR_ALWAYS_VISIBLE = "Bare.ToolbarAlwaysVisible";
  
      /** Whether screenshots are blocked in Incognito. Off unless the user turned it on. */
-@@ -1530,6 +1536,7 @@ public final class ChromePreferenceKeys {
+@@ -1548,6 +1554,7 @@ public final class ChromePreferenceKeys {
                  BARE_HAPTICS,
                  BARE_GLASS,
                  BARE_STARTUP_PROGRESS,
