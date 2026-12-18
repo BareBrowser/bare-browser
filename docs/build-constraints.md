@@ -101,3 +101,5 @@ the code: the navigation blur transition, the new tab page identity disc, the
 Google Password Manager settings row, and the bottom bar disappearing on the new
 tab page. Patches 0000106, 0000113, 0000114 and 0000117 deal with each. A feature default
 changed in code is inert until that setting is on, so check the config first.
+
+If you find a flag that does what this page says it cannot, write to support@barebrowser.org.
