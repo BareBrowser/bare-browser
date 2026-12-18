@@ -50,3 +50,5 @@ upstream release:
 
 Replace the `.crx`, refresh the `.sha256`, and update the id, version and file
 name in `chrome/browser/extensions/bare_bundled_extensions_loader.cc`.
+
+Bare checks the bundled crx against the SHA-256 in the .sha256 file next to it.
