@@ -1,0 +1,51 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+index 19e27fb3212..c7f49fc257b 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+@@ -1324,6 +1324,8 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
+     @Override
+     public void onWindowFocusChanged(boolean hasFocus) {
+         super.onWindowFocusChanged(hasFocus);
++        // Bare: a password or code copied before the process died is still on the clipboard.
++        if (hasFocus) org.chromium.chrome.browser.bare.passwords.BarePasswordsClipboard.clearLeftover(this);
+         if (hasFocus) BareImmersive.reapply(this);
+ 
+         Clipboard.getInstance().onWindowFocusChanged(hasFocus);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsClipboard.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsClipboard.java
+index c6c9f29399b..b5ae35ce48a 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsClipboard.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsClipboard.java
+@@ -73,6 +73,18 @@ public final class BarePasswordsClipboard {
+         }
+     }
+ 
++    private static boolean sLeftoverChecked;
++
++    /**
++     * Once per process: a secret copied before the process died, so its timer never ran, is
++     * still on the clipboard. Takes it off.
++     */
++    public static void clearLeftover(Context context) {
++        if (sLeftoverChecked || sPending != null) return;
++        sLeftoverChecked = true;
++        clearIfStillOurs(context.getApplicationContext());
++    }
++
+     private static void clearPending() {
+         Context app = sPending;
+         if (app == null) return;
+diff --git a/third_party/blink/renderer/core/html/forms/bare_fill_icon.cc b/third_party/blink/renderer/core/html/forms/bare_fill_icon.cc
+index b6a08916f19..189a58ab3d2 100644
+--- a/third_party/blink/renderer/core/html/forms/bare_fill_icon.cc
++++ b/third_party/blink/renderer/core/html/forms/bare_fill_icon.cc
+@@ -58,8 +58,9 @@ class BareFillIconElement final : public HTMLDivElement {
+  private:
+   void DefaultEventHandler(Event& event) override {
+     auto* input = DynamicTo<HTMLInputElement>(OwnerShadowHost());
++    // A click a page script made up (dispatchEvent) is not the user tapping the key.
+     if (!input || event.type() != event_type_names::kClick ||
+-        !IsA<MouseEvent>(event)) {
++        !IsA<MouseEvent>(event) || !event.isTrusted()) {
+       HTMLDivElement::DefaultEventHandler(event);
+       return;
+     }

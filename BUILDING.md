@@ -8,10 +8,10 @@ the build environment, and the docs are tracked. Build output and APKs stay loca
 ## Matched snapshot
 
 - Snapshot platform: `AndroidDesktop_arm64`
-- Commit position: `refs/branch-heads/8154@{#3288}`
+- Commit position: `refs/branch-heads/8154@{#3434}`
 - Branched from: `refs/heads/main@{#1739869}`
-- Chromium commit: `2a7b1f031fc4b877e64bbd3fd319b8ebe3d95db2`
-- Chromium version: `159.0.8154.107`
+- Chromium commit: `320e043c27115e490236803d38a3bac84239eff5`
+- Chromium version: `159.0.8154.112`
 
 ## Builder commands
 
