@@ -51,4 +51,4 @@ upstream release:
 Replace the `.crx`, refresh the `.sha256`, and update the id, version and file
 name in `chrome/browser/extensions/bare_bundled_extensions_loader.cc`.
 
-Bare checks the bundled crx against the SHA-256 in the .sha256 file next to it.
+Before you build, check the crx against its SHA-256 from the repo root: `shasum -a 256 -c third_party/ublock_origin/uBlockOrigin-1.75.0.crx.sha256`
