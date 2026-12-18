@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Bare.
 """Version helpers for Bare Browser Android builds."""
 
 import os
