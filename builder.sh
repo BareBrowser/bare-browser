@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Bare.
 set -euo pipefail
 
 cd "$(dirname "$0")"
