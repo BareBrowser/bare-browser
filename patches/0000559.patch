@@ -1,0 +1,192 @@
+diff --git a/build/config/locales.gni b/build/config/locales.gni
+index 736f5f1d23e..3f7d47c8eca 100644
+--- a/build/config/locales.gni
++++ b/build/config/locales.gni
+@@ -219,37 +219,103 @@ if (is_chromeos) {
+   ]
+ }
+ 
++# Bare: the only languages an Android build ships. Everything else (paks, the
++# strings in resources.arsc, the Play bundle language splits) is left out, and a
++# phone set to one of those languages shows English. To bring a language back,
++# add its Chromium locale name here, for example "it" or "pt-PT"; the name must
++# be one of |all_chrome_locales|. The website language list and Accept-Language
++# do not come from this list, so they are not affected.
++bare_kept_locales = [
++  "en-US",
++  "ar",
++  "bn",
++  "de",
++  "es",
++  "es-419",
++  "fr",
++  "hi",
++  "id",
++  "ja",
++  "ms",
++  "pl",
++  "pt-BR",
++  "ru",
++  "tr",
++  "zh-CN",
++  "zh-TW",
++  "zh-HK",
++]
++
++if (is_android) {
++  # GN cannot remove an item that is not there, so the lists are rebuilt by
++  # keeping each locale that is on both lists.
++  _bare_pak = []
++  _bare_base = []
++  foreach(_kept, bare_kept_locales) {
++    _found = false
++    foreach(_have, platform_pak_locales) {
++      if (_have == _kept) {
++        _found = true
++        _bare_pak += [ _kept ]
++      }
++    }
++    assert(_found,
++           "bare_kept_locales has \"$_kept\", which Android does not build")
++    _is_extended = false
++    foreach(_ext, extended_locales) {
++      if (_ext == _kept) {
++        _is_extended = true
++      }
++    }
++    if (!_is_extended) {
++      _bare_base += [ _kept ]
++    }
++  }
++  platform_pak_locales = []
++  platform_pak_locales = _bare_pak
++
++  # What the Play bundle puts in the base module (the rest are language splits):
++  # the kept locales that Chromium does not count as extended. Replaces
++  # |platform_pak_locales - extended_locales|, which fails once the list is cut.
++  bare_system_image_locales = _bare_base
++}
++
+ # List for Android locale names in .xml exports. Note: needs to stay in sync
+ # with |ToAndroidLocaleName| in build/android/gyp/util/resource_utils.py.
+ if (is_android) {
+   #  - add r: (e.g. zh-HK -> zh-rHK )
++  #  - remove en-US
++  #  - swap: (he, id, es-419, fil, sr-Latn) -> (iw, in, es-rUS, tl,
++  #    b+sr+Latn)
++  # Bare: done one locale at a time, because the list can be shorter than
++  # Chromium's and GN cannot remove an item that is not there.
+   android_bundle_locales_as_resources = []
+   foreach(_locale, platform_pak_locales) {
+-    android_bundle_locales_as_resources +=
+-        [ string_replace(_locale, "-", "-r") ]
++    if (_locale == "en-US") {
++      # No resource folder; these are the defaults.
++    } else if (_locale == "es-419") {
++      android_bundle_locales_as_resources += [ "es-rUS" ]
++    } else if (_locale == "fil") {
++      android_bundle_locales_as_resources += [ "tl" ]
++    } else if (_locale == "he") {
++      android_bundle_locales_as_resources += [ "iw" ]
++    } else if (_locale == "id") {
++      android_bundle_locales_as_resources += [ "in" ]
++    } else if (_locale == "sr-Latn") {
++      android_bundle_locales_as_resources += [ "b+sr+Latn" ]
++    } else {
++      android_bundle_locales_as_resources +=
++          [ string_replace(_locale, "-", "-r") ]
++    }
+   }
+-
+-  #  - remove en-US
+-  #  - swap: (he, id, en-419, fil) -> (iw, in, es-rUS, tl)
+-  #  - sr-rLatn -> -b+sr+Latn
+-  android_bundle_locales_as_resources -= [
+-    "en-rUS",
+-    "es-r419",
+-    "fil",
+-    "he",
+-    "id",
+-    "sr-rLatn",
+-  ]
+-  android_bundle_locales_as_resources += [
+-    "b+sr+Latn",
+-    "es-rUS",
+-    "in",
+-    "iw",
+-    "tl",
+-  ]
+ }
+ 
+-locales_without_pseudolocales = platform_pak_locales - pseudolocales
++if (is_android) {
++  # Bare: the kept list holds no pseudolocales.
++  locales_without_pseudolocales = platform_pak_locales
++} else {
++  locales_without_pseudolocales = platform_pak_locales - pseudolocales
++}
+ locales_with_pseudolocales = platform_pak_locales
+ 
+ # locales used for typical .xtb files.
+@@ -280,7 +346,7 @@ declare_args() {
+   enable_pseudolocales = !is_official_build
+ }
+ 
+-if (!enable_pseudolocales) {
++if (!enable_pseudolocales && !is_android) {
+   platform_pak_locales -= pseudolocales
+ }
+ 
+diff --git a/chrome/android/chrome_public_apk_tmpl.gni b/chrome/android/chrome_public_apk_tmpl.gni
+index 112ae23eb8e..179187fb33d 100644
+--- a/chrome/android/chrome_public_apk_tmpl.gni
++++ b/chrome/android/chrome_public_apk_tmpl.gni
+@@ -60,6 +60,18 @@ if (enable_pseudolocales) {
+   chrome_test_apk_locales += pseudolocales
+ }
+ 
++# Bare: only locales that are still built can go in a test APK.
++_bare_test_locales = []
++foreach(_test_locale, chrome_test_apk_locales) {
++  foreach(_built_locale, platform_pak_locales) {
++    if (_test_locale == _built_locale) {
++      _bare_test_locales += [ _test_locale ]
++    }
++  }
++}
++chrome_test_apk_locales = []
++chrome_test_apk_locales = _bare_test_locales
++
+ default_chrome_public_jinja_variables = [
+   "channel=$android_channel",
+   "enable_cardboard=$enable_cardboard",
+diff --git a/chrome/android/modules/chrome_bundle_tmpl.gni b/chrome/android/modules/chrome_bundle_tmpl.gni
+index 4d8861e4ea0..50af2b11dbc 100644
+--- a/chrome/android/modules/chrome_bundle_tmpl.gni
++++ b/chrome/android/modules/chrome_bundle_tmpl.gni
+@@ -173,7 +173,7 @@ template("chrome_bundle") {
+     }
+     enable_language_splits = true
+     extra_modules = _extra_modules
+-    system_image_locale_allowlist = platform_pak_locales - extended_locales
++    system_image_locale_allowlist = bare_system_image_locales
+     validate_services = true
+     if (enable_silent_java_assert_reporting) {
+       custom_assertion_handler = crash_reporting_assertion_handler
+diff --git a/tools/grit/grit/tool/build.py b/tools/grit/grit/tool/build.py
+index 036bae8c53b..a16317cd21b 100644
+--- a/tools/grit/grit/tool/build.py
++++ b/tools/grit/grit/tool/build.py
+@@ -731,7 +731,11 @@ class RcBuilder(interface.Tool):
+     asserted = sorted([os.path.abspath(i) for i in assert_output_files])
+     actual = self.GetFinalOutputFileList()
+ 
+-    if asserted != actual:
++    # Bare: the build keeps 18 languages, but the .grd files still list every
++    # language. Extra outputs are fine; missing or doubled ones are not.
++    bare_ok = (not (set(asserted) - set(actual)) and
++               len(actual) == len(set(actual)))
++    if asserted != actual and not bare_ok:
+       missing = list(set(asserted) - set(actual))
+       extra = list(set(actual) - set(asserted))
+       duplicates = [

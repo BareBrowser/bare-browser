@@ -1,0 +1,161 @@
+diff --git a/chrome/browser/extensions/bare_filter_subscriber.cc b/chrome/browser/extensions/bare_filter_subscriber.cc
+index 61873af601d..62b776d232f 100644
+--- a/chrome/browser/extensions/bare_filter_subscriber.cc
++++ b/chrome/browser/extensions/bare_filter_subscriber.cc
+@@ -30,6 +30,17 @@ constexpr char kUBlockOriginId[] = "fkgkibajhfbepljeaefdnfnegdcjomkh";
+ // the file asks for about once a day.
+ constexpr char kBareFilterUrl[] = "https://raw.githubusercontent.com/BareBrowser/bare-browser/main/filters/BareFilter.txt";
+ 
++// The two lists Bare pins for uBlock Origin's malware and phishing blocking.
++// uBlock Origin's own catalogue moves these between a 42 KB list of hosts and a
++// 26 MB list of exact URLs depending on its version and when it last refreshed,
++// so Bare points at the files it wants. The github.io addresses are on purpose:
++// the gitlab.io ones are what uBlock Origin's catalogue lists for its own
++// lists, so importing them would only select the catalogue's copy again.
++constexpr char kMalwareUrl[] =
++    "https://curbengh.github.io/malware-filter/urlhaus-filter-agh-online.txt";
++constexpr char kPhishingUrl[] =
++    "https://curbengh.github.io/phishing-filter/phishing-filter.txt";
++
+ // The on and off switch shown on the extensions page. On unless turned off.
+ constexpr char kEnabledPref[] = "Chrome.Bare.BareFilterEnabled";
+ 
+@@ -59,6 +70,17 @@ constexpr char kScript[] = R"(
+       hs.popupPanelOrientation = 'portrait';
+       ub.saveHiddenSettings();
+     }
++    // uBlock Origin saves its built filter engine 53 seconds after the lists
++    // load, so a short session leaves nothing saved and the next start builds
++    // it all again. Ten seconds saves it early. A delay the user chose in the
++    // advanced settings is kept.
++    var def = ub.hiddenSettingsDefault;
++    if (hs && def && typeof ub.saveHiddenSettings === 'function' &&
++        typeof def.selfieDelayInSeconds === 'number' &&
++        hs.selfieDelayInSeconds === def.selfieDelayInSeconds) {
++      hs.selfieDelayInSeconds = 10;
++      ub.saveHiddenSettings();
++    }
+     ub.loadUserFilters().then(function(saved) {
+       var text = (saved && saved.content) || '';
+       var a = text.indexOf(begin);
+@@ -87,33 +109,78 @@ constexpr char kScript[] = R"(
+ )";
+ 
+ // Runs inside uBlock Origin's background page once its filters are ready, the
+-// first time only: turns on its phishing list for users who still have its two
+-// default malware lists on. The list is recorded as offered before anything
+-// else, so a failure can't repeat it and a list the user later turns off is
+-// never turned back on.
+-constexpr char kPhishingScript[] = R"(
++// first time only on each profile: swaps its two stock malware and phishing
++// lists for the files Bare pins (kMalwareUrl, kPhishingUrl). The flag is
++// written before anything else, so a failure never repeats it, a list the user
++// later turns back to the stock one is left as the user set it, and a list the
++// user had turned off stays off. A profile that has both default malware lists
++// on and was never offered the phishing list gets the pinned phishing list.
++// Every uBlock Origin call is checked first; if one is missing nothing is done.
++constexpr char kHostListsScript[] = R"(
+ (function() {
+-  var list = 'curben-phishing';
++  var malwareUrl = '%MALWARE%';
++  var phishingUrl = '%PHISHING%';
++  var flag = 'bareHostListsV1';
+   var tries = 0;
+   var timer = setInterval(function() {
+     var ub = window['µBlock'];
+     if (++tries > 120) { clearInterval(timer); return; }
+     if (!ub || !ub.readyToFilter) { return; }
+     clearInterval(timer);
+-    chrome.storage.local.get('bareSeededLists', function(got) {
++    if (typeof ub.applyFilterListSelection !== 'function' ||
++        typeof ub.loadFilterLists !== 'function' ||
++        !Array.isArray(ub.selectedFilterLists) ||
++        !ub.userSettings || !Array.isArray(ub.userSettings.importedLists) ||
++        !ub.availableFilterLists) {
++      return;
++    }
++    chrome.storage.local.get([flag, 'bareSeededLists'], function(got) {
++      if (got && got[flag]) { return; }
+       var seeded = got && Array.isArray(got.bareSeededLists) ?
+           got.bareSeededLists : [];
+-      if (seeded.indexOf(list) !== -1) { return; }
+-      seeded.push(list);
+-      chrome.storage.local.set({ bareSeededLists: seeded }, function() {
+-        var selected = ub.selectedFilterLists || [];
+-        if (selected.indexOf(list) !== -1) { return; }
+-        if (selected.indexOf('urlhaus-1') === -1 ||
+-            selected.indexOf('ublock-badware') === -1) { return; }
+-        if (!ub.availableFilterLists || !ub.availableFilterLists[list]) {
+-          return;
++      var o = {};
++      o[flag] = true;
++      chrome.storage.local.set(o, function() {
++        var selected = ub.selectedFilterLists.slice();
++        var has = function(k) { return selected.indexOf(k) !== -1; };
++        // uBlock Origin turns an imported address into a stock list when a
++        // stock list's address ends the same way. Skip a pin that would.
++        var collides = function(url) {
++          var needle = url.replace(/^https?:/, '');
++          var all = ub.availableFilterLists;
++          for (var key in all) {
++            var cu = all[key] && all[key].contentURL;
++            if (typeof cu === 'string') { cu = [cu]; }
++            if (!Array.isArray(cu)) { continue; }
++            for (var i = 0; i < cu.length; i++) {
++              if (typeof cu[i] === 'string' && cu[i].endsWith(needle)) {
++                return true;
++              }
++            }
++          }
++          return false;
++        };
++        var drop = [];
++        var add = [];
++        if (has('urlhaus-1') && !collides(malwareUrl)) {
++          drop.push('urlhaus-1');
++          add.push(malwareUrl);
++        }
++        var wantPhishing = has('curben-phishing') ||
++            (has('urlhaus-1') && has('ublock-badware') &&
++             seeded.indexOf('curben-phishing') === -1);
++        if (wantPhishing && !collides(phishingUrl)) {
++          drop.push('curben-phishing');
++          add.push(phishingUrl);
++        }
++        if (!add.length) { return; }
++        var keep = selected.filter(function(k) {
++          return drop.indexOf(k) === -1;
++        });
++        ub.applyFilterListSelection({ toSelect: keep, toImport: add.join('\n') });
++        if (typeof ub.removeFilterList === 'function') {
++          drop.forEach(function(k) { if (has(k)) { ub.removeFilterList(k); } });
+         }
+-        ub.applyFilterListSelection({ toSelect: [list], merge: true });
+         ub.loadFilterLists();
+       });
+     });
+@@ -121,6 +188,15 @@ constexpr char kPhishingScript[] = R"(
+ })();
+ )";
+ 
++std::string BuildHostListsScript() {
++  std::string script = kHostListsScript;
++  size_t at = script.find("%MALWARE%");
++  script.replace(at, 9, kMalwareUrl);
++  at = script.find("%PHISHING%");
++  script.replace(at, 10, kPhishingUrl);
++  return script;
++}
++
+ std::string BuildScript(bool want) {
+   std::string script = kScript;
+   size_t at = script.find("%URL%");
+@@ -159,7 +235,7 @@ class BareFilterSubscriber : public ExtensionHostRegistry::Observer {
+         base::UTF8ToUTF16(BuildScript(want)), base::NullCallback(),
+         content::ISOLATED_WORLD_ID_GLOBAL);
+     host->host_contents()->GetPrimaryMainFrame()->ExecuteJavaScriptForTests(
+-        base::UTF8ToUTF16(std::string(kPhishingScript)), base::NullCallback(),
++        base::UTF8ToUTF16(BuildHostListsScript()), base::NullCallback(),
+         content::ISOLATED_WORLD_ID_GLOBAL);
+   }
+ 

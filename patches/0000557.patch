@@ -1,0 +1,99 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareScrollThumb.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareScrollThumb.java
+index fe71cff5c6f..3ffc29a0388 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareScrollThumb.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareScrollThumb.java
+@@ -13,6 +13,7 @@ import android.graphics.Paint;
+ import android.graphics.Rect;
+ import android.graphics.RectF;
+ import android.os.Build;
++import android.os.SystemClock;
+ import android.view.ActionMode;
+ import android.view.HapticFeedbackConstants;
+ import android.view.KeyEvent;
+@@ -115,6 +116,17 @@ public final class BareScrollThumb extends View {
+     private boolean mHeld;
+     private boolean mCapturing;
+     private float mGrabOffset;
++    // Where the drag has sent the page so far. The page reports its own position a few frames late,
++    // so each move is sent as a step from this, never from the reported position.
++    private int mCommanded;
++    // The page position the finger asks for; sent once per frame, however many moves came in.
++    private int mWanted;
++    private boolean mApplyQueued;
++    private final Runnable mApply = this::applyDrag;
++    // After the drag, the handle waits where it is until the page has caught up.
++    private boolean mSettling;
++    private int mSettleOffset;
++    private long mSettleUntil;
+     private int mLastTick = -1;
+ 
+     // What the last pass measured.
+@@ -312,7 +324,12 @@ public final class BareScrollThumb extends View {
+         mRange = range;
+         mExtent = extent;
+         mOffset = offset;
+-        if (!mHeld) {
++        if (mSettling
++                && (Math.abs(offset - mSettleOffset) <= 3
++                        || SystemClock.uptimeMillis() > mSettleUntil)) {
++            mSettling = false;
++        }
++        if (!mHeld && !mSettling) {
+             float fraction =
+                     Math.max(0f, Math.min(1f, offset / (float) (range - extent)));
+             mSlotTop = mTrackTop + fraction * (mTrackBottom - mTrackTop - SLOT_DP * mDensity);
+@@ -407,6 +424,9 @@ public final class BareScrollThumb extends View {
+                 mCapturing = true;
+                 mHeld = true;
+                 mGrabOffset = y - mSlotTop;
++                mSettling = false;
++                mCommanded = mOffset;
++                mWanted = mOffset;
+                 mLastTick = progressStep();
+                 removeCallbacks(mHide);
+                 animateShow(EXPAND_MS, 1f);
+@@ -425,7 +445,14 @@ public final class BareScrollThumb extends View {
+             case MotionEvent.ACTION_CANCEL:
+                 if (!mCapturing) return false;
+                 mCapturing = false;
++                if (mApplyQueued) {
++                    removeCallbacks(mApply);
++                    applyDrag();
++                }
+                 mHeld = false;
++                mSettling = true;
++                mSettleOffset = mCommanded;
++                mSettleUntil = SystemClock.uptimeMillis() + 800;
+                 animateHold(0f);
+                 removeCallbacks(mHide);
+                 postDelayed(mHide, IDLE_MS);
+@@ -593,6 +620,15 @@ public final class BareScrollThumb extends View {
+     }
+ 
+     /** Moves the handle so that the touch keeps its place on it, and the page with it. */
++    /** Sends the page the distance the finger has asked for since the last frame. */
++    private void applyDrag() {
++        mApplyQueued = false;
++        WebContents webContents = mWebContents;
++        if (webContents == null || mWanted == mCommanded) return;
++        webContents.getEventForwarder().scrollBy(0f, mWanted - mCommanded);
++        mCommanded = mWanted;
++    }
++
+     private void dragTo(float y) {
+         WebContents webContents = mWebContents;
+         if (webContents == null || !mHasTrack) return;
+@@ -601,8 +637,11 @@ public final class BareScrollThumb extends View {
+         mSlotTop = Math.max(mTrackTop, Math.min(mTrackTop + travel, y - mGrabOffset));
+         float fraction = (mSlotTop - mTrackTop) / travel;
+         int target = Math.round(fraction * (mRange - mExtent));
+-        RenderCoordinates coordinates = RenderCoordinates.fromWebContents(webContents);
+-        webContents.getEventForwarder().scrollTo(coordinates.getScrollXPixInt(), target);
++        mWanted = target;
++        if (!mApplyQueued) {
++            mApplyQueued = true;
++            postOnAnimation(mApply);
++        }
+         int step = Math.round(fraction * TICK_STEPS);
+         if (step != mLastTick) {
+             mLastTick = step;

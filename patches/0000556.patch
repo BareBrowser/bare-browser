@@ -1,0 +1,84 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareScrollThumb.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareScrollThumb.java
+index c9a35b1a34f..fe71cff5c6f 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareScrollThumb.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareScrollThumb.java
+@@ -27,6 +27,7 @@ import android.view.Window;
+ import android.view.WindowManager;
+ import android.view.accessibility.AccessibilityEvent;
+ 
++import org.chromium.base.CommandLine;
+ import org.chromium.build.annotations.Nullable;
+ import org.chromium.cc.mojom.RootScrollOffsetUpdateFrequency;
+ import org.chromium.chrome.browser.ActivityTabProvider;
+@@ -77,6 +78,8 @@ public final class BareScrollThumb extends View {
+ 
+     private static final long IDLE_MS = 2000;
+     private static final long EXPAND_MS = 180;
++    // Showing on the first scroll frame has to feel immediate.
++    private static final long SHOW_MS = 100;
+     private static final long HIDE_MS = 250;
+     private static final int RETRY_MS = 500;
+     private static final int MAX_ATTEMPTS = 20;
+@@ -106,6 +109,7 @@ public final class BareScrollThumb extends View {
+     // 0 hidden, 1 shown; 0 normal, 1 held.
+     private float mShow;
+     private float mHold;
++    private float mShowTarget;
+     private @Nullable ValueAnimator mShowAnimator;
+     private @Nullable ValueAnimator mHoldAnimator;
+     private boolean mHeld;
+@@ -123,6 +127,13 @@ public final class BareScrollThumb extends View {
+     private int mOffset;
+     private float mExclusionCenter = -1f;
+ 
++    /** Stops Chromium drawing its own thin scrollbar on web pages. Runs before native code loads. */
++    public static void hideNativeScrollbars() {
++        // The page draws its own thin bar on the same edge; only the handle may show. This is the
++        // setting that stops Blink making it, read each time the page settings are built.
++        CommandLine.getInstance().appendSwitch("hide-scrollbars");
++    }
++
+     /**
+      * Puts a handle over the page of {@code activity}. The page may not be in the window yet, so
+      * this looks for it again for a few seconds. Does nothing if the page already has a handle.
+@@ -318,7 +329,7 @@ public final class BareScrollThumb extends View {
+     }
+ 
+     private void show() {
+-        animateShow(EXPAND_MS, 1f);
++        animateShow(SHOW_MS, 1f);
+     }
+ 
+     private void hide() {
+@@ -328,7 +339,11 @@ public final class BareScrollThumb extends View {
+     }
+ 
+     private void animateShow(long duration, float target) {
++        // Already on its way there: every scroll frame asks again, and restarting the animation
++        // each time would leave it stuck at zero until the scrolling stops.
++        if (mShowAnimator != null && mShowAnimator.isRunning() && mShowTarget == target) return;
+         if (mShowAnimator != null) mShowAnimator.cancel();
++        mShowTarget = target;
+         if (mShow == target) return;
+         if (!ValueAnimator.areAnimatorsEnabled()) {
+             mShow = target;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/ProcessInitializationHandler.java b/chrome/android/java/src/org/chromium/chrome/browser/init/ProcessInitializationHandler.java
+index 2157758d58d..017e9c1dd5f 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/ProcessInitializationHandler.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/ProcessInitializationHandler.java
+@@ -41,6 +41,7 @@ import org.chromium.build.BuildConfig;
+ import org.chromium.build.annotations.MonotonicNonNull;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.browser.bare.BareScrollThumb;
+ import org.chromium.chrome.browser.AppHooks;
+ import org.chromium.chrome.browser.BrowserExitReasonTracker;
+ import org.chromium.chrome.browser.ChromeActivitySessionTracker;
+@@ -301,6 +302,7 @@ public class ProcessInitializationHandler {
+ 
+         DeviceUtils.updateDeviceSpecificUserAgentSwitch(ContextUtils.getApplicationContext());
+         UserAgentPresets.appendSwitches();
++        BareScrollThumb.hideNativeScrollbars();
+         // Web push subscriptions go through the distributor app the user chose, or through
+         // Google Play services if there is none.
+         InstanceIDWithSubtype.setTokenBroker(new BarePushSubscriber());
