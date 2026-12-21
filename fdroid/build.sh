@@ -58,7 +58,9 @@ prebuild() {
   mkdir "$work"
   (cd "$tools" && tar --exclude=./.git --exclude=./src --exclude=./cfd -cf - .) | tar -C "$work" -xf -
   echo "== fdroid/chromium-fdroid.patch on the copy in cfd/"
-  (cd "$work" && git apply "$bare/fdroid/chromium-fdroid.patch")
+  # From the top of this checkout: git apply inside cfd/ would read the
+  # patch's paths from the top too and skip them all.
+  (cd "$bare" && git apply --directory=cfd fdroid/chromium-fdroid.patch)
   # The per-version lists chromium-fdroid's build reads (reports/<version>/:
   # prune-list.txt, cipd-pins.json), from fdroid/reports/ here when the
   # srclib has none for Bare's Chromium version.
