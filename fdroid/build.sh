@@ -3,7 +3,10 @@
 # already ships (org.chromium.chrome.fdroid, from
 # https://github.com/AcideFluorhydrique/chromium-fdroid): the same source
 # trimming, toolchain built from source and microG in place of Play services,
-# plus Bare's patch series. That repository is the recipe's srclib.
+# plus Bare's patch series. That repository is the recipe's srclib, used
+# read-only at a pinned commit: what Bare needs on top of it
+# (fdroid/chromium-fdroid.patch: EXTRA_GN_ARGS and Bare's conditional XR
+# module) is applied to the copy in cfd/, not to chromium-fdroid itself.
 #
 # Run from the root of this repository (fdroidserver's build directory):
 #   CHROMIUM_FDROID=$$ChromiumFdroid$$ fdroid/build.sh prebuild <cpu>
@@ -32,8 +35,7 @@ case "$cpu" in arm|arm64) ;; *) echo "bad cpu: $cpu (Bare: arm or arm64)"; exit 
 bare=$(cd "$(dirname "$0")/.." && pwd)
 cd "$bare"
 tools=${CHROMIUM_FDROID:?set CHROMIUM_FDROID to the chromium-fdroid srclib}
-[ -x "$tools/fdroid/build.sh" ] && [ -f "$tools/fdroid/merge_gn_args.py" ] ||
-  { echo "$tools: chromium-fdroid with EXTRA_GN_ARGS support needed"; exit 1; }
+[ -x "$tools/fdroid/build.sh" ] || { echo "$tools: not a chromium-fdroid checkout"; exit 1; }
 for f in VERSION BUILDING.md tools/version.py patches; do
   [ -e "$bare/$f" ] || { echo "not a Bare checkout: no $f in $bare"; exit 1; }
 done
@@ -50,6 +52,19 @@ prebuild() {
   rm -rf "$work"
   mkdir "$work"
   (cd "$tools" && tar --exclude=./.git --exclude=./src --exclude=./cfd -cf - .) | tar -C "$work" -xf -
+  echo "== fdroid/chromium-fdroid.patch on the copy in cfd/"
+  (cd "$work" && git apply "$bare/fdroid/chromium-fdroid.patch")
+  # The per-version lists chromium-fdroid's build reads (reports/<version>/:
+  # prune-list.txt, cipd-pins.json), from fdroid/reports/ here when the
+  # srclib has none for Bare's Chromium version.
+  if [ -d "$bare/fdroid/reports/$cr_version" ]; then
+    mkdir -p "$work/reports/$cr_version"
+    cp "$bare/fdroid/reports/$cr_version"/* "$work/reports/$cr_version/"
+  fi
+  for f in prune-list.txt cipd-pins.json; do
+    [ -f "$work/reports/$cr_version/$f" ] ||
+      { echo "no reports/$cr_version/$f (chromium-fdroid's scan.yml and sync-trim.yml make it)"; exit 1; }
+  done
   "$work/fdroid/build.sh" prebuild "$cr_version" "$cpu"
 
   head=$(git -C "$work/src" rev-parse HEAD)

@@ -27,8 +27,9 @@ series on top, so the F-Droid recipe needs no build logic of Bare's own:
 - All 438 patches apply to Chromium 159.0.8154.112.
 - chromium-fdroid's source changes (Cast, FIDO, Play services checks, first
   run, Credential Manager, language splits) still apply on top of them. Its
-  XR module removal clashed with 0000092; a small chromium-fdroid change
-  accepts Bare's form and adds `EXTRA_GN_ARGS`, which this build needs.
+  XR module removal clashed with 0000092. `fdroid/chromium-fdroid.patch`
+  fixes that and adds `EXTRA_GN_ARGS` for Bare's GN args; it is applied to
+  the build's own copy of chromium-fdroid, which stays unchanged upstream.
 - A full build has not run yet: about 20 hours per ABI on 4 cores.
 
 ## The F-Droid build differs in
@@ -53,7 +54,8 @@ series on top, so the F-Droid recipe needs no build logic of Bare's own:
 
 ## Maintenance
 
-A Bare release on a Chromium version chromium-fdroid has not seen needs its
-`reports/<version>/` there first, so recipe updates are manual for now. The
-chromium-fdroid side is maintained there; this directory changes only when
-the build or the patches here need it.
+chromium-fdroid is used read-only, at a pinned commit. Its build reads two
+lists per Chromium version (`prune-list.txt`, `cipd-pins.json`). For a
+version it has no `reports/<version>/` for, such as 159.0.8154.112, they go in
+`fdroid/reports/<version>/` here, made with chromium-fdroid's scan and
+sync-trim workflows. So recipe updates are manual for now.
