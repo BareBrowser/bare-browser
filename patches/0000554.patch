@@ -1,0 +1,723 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareScrollThumb.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareScrollThumb.java
+index 935d8a70918..c9a35b1a34f 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareScrollThumb.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareScrollThumb.java
+@@ -4,14 +4,17 @@
+ 
+ package org.chromium.chrome.browser.bare;
+ 
++import android.animation.ValueAnimator;
+ import android.app.Activity;
+ import android.content.Context;
++import android.content.res.Configuration;
+ import android.graphics.Canvas;
+-import android.graphics.Color;
+ import android.graphics.Paint;
+ import android.graphics.Rect;
+-import android.os.SystemClock;
++import android.graphics.RectF;
++import android.os.Build;
+ import android.view.ActionMode;
++import android.view.HapticFeedbackConstants;
+ import android.view.KeyEvent;
+ import android.view.KeyboardShortcutGroup;
+ import android.view.Menu;
+@@ -20,112 +23,115 @@ import android.view.MotionEvent;
+ import android.view.SearchEvent;
+ import android.view.View;
+ import android.view.ViewGroup;
+-import android.view.ViewParent;
+ import android.view.Window;
+ import android.view.WindowManager;
+ import android.view.accessibility.AccessibilityEvent;
+ 
+ import org.chromium.build.annotations.Nullable;
++import org.chromium.cc.mojom.RootScrollOffsetUpdateFrequency;
++import org.chromium.chrome.browser.ActivityTabProvider;
+ import org.chromium.chrome.browser.compositor.CompositorViewHolder;
+ import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.content_public.browser.GestureListenerManager;
++import org.chromium.content_public.browser.GestureStateListener;
+ import org.chromium.content_public.browser.RenderCoordinates;
+ import org.chromium.content_public.browser.WebContents;
+ 
+-import java.lang.reflect.Method;
+ import java.util.Collections;
+ import java.util.List;
+ 
+ /**
+- * A scrollbar thumb on the right edge of the page that can be held and dragged.
++ * A scroll handle on the right edge of the page that can be held and dragged.
+  *
+- * <p>Chromium's own scrollbar on Android is a thin line that only shows the position and cannot
+- * be touched. This one is a view laid over the page, just above it and under the toolbars. It
+- * appears while the page scrolls, stays a moment, and fades. It draws nothing itself: the page's
+- * own scrollbar is the one on screen, and this makes it draggable. While it shows, a touch that
+- * lands on it grabs it and moves the page with the finger. Touches are offered to it at the
+- * window, ahead of the page's layout, which would otherwise take them first. Every other touch
+- * goes through to the page as before.
++ * <p>It is a view laid over the page, above it and under the toolbars. Nothing shows until the
++ * page scrolls. Then a small pill grows out of the edge (16 x 56 dp, three grip lines); while it is
++ * held it is 24 x 64 dp, darker and opaque. Two seconds after the last scroll, momentum included,
++ * it shrinks and fades. It is never hidden while held. The page tells it where it is through the
++ * gesture listener, so nothing runs while the page is still.
+  *
+- * <p>The position, the length of the page and the height of the screen come from the same three
+- * numbers the system uses to draw its own scroll bars. {@link View} keeps them behind protected
+- * methods, so they are read by reflection on the framework class, which the build does not
+- * rename. The page is moved with {@code EventForwarder.scrollTo}, as Scroll to top does. If the
+- * numbers cannot be read, the thumb never shows and the page behaves as it did.
++ * <p>Touches are offered to it at the window, ahead of the page's layout, which would otherwise
++ * take them first. It takes only a touch that starts on the visible handle (48 dp wide at the
++ * right edge) and passes everything else on. While it shows, the system back gesture is kept off
++ * the part of the edge it is on. The page moves with {@code EventForwarder.scrollTo}, as Scroll to
++ * top does. Grabbing, dragging in steps of 5% and letting go each give a system haptic tick.
+  */
+ public final class BareScrollThumb extends View {
+-    /** Where the thumb finds the tab whose page it follows. */
+-    public interface TabSource {
+-        /** The tab on screen, or null when there is none. */
+-        @Nullable Tab getTab();
+-    }
+-
+-    private static final int THUMB_DP = 4;
+-    private static final int HELD_DP = 8;
+-    private static final int EDGE_DP = 2;
+-    // How far in from the edge a touch can be and still grab the thumb. The thumb itself is thin.
+-    private static final int TOUCH_DP = 36;
+-    // How far above and below the thumb a touch can be and still grab it.
+-    private static final int HIT_SLOP_DP = 16;
+-    private static final int MIN_THUMB_DP = 48;
++    private static final int HIDDEN_W_DP = 4;
++    private static final int HIDDEN_H_DP = 44;
++    private static final int SHOWN_W_DP = 16;
++    private static final int SHOWN_H_DP = 56;
++    private static final int HELD_W_DP = 24;
++    private static final int HELD_H_DP = 64;
++    // The handle moves in a slot as tall as its largest size, so it does not jump when it grows.
++    private static final int SLOT_DP = HELD_H_DP;
++    private static final int EDGE_DP = 4;
++    // How far in from the edge a touch can be and still grab the handle.
++    private static final int TOUCH_DP = 48;
++    private static final int HIT_SLOP_DP = 8;
+     private static final int TRACK_PAD_DP = 8;
+-    // A page that scrolls less than this does not get a thumb.
++    // A page that scrolls less than this does not get a handle.
+     private static final int MIN_SCROLLABLE_DP = 48;
+     // The system keeps at most this much of one screen edge free of its back gesture.
+     private static final int MAX_EXCLUSION_DP = 200;
+     private static final int EXCLUSION_STEP_DP = 24;
+ 
+-    private static final long HIDE_DELAY_MS = 1300;
+-    private static final long IDLE_POLL_MS = 150;
+-    private static final long RETRY_MS = 500;
++    private static final long IDLE_MS = 2000;
++    private static final long EXPAND_MS = 180;
++    private static final long HIDE_MS = 250;
++    private static final int RETRY_MS = 500;
+     private static final int MAX_ATTEMPTS = 20;
+-    private static final float FADE_IN_STEP = 0.25f;
+-    private static final float FADE_OUT_STEP = 0.05f;
+-    // Below this the thumb is too faint to grab.
+-    private static final float GRAB_MIN_ALPHA = 0.3f;
+-
+-    // The page's own scrollbar is the one that is drawn. This view only makes it draggable.
+-    private static final boolean DRAW = false;
+-
+-    private static final int THUMB_COLOR = 0xCC7A7A7A;
+-    private static final int HELD_COLOR = 0xF05F6368;
++    // Below this the handle is too faint to grab: it counts as hidden.
++    private static final float GRAB_MIN_SHOW = 0.3f;
++    // One tick for every 5% of the page.
++    private static final int TICK_STEPS = 20;
+ 
+-    private static final @Nullable Method sOffset = findMethod("computeVerticalScrollOffset");
+-    private static final @Nullable Method sRange = findMethod("computeVerticalScrollRange");
+-    private static final @Nullable Method sExtent = findMethod("computeVerticalScrollExtent");
+-
+-    private final TabSource mTabs;
+     private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final RectF mRect = new RectF();
+     private final float mDensity;
++    private final boolean mDark;
+     private final int[] mViewLocation = new int[2];
+     private final int[] mContentLocation = new int[2];
+-    private final Runnable mTick = this::tick;
+-
+-    private @Nullable View mContent;
++    private final Runnable mHide = this::hide;
++    private final GestureStateListener mListener =
++            new GestureStateListener() {
++                @Override
++                public void onScrollOffsetOrExtentChanged(int scrollOffsetY, int scrollExtentY) {
++                    onScrolled();
++                }
++            };
++
++    private @Nullable Tab mTab;
++    private @Nullable WebContents mWebContents;
+     private int mLastOffset;
+-    private long mLastMovedAt;
+-    private float mAlpha;
++    // 0 hidden, 1 shown; 0 normal, 1 held.
++    private float mShow;
++    private float mHold;
++    private @Nullable ValueAnimator mShowAnimator;
++    private @Nullable ValueAnimator mHoldAnimator;
+     private boolean mHeld;
++    private boolean mCapturing;
+     private float mGrabOffset;
++    private int mLastTick = -1;
+ 
+     // What the last pass measured.
+-    private boolean mHasThumb;
++    private boolean mHasTrack;
+     private float mTrackTop;
+     private float mTrackBottom;
+-    private float mThumbTop;
+-    private float mThumbLength;
++    private float mSlotTop;
+     private int mRange;
+     private int mExtent;
++    private int mOffset;
+     private float mExclusionCenter = -1f;
+ 
+     /**
+-     * Puts a thumb over the page of {@code activity}. The page may not be in the window yet, so
+-     * this looks for it again for a few seconds. Does nothing if the page already has a thumb.
++     * Puts a handle over the page of {@code activity}. The page may not be in the window yet, so
++     * this looks for it again for a few seconds. Does nothing if the page already has a handle.
+      */
+-    public static void install(Activity activity, TabSource tabs) {
++    public static void install(Activity activity, ActivityTabProvider tabs) {
+         tryInstall(activity, tabs, 0);
+     }
+ 
+-    private static void tryInstall(Activity activity, TabSource tabs, int attempt) {
++    private static void tryInstall(Activity activity, ActivityTabProvider tabs, int attempt) {
+         if (activity.isFinishing() || activity.isDestroyed()) return;
+         View decor = activity.getWindow().getDecorView();
+         CompositorViewHolder page = findPage(decor);
+@@ -139,9 +145,9 @@ public final class BareScrollThumb extends View {
+         for (int i = 0; i < parent.getChildCount(); i++) {
+             if (parent.getChildAt(i) instanceof BareScrollThumb) return;
+         }
+-        BareScrollThumb thumb = new BareScrollThumb(activity, tabs);
++        BareScrollThumb thumb = new BareScrollThumb(activity);
+         // The page's parent layout takes touches before a sibling view is offered them, so the
+-        // thumb is offered each touch at the window, ahead of everything under it.
++        // handle is offered each touch at the window, ahead of everything under it.
+         Window.Callback callback = activity.getWindow().getCallback();
+         if (callback != null) activity.getWindow().setCallback(new Hook(callback, thumb));
+         parent.addView(
+@@ -149,6 +155,24 @@ public final class BareScrollThumb extends View {
+                 parent.indexOfChild(page) + 1,
+                 new ViewGroup.LayoutParams(
+                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
++        // Follows the tab on screen; keeps itself alive for as long as the activity.
++        new ActivityTabProvider.ActivityTabTabObserver(tabs, /* shouldTrigger= */ true) {
++            @Override
++            protected void onObservingDifferentTab(@Nullable Tab tab) {
++                thumb.bind(tab);
++            }
++
++            @Override
++            public void onContentChanged(Tab tab) {
++                thumb.bind(tab);
++            }
++
++            @Override
++            public void onDestroyed(Tab tab) {
++                thumb.bind(null);
++                super.onDestroyed(tab);
++            }
++        };
+     }
+ 
+     private static @Nullable CompositorViewHolder findPage(View view) {
+@@ -162,138 +186,199 @@ public final class BareScrollThumb extends View {
+         return null;
+     }
+ 
+-    private static @Nullable Method findMethod(String name) {
+-        try {
+-            Method method = View.class.getDeclaredMethod(name);
+-            method.setAccessible(true);
+-            return method;
+-        } catch (ReflectiveOperationException | RuntimeException e) {
+-            return null;
+-        }
+-    }
+-
+-    private static int read(@Nullable Method method, View view) {
+-        if (method == null) return 0;
+-        try {
+-            Object value = method.invoke(view);
+-            return value instanceof Integer ? (Integer) value : 0;
+-        } catch (ReflectiveOperationException | RuntimeException e) {
+-            return 0;
+-        }
+-    }
+-
+-    private BareScrollThumb(Context context, TabSource tabs) {
++    private BareScrollThumb(Context context) {
+         super(context);
+-        mTabs = tabs;
+         mDensity = context.getResources().getDisplayMetrics().density;
++        mDark =
++                (context.getResources().getConfiguration().uiMode
++                                & Configuration.UI_MODE_NIGHT_MASK)
++                        == Configuration.UI_MODE_NIGHT_YES;
+         mPaint.setStyle(Paint.Style.FILL);
+         setWillNotDraw(false);
+         setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+     }
+ 
+-    @Override
+-    protected void onAttachedToWindow() {
+-        super.onAttachedToWindow();
+-        removeCallbacks(mTick);
+-        postOnAnimation(mTick);
+-    }
+-
+     @Override
+     protected void onDetachedFromWindow() {
+-        removeCallbacks(mTick);
++        removeCallbacks(mHide);
++        cancelAnimators();
++        bind(null);
+         mHeld = false;
++        mCapturing = false;
+         super.onDetachedFromWindow();
+     }
+ 
+     @Override
+     protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+         super.onSizeChanged(width, height, oldWidth, oldHeight);
+-        // The area kept free of the back gesture is in this view's own coordinates.
++        // Fold, unfold, rotation, split screen: the handle is drawn against the new right edge, and
++        // the area kept free of the back gesture is in this view's own coordinates.
+         mExclusionCenter = -1f;
++        if (mShow > 0f) {
++            measure();
++            updateGestureExclusion(mShow >= GRAB_MIN_SHOW);
++            invalidate();
++        }
++    }
++
++    /** Follows the page of {@code tab}, or nothing. */
++    private void bind(@Nullable Tab tab) {
++        WebContents webContents = tab == null ? null : tab.getWebContents();
++        if (tab == mTab && webContents == mWebContents) return;
++        unbindContents();
++        mTab = tab;
++        mWebContents = webContents;
++        if (webContents == null || tab == null || tab.isNativePage()) return;
++        GestureListenerManager manager = GestureListenerManager.fromWebContents(webContents);
++        if (manager == null) return;
++        manager.addListener(mListener, RootScrollOffsetUpdateFrequency.ALL_UPDATES);
++        mLastOffset = RenderCoordinates.fromWebContents(webContents).getScrollYPixInt();
++    }
++
++    private void unbindContents() {
++        WebContents old = mWebContents;
++        mWebContents = null;
++        mTab = null;
++        removeCallbacks(mHide);
++        cancelAnimators();
++        mShow = 0f;
++        mHold = 0f;
++        mHeld = false;
++        mCapturing = false;
++        mHasTrack = false;
++        if (old != null) {
++            GestureListenerManager manager = GestureListenerManager.fromWebContents(old);
++            if (manager != null) manager.removeListener(mListener);
++        }
++        updateGestureExclusion(false);
++        invalidate();
+     }
+ 
+-    private void tick() {
+-        boolean tracking = measure();
+-        float target = 0f;
+-        if (tracking && (mHeld || SystemClock.uptimeMillis() - mLastMovedAt < HIDE_DELAY_MS)) {
+-            target = 1f;
+-        }
+-        float before = mAlpha;
+-        if (mAlpha < target) {
+-            mAlpha = Math.min(target, mAlpha + FADE_IN_STEP);
+-        } else if (mAlpha > target) {
+-            mAlpha = Math.max(target, mAlpha - FADE_OUT_STEP);
+-        }
+-        updateGestureExclusion(tracking && mAlpha >= GRAB_MIN_ALPHA);
+-        if (mAlpha > 0f || before > 0f || mHeld) invalidate();
+-        // A frame at a time while it shows or is about to; slowly while the page is still.
+-        if (mAlpha > 0f || target > 0f) {
+-            postOnAnimation(mTick);
+-        } else {
+-            postDelayed(mTick, IDLE_POLL_MS);
++    /** The page scrolled, by a finger, by momentum or by this handle. */
++    private void onScrolled() {
++        if (!measure()) {
++            if (mShow > 0f && !mHeld) hide();
++            return;
+         }
++        boolean moved = mOffset != mLastOffset;
++        mLastOffset = mOffset;
++        // A page that has only just opened, or only resized, shows nothing until it is scrolled.
++        if (!moved && mShow <= 0f) return;
++        show();
++        // Two seconds from the last scroll, momentum included; never while it is held.
++        removeCallbacks(mHide);
++        if (!mHeld) postDelayed(mHide, IDLE_MS);
++        // It is on its way to shown, so the edge is kept from now on.
++        updateGestureExclusion(true);
++        invalidate();
+     }
+ 
+-    /** Reads where the page is. Returns false when there is no page worth a thumb. */
++    /** Reads where the page is. Returns false when there is no page worth a handle. */
+     private boolean measure() {
+-        Tab tab = mTabs.getTab();
+-        if (tab == null || tab.isNativePage() || tab.getWebContents() == null) return forget();
++        Tab tab = mTab;
++        WebContents webContents = mWebContents;
++        if (tab == null || webContents == null || tab.isNativePage()) return forget();
+         View content = tab.getContentView();
+         if (content == null || !content.isShown() || content.getHeight() <= 0 || getWidth() <= 0) {
+             return forget();
+         }
+-        int range = read(sRange, content);
+-        int extent = read(sExtent, content);
+-        int offset = read(sOffset, content);
+-        int scrollable = range - extent;
+-        if (extent <= 0 || scrollable < MIN_SCROLLABLE_DP * mDensity) return forget();
+-
+-        if (content != mContent) {
+-            // Another page: it has not been scrolled by anyone yet, so show nothing for it.
+-            mContent = content;
+-            mLastOffset = offset;
+-            mLastMovedAt = 0;
+-        } else if (offset != mLastOffset) {
+-            mLastOffset = offset;
+-            mLastMovedAt = SystemClock.uptimeMillis();
+-        }
++        RenderCoordinates coordinates = RenderCoordinates.fromWebContents(webContents);
++        int range = coordinates.getContentHeightPixInt();
++        int extent = coordinates.getLastFrameViewportHeightPixInt();
++        int offset = coordinates.getScrollYPixInt();
++        if (extent <= 0 || range - extent < MIN_SCROLLABLE_DP * mDensity) return forget();
+ 
+         getLocationInWindow(mViewLocation);
+         content.getLocationInWindow(mContentLocation);
+         float pad = TRACK_PAD_DP * mDensity;
+-        float top = mContentLocation[1] - mViewLocation[1];
++        // Only the part of the page that is on screen. The view under the bottom bar is not, and
++        // a handle there takes the taps meant for the bar buttons.
++        float top =
++                mContentLocation[1] - mViewLocation[1] + coordinates.getContentOffsetYPixInt();
+         mTrackTop = top + pad;
+-        mTrackBottom = top + content.getHeight() - pad;
+-        float track = mTrackBottom - mTrackTop;
+-        float minThumb = MIN_THUMB_DP * mDensity;
+-        if (track < minThumb * 2) return forget();
+-        mThumbLength = Math.max(minThumb, Math.min(track, track * extent / range));
++        mTrackBottom = top + extent - pad;
++        if (mTrackBottom - mTrackTop < SLOT_DP * mDensity * 2) return forget();
+         mRange = range;
+         mExtent = extent;
++        mOffset = offset;
+         if (!mHeld) {
+-            float fraction = Math.max(0f, Math.min(1f, offset / (float) scrollable));
+-            mThumbTop = mTrackTop + fraction * (track - mThumbLength);
++            float fraction =
++                    Math.max(0f, Math.min(1f, offset / (float) (range - extent)));
++            mSlotTop = mTrackTop + fraction * (mTrackBottom - mTrackTop - SLOT_DP * mDensity);
+         }
+-        mHasThumb = true;
++        mHasTrack = true;
+         return true;
+     }
+ 
+     private boolean forget() {
+-        mHasThumb = false;
++        mHasTrack = false;
+         mHeld = false;
+-        mContent = null;
++        mCapturing = false;
+         return false;
+     }
+ 
+-    private boolean hitsThumb(float x, float y) {
++    private void show() {
++        animateShow(EXPAND_MS, 1f);
++    }
++
++    private void hide() {
++        if (mHeld) return;
++        animateShow(HIDE_MS, 0f);
++        postOnAnimationDelayed(() -> updateGestureExclusion(mShow >= GRAB_MIN_SHOW), HIDE_MS + 20);
++    }
++
++    private void animateShow(long duration, float target) {
++        if (mShowAnimator != null) mShowAnimator.cancel();
++        if (mShow == target) return;
++        if (!ValueAnimator.areAnimatorsEnabled()) {
++            mShow = target;
++            invalidate();
++            return;
++        }
++        ValueAnimator animator = ValueAnimator.ofFloat(mShow, target);
++        animator.setDuration(duration);
++        animator.addUpdateListener(
++                a -> {
++                    mShow = (float) a.getAnimatedValue();
++                    invalidate();
++                });
++        mShowAnimator = animator;
++        animator.start();
++    }
++
++    private void animateHold(float target) {
++        if (mHoldAnimator != null) mHoldAnimator.cancel();
++        if (mHold == target) return;
++        if (!ValueAnimator.areAnimatorsEnabled()) {
++            mHold = target;
++            invalidate();
++            return;
++        }
++        ValueAnimator animator = ValueAnimator.ofFloat(mHold, target);
++        animator.setDuration(EXPAND_MS);
++        animator.addUpdateListener(
++                a -> {
++                    mHold = (float) a.getAnimatedValue();
++                    invalidate();
++                });
++        mHoldAnimator = animator;
++        animator.start();
++    }
++
++    private void cancelAnimators() {
++        if (mShowAnimator != null) mShowAnimator.cancel();
++        if (mHoldAnimator != null) mHoldAnimator.cancel();
++        mShowAnimator = null;
++        mHoldAnimator = null;
++    }
++
++    private boolean hitsHandle(float x, float y) {
+         float slop = HIT_SLOP_DP * mDensity;
+         return x >= getWidth() - TOUCH_DP * mDensity
+-                && y >= mThumbTop - slop
+-                && y <= mThumbTop + mThumbLength + slop;
++                && y >= mSlotTop - slop
++                && y <= mSlotTop + SLOT_DP * mDensity + slop;
+     }
+ 
+-    private boolean mCapturing;
+-
+     /** Offered every touch of the window before the page's own views. True when it takes it. */
+     boolean interceptTouch(MotionEvent event) {
+         getLocationInWindow(mViewLocation);
+@@ -302,12 +387,19 @@ public final class BareScrollThumb extends View {
+         switch (event.getActionMasked()) {
+             case MotionEvent.ACTION_DOWN:
+                 mCapturing = false;
+-                // Not on the thumb: say so, and the touch goes on to the page.
+-                if (!mHasThumb || mAlpha < GRAB_MIN_ALPHA || !hitsThumb(x, y)) return false;
++                // Hidden, or not on the handle: the touch goes on to the page.
++                if (!mHasTrack || mShow < GRAB_MIN_SHOW || !hitsHandle(x, y)) return false;
+                 mCapturing = true;
+                 mHeld = true;
+-                mGrabOffset = y - mThumbTop;
+-                mLastMovedAt = SystemClock.uptimeMillis();
++                mGrabOffset = y - mSlotTop;
++                mLastTick = progressStep();
++                removeCallbacks(mHide);
++                animateShow(EXPAND_MS, 1f);
++                animateHold(1f);
++                haptic(
++                        Build.VERSION.SDK_INT >= 30
++                                ? HapticFeedbackConstants.GESTURE_START
++                                : HapticFeedbackConstants.VIRTUAL_KEY);
+                 invalidate();
+                 return true;
+             case MotionEvent.ACTION_MOVE:
+@@ -319,7 +411,15 @@ public final class BareScrollThumb extends View {
+                 if (!mCapturing) return false;
+                 mCapturing = false;
+                 mHeld = false;
+-                mLastMovedAt = SystemClock.uptimeMillis();
++                animateHold(0f);
++                removeCallbacks(mHide);
++                postDelayed(mHide, IDLE_MS);
++                if (event.getActionMasked() == MotionEvent.ACTION_UP) {
++                    haptic(
++                            Build.VERSION.SDK_INT >= 30
++                                    ? HapticFeedbackConstants.GESTURE_END
++                                    : HapticFeedbackConstants.VIRTUAL_KEY_RELEASE);
++                }
+                 invalidate();
+                 return true;
+             default:
+@@ -327,6 +427,17 @@ public final class BareScrollThumb extends View {
+         }
+     }
+ 
++    private int progressStep() {
++        float travel = mTrackBottom - mTrackTop - SLOT_DP * mDensity;
++        if (travel <= 0f) return 0;
++        float fraction = Math.max(0f, Math.min(1f, (mSlotTop - mTrackTop) / travel));
++        return Math.round(fraction * TICK_STEPS);
++    }
++
++    private void haptic(int type) {
++        performHapticFeedback(type);
++    }
++
+     /** Passes everything on to the window's callback, but offers touches to the thumb first. */
+     private static final class Hook implements Window.Callback {
+         private final Window.Callback mBase;
+@@ -466,34 +577,41 @@ public final class BareScrollThumb extends View {
+         }
+     }
+ 
+-    /** Moves the thumb so that the touch keeps its place on it, and the page with it. */
++    /** Moves the handle so that the touch keeps its place on it, and the page with it. */
+     private void dragTo(float y) {
+-        Tab tab = mTabs.getTab();
+-        WebContents webContents = tab == null ? null : tab.getWebContents();
+-        if (webContents == null || !mHasThumb) return;
+-        float travel = (mTrackBottom - mTrackTop) - mThumbLength;
++        WebContents webContents = mWebContents;
++        if (webContents == null || !mHasTrack) return;
++        float travel = (mTrackBottom - mTrackTop) - SLOT_DP * mDensity;
+         if (travel <= 0f) return;
+-        mThumbTop = Math.max(mTrackTop, Math.min(mTrackTop + travel, y - mGrabOffset));
+-        float fraction = (mThumbTop - mTrackTop) / travel;
++        mSlotTop = Math.max(mTrackTop, Math.min(mTrackTop + travel, y - mGrabOffset));
++        float fraction = (mSlotTop - mTrackTop) / travel;
+         int target = Math.round(fraction * (mRange - mExtent));
+         RenderCoordinates coordinates = RenderCoordinates.fromWebContents(webContents);
+         webContents.getEventForwarder().scrollTo(coordinates.getScrollXPixInt(), target);
++        int step = Math.round(fraction * TICK_STEPS);
++        if (step != mLastTick) {
++            mLastTick = step;
++            haptic(
++                    Build.VERSION.SDK_INT >= 34
++                            ? HapticFeedbackConstants.SEGMENT_FREQUENT_TICK
++                            : HapticFeedbackConstants.CLOCK_TICK);
++        }
+         invalidate();
+     }
+ 
+     /**
+      * Keeps the system back gesture, which starts at the screen edge, off the part of the edge
+-     * the thumb is on, so that grabbing it does not go back a page.
++     * the handle is on, so that grabbing it does not go back a page.
+      */
+     private void updateGestureExclusion(boolean show) {
+-        if (!show) {
++        if (!show || !mHasTrack) {
+             if (mExclusionCenter >= 0f) {
+                 setSystemGestureExclusionRects(Collections.<Rect>emptyList());
+                 mExclusionCenter = -1f;
+             }
+             return;
+         }
+-        float center = mThumbTop + mThumbLength / 2f;
++        float center = mSlotTop + SLOT_DP * mDensity / 2f;
+         if (mExclusionCenter >= 0f
+                 && Math.abs(center - mExclusionCenter) < EXCLUSION_STEP_DP * mDensity) {
+             return;
+@@ -501,7 +619,7 @@ public final class BareScrollThumb extends View {
+         mExclusionCenter = center;
+         float half =
+                 Math.min(
+-                        mThumbLength / 2f + HIT_SLOP_DP * mDensity,
++                        SLOT_DP * mDensity / 2f + HIT_SLOP_DP * mDensity,
+                         MAX_EXCLUSION_DP * mDensity / 2f);
+         setSystemGestureExclusionRects(
+                 Collections.singletonList(
+@@ -512,16 +630,56 @@ public final class BareScrollThumb extends View {
+                                 (int) (center + half))));
+     }
+ 
++    private static float lerp(float a, float b, float t) {
++        return a + (b - a) * t;
++    }
++
++    private static int blend(int a, int b, float t) {
++        int r = Math.round(lerp((a >> 16) & 0xFF, (b >> 16) & 0xFF, t));
++        int g = Math.round(lerp((a >> 8) & 0xFF, (b >> 8) & 0xFF, t));
++        int bl = Math.round(lerp(a & 0xFF, b & 0xFF, t));
++        return 0xFF000000 | (r << 16) | (g << 8) | bl;
++    }
++
+     @Override
+     protected void onDraw(Canvas canvas) {
+-        if (!DRAW || !mHasThumb || mAlpha <= 0f) return;
+-        float width = (mHeld ? HELD_DP : THUMB_DP) * mDensity;
++        if (mShow <= 0f || !mHasTrack) return;
++        // Light pages get a grey pill and white grips; dark ones the reverse.
++        int rest = mDark ? 0xFFBDBDBD : 0xFF666666;
++        int held = mDark ? 0xFFE0E0E0 : 0xFF444444;
++        int grip = mDark ? 0xFF303030 : 0xFFFFFFFF;
++        float width =
++                lerp(lerp(HIDDEN_W_DP, SHOWN_W_DP, mShow), HELD_W_DP, mHold) * mDensity;
++        float height =
++                lerp(lerp(HIDDEN_H_DP, SHOWN_H_DP, mShow), HELD_H_DP, mHold) * mDensity;
+         float right = getWidth() - EDGE_DP * mDensity;
+-        int color = mHeld ? HELD_COLOR : THUMB_COLOR;
+-        mPaint.setColor(color);
+-        mPaint.setAlpha(Math.round(Color.alpha(color) * mAlpha));
+-        canvas.drawRoundRect(
+-                right - width, mThumbTop, right, mThumbTop + mThumbLength, width / 2f, width / 2f,
+-                mPaint);
++        float center = mSlotTop + SLOT_DP * mDensity / 2f;
++        mRect.set(right - width, center - height / 2f, right, center + height / 2f);
++        // Opacity: 0 hidden, .9 shown, 1 held.
++        float alpha = lerp(0.9f * mShow, 1f, mHold);
++        mPaint.setColor(blend(rest, held, mHold));
++        mPaint.setAlpha(Math.round(255 * alpha));
++        canvas.drawRoundRect(mRect, width / 2f, width / 2f, mPaint);
++        // Three small grip lines, 7 dp wide, 4 dp apart, while the pill is big enough to hold them.
++        float gripAlpha = Math.max(0f, (mShow - 0.5f) * 2f) * alpha;
++        if (gripAlpha > 0f) {
++            mPaint.setColor(grip);
++            mPaint.setAlpha(Math.round(255 * gripAlpha));
++            float lineWidth = 7 * mDensity;
++            float lineHeight = 1.5f * mDensity;
++            float gap = 4 * mDensity;
++            float cx = mRect.centerX();
++            for (int i = -1; i <= 1; i++) {
++                float cy = center + i * gap;
++                canvas.drawRoundRect(
++                        cx - lineWidth / 2f,
++                        cy - lineHeight / 2f,
++                        cx + lineWidth / 2f,
++                        cy + lineHeight / 2f,
++                        lineHeight / 2f,
++                        lineHeight / 2f,
++                        mPaint);
++            }
++        }
+     }
+ }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+index aaa3a8cfa2b..50aef186514 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+@@ -2715,11 +2715,7 @@ public class ToolbarManager
+ 
+     /** Bare: puts a thumb on the page's right edge that can be held and dragged to scroll. */
+     private void installBareScrollThumb() {
+-        BareScrollThumb.install(mActivity, this::getBareActiveTab);
+-    }
+-
+-    private @Nullable Tab getBareActiveTab() {
+-        return mActivityTabProvider.get();
++        BareScrollThumb.install(mActivity, mActivityTabProvider);
+     }
+ 
+     /** Returns the {@link ViewRectProvider} for the UrlBar. */

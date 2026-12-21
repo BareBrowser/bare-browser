@@ -1,30 +1,8 @@
-From 4c67b9f70246b86cd90030a23e9dde75cc82d323 Mon Sep 17 00:00:00 2001
-From: Bare <git@barebrowser.org>
-Date: Sun, 8 Nov 2026 06:42:04 +0000
-Subject: [PATCH] Patch 0000097
-
----
- .../preferences/ChromePreferenceKeys.java     |   9 ++
- .../chrome/browser/ui/actions/ActionId.java   |   1 +
- chrome/browser/ui/android/bottombar/BUILD.gn  |   4 +
- .../java/res/layout/bottom_bar_layout.xml     |   2 +
- .../ui/bottombar/BareToolbarDefaults.java     | 108 ++++++++++++++++++
- .../ui/bottombar/BareToolbarLayout.java       |  54 +++++++++
- .../ui/bottombar/BareToolbarPrefs.java        |  83 ++++++++++++++
- .../browser/ui/bottombar/BareToolbarSlot.java |  50 ++++++++
- .../ui/bottombar/BottomBarMediator.java       |  22 ++--
- .../browser/ui/bottombar/BottomBarView.java   |  38 +++---
- 10 files changed, 343 insertions(+), 28 deletions(-)
- create mode 100644 chrome/browser/ui/android/bottombar/java/src/org/chromium/chrome/browser/ui/bottombar/BareToolbarDefaults.java
- create mode 100644 chrome/browser/ui/android/bottombar/java/src/org/chromium/chrome/browser/ui/bottombar/BareToolbarLayout.java
- create mode 100644 chrome/browser/ui/android/bottombar/java/src/org/chromium/chrome/browser/ui/bottombar/BareToolbarPrefs.java
- create mode 100644 chrome/browser/ui/android/bottombar/java/src/org/chromium/chrome/browser/ui/bottombar/BareToolbarSlot.java
-
 diff --git a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
-index dce0d7e8146..af96127b3df 100644
+index e3493d276b2..5dc9763de4b 100644
 --- a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
 +++ b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
-@@ -141,6 +141,14 @@ public final class ChromePreferenceKeys {
+@@ -149,6 +149,14 @@ public final class ChromePreferenceKeys {
      public static final String BOTTOM_BAR_GLIC_BUTTON_ENABLED =
              "Chrome.BottomBar.GlicButtonEnabled";
  
@@ -39,8 +17,8 @@ index dce0d7e8146..af96127b3df 100644
      /** Whether Chrome is set as the default browser. Default value is false. */
      public static final String CHROME_DEFAULT_BROWSER = "applink.chrome_default_browser";
  
-@@ -1260,6 +1268,7 @@ public final class ChromePreferenceKeys {
-                 BOOKMARKS_VISUALS_PREF,
+@@ -1282,6 +1290,7 @@ public final class ChromePreferenceKeys {
+                 BOTTOM_BAR_DEFAULT_PIN_STATE,
                  BOTTOM_BAR_ENABLED,
                  BOTTOM_BAR_GLIC_BUTTON_ENABLED,
 +                BOTTOM_BAR_SLOT_PRIMARY_ACTION.pattern(),
@@ -60,10 +38,10 @@ index eb9e1722cca..bbc8b0a37cb 100644
  @Retention(RetentionPolicy.SOURCE)
  @Target(ElementType.TYPE_USE)
 diff --git a/chrome/browser/ui/android/bottombar/BUILD.gn b/chrome/browser/ui/android/bottombar/BUILD.gn
-index 67375d224b0..49362e84f30 100644
+index 8ffda32e693..9765541113e 100644
 --- a/chrome/browser/ui/android/bottombar/BUILD.gn
 +++ b/chrome/browser/ui/android/bottombar/BUILD.gn
-@@ -57,6 +57,10 @@ android_library("metrics_java") {
+@@ -68,6 +68,10 @@ android_library("metrics_java") {
  android_library("java") {
    sources = [
      "java/src/org/chromium/chrome/browser/ui/bottombar/AppMenuActionButtonBinder.java",
@@ -414,10 +392,10 @@ index 00000000000..60151e46c5f
 +    int NONE = -1;
 +}
 diff --git a/chrome/browser/ui/android/bottombar/java/src/org/chromium/chrome/browser/ui/bottombar/BottomBarMediator.java b/chrome/browser/ui/android/bottombar/java/src/org/chromium/chrome/browser/ui/bottombar/BottomBarMediator.java
-index 5c835d97c44..db9ba55858f 100644
+index 32490d340b0..2f640e770fa 100644
 --- a/chrome/browser/ui/android/bottombar/java/src/org/chromium/chrome/browser/ui/bottombar/BottomBarMediator.java
 +++ b/chrome/browser/ui/android/bottombar/java/src/org/chromium/chrome/browser/ui/bottombar/BottomBarMediator.java
-@@ -257,8 +257,10 @@ public class BottomBarMediator
+@@ -313,8 +313,10 @@ public class BottomBarMediator
          if (profile == null) {
              mResolvedCandidateExtraAction = null;
              updateObservers(/* originalProfile= */ null);
@@ -430,7 +408,7 @@ index 5c835d97c44..db9ba55858f 100644
              return;
          }
  
-@@ -296,15 +298,15 @@ public class BottomBarMediator
+@@ -352,15 +354,15 @@ public class BottomBarMediator
          Integer candidateExtraAction = mResolvedCandidateExtraAction;
          if (candidateExtraAction != null && candidateExtraAction == ActionId.GLIC) {
              updateGlicVisibility(originalProfile);
@@ -455,10 +433,10 @@ index 5c835d97c44..db9ba55858f 100644
      }
  
 diff --git a/chrome/browser/ui/android/bottombar/java/src/org/chromium/chrome/browser/ui/bottombar/BottomBarView.java b/chrome/browser/ui/android/bottombar/java/src/org/chromium/chrome/browser/ui/bottombar/BottomBarView.java
-index b22edca12d5..2bc57c7d33c 100644
+index 59d6cfd3559..8b041543956 100644
 --- a/chrome/browser/ui/android/bottombar/java/src/org/chromium/chrome/browser/ui/bottombar/BottomBarView.java
 +++ b/chrome/browser/ui/android/bottombar/java/src/org/chromium/chrome/browser/ui/bottombar/BottomBarView.java
-@@ -38,6 +38,7 @@ public class BottomBarView extends LinearLayout {
+@@ -41,6 +41,7 @@ public class BottomBarView extends LinearLayout {
      private RippleDrawable mNewTabRippleBackground;
      private RippleDrawable mNewTabRippleNoBackground;
      private BottomBarButtonContainer[] mOtherContainers;
@@ -466,7 +444,7 @@ index b22edca12d5..2bc57c7d33c 100644
      private RippleDrawable[] mOtherRipples;
      private @Nullable ColorStateList mCachedNewTabRippleBackgroundColorStateList;
      private @Nullable ColorStateList mCachedOtherRipplesColorStateList;
-@@ -75,13 +76,22 @@ public class BottomBarView extends LinearLayout {
+@@ -90,13 +91,22 @@ public class BottomBarView extends LinearLayout {
          mExtraContainer = findViewById(R.id.extra_button_container);
  
          mNewTabButton = findViewById(R.id.new_tab_button);
@@ -492,7 +470,7 @@ index b22edca12d5..2bc57c7d33c 100644
          Context context = getContext();
          mDisabledAlpha =
                  ValueUtils.getFloat(context.getResources(), R.dimen.default_disabled_alpha);
-@@ -305,21 +315,13 @@ public class BottomBarView extends LinearLayout {
+@@ -371,21 +381,13 @@ public class BottomBarView extends LinearLayout {
      }
  
      @Nullable BottomBarButtonContainer getContainerForAction(@ActionId int actionId) {

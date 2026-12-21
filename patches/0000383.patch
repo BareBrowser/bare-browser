@@ -1,0 +1,123 @@
+diff --git a/chrome/android/java/res/xml/bare_toolbar_preferences.xml b/chrome/android/java/res/xml/bare_toolbar_preferences.xml
+index 59b70672186..90a4dab722c 100644
+--- a/chrome/android/java/res/xml/bare_toolbar_preferences.xml
++++ b/chrome/android/java/res/xml/bare_toolbar_preferences.xml
+@@ -31,6 +31,13 @@ found in the LICENSE file.
+             android:persistent="false"
+             android:title="@string/bare_toolbar_always_visible_title"
+             android:summary="@string/bare_toolbar_always_visible_summary" />
++
++        <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
++            android:key="bare_address_bar_back_button"
++            android:order="3"
++            android:persistent="false"
++            android:title="@string/bare_pref_addressbar_back_title"
++            android:summary="@string/bare_pref_addressbar_back_summary" />
+     </PreferenceCategory>
+ 
+     <PreferenceCategory
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/settings/BareToolbarSettingsFragment.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/settings/BareToolbarSettingsFragment.java
+index e01b0491785..7d4024746c2 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/settings/BareToolbarSettingsFragment.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/settings/BareToolbarSettingsFragment.java
+@@ -24,6 +24,7 @@ import org.chromium.chrome.browser.settings.ChromeBaseSettingsFragment;
+ import org.chromium.chrome.browser.settings.search.ChromeBaseSearchIndexProvider;
+ import org.chromium.chrome.browser.toolbar.BareMinimalLayoutToggle;
+ import org.chromium.chrome.browser.toolbar.ToolbarPositionController.ToolbarPositionAndSource;
++import org.chromium.chrome.browser.toolbar.ToolbarVariationUtils;
+ import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarButtonVariant;
+ import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarFeatures;
+ import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarPrefs;
+@@ -72,6 +73,7 @@ public class BareToolbarSettingsFragment extends ChromeBaseSettingsFragment {
+     static final String PREF_RESET = "bare_toolbar_reset";
+     static final String PREF_SWIPE = "bare_toolbar_swipe_action";
+     static final String PREF_ADDRESS_BAR_SWIPE = "bare_address_bar_swipe_tabs";
++    static final String PREF_ADDRESS_BAR_BACK = "bare_address_bar_back_button";
+ 
+     private final SettableMonotonicObservableSupplier<String> mPageTitle =
+             ObservableSuppliers.createMonotonic();
+@@ -353,6 +355,18 @@ public class BareToolbarSettingsFragment extends ChromeBaseSettingsFragment {
+                                     (boolean) newValue);
+                     return true;
+                 });
++
++        ChromeSwitchPreference addressBarBack = findPreference(PREF_ADDRESS_BAR_BACK);
++        assert addressBarBack != null;
++        addressBarBack.setChecked(ToolbarVariationUtils.isAddressBarBackButtonOn());
++        addressBarBack.setOnPreferenceChangeListener(
++                (pref, newValue) -> {
++                    ChromeSharedPreferences.getInstance()
++                            .writeBoolean(
++                                    ChromePreferenceKeys.BARE_ADDRESS_BAR_BACK_BUTTON,
++                                    (boolean) newValue);
++                    return true;
++                });
+     }
+ 
+     /**
+diff --git a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
+index 63496babfa8..97b4718569c 100644
+--- a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
++++ b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
+@@ -435,6 +435,12 @@ public final class ChromePreferenceKeys {
+      */
+     public static final String BARE_ADDRESS_BAR_SWIPE_TABS = "Bare.Toolbar.AddressBarSwipeTabs";
+ 
++    /**
++     * De-Googled build: whether the address bar carries its own back arrow. Off unless the user
++     * turns it on; back stays available from the system back button and gesture.
++     */
++    public static final String BARE_ADDRESS_BAR_BACK_BUTTON = "Bare.Toolbar.AddressBarBackButton";
++
+     /**
+      * De-Googled build: how an extension's own interface opens. 0 or absent is the popup under its
+      * toolbar button, 1 is a full-screen view with a close button, 2 is a card that rises from
+@@ -1544,6 +1550,7 @@ public final class ChromePreferenceKeys {
+                 BARE_NTP_LOGO,
+                 BARE_USER_AGENT_PRESET,
+                 BARE_ADDRESS_BAR_SWIPE_TABS,
++                BARE_ADDRESS_BAR_BACK_BUTTON,
+                 BARE_EXTENSION_PRESENTATION,
+                 BARE_QUICK_CRX,
+                 BARE_PUSH_DISTRIBUTOR,
+diff --git a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/LocationBarMediator.java b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/LocationBarMediator.java
+index eed3f39bcdd..5651d9e0346 100644
+--- a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/LocationBarMediator.java
++++ b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/LocationBarMediator.java
+@@ -2386,6 +2386,7 @@ public class LocationBarMediator
+         boolean showBackButton =
+                 ToolbarVariationUtils.isToolbarUiRefactorEnabled(mContext)
+                         && ToolbarVariationUtils.shouldBackButtonBeInOmnibox()
++                        && ToolbarVariationUtils.isAddressBarBackButtonOn()
+                         && !mMiniOriginMode
+                         && !mUrlHasFocus
+                         && !isNtp;
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/ToolbarVariationUtils.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/ToolbarVariationUtils.java
+index 9a3b3295be1..305174d209f 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/ToolbarVariationUtils.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/ToolbarVariationUtils.java
+@@ -8,6 +8,8 @@ import android.content.Context;
+ 
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.chrome.browser.flags.ChromeFeatureList;
++import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
++import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+ import org.chromium.chrome.browser.ui.bottombar.BottomBarConfigUtils;
+ 
+ /** Utility class for determining the configuration of the toolbar variations. */
+@@ -16,6 +18,15 @@ public final class ToolbarVariationUtils {
+ 
+     private ToolbarVariationUtils() {}
+ 
++    /**
++     * Bare: whether the address bar shows its own back arrow. Off until the user turns it on in
++     * Settings; the system back button and gesture always work.
++     */
++    public static boolean isAddressBarBackButtonOn() {
++        return ChromeSharedPreferences.getInstance()
++                .readBoolean(ChromePreferenceKeys.BARE_ADDRESS_BAR_BACK_BUTTON, false);
++    }
++
+     /** Whether the back button should be in the omnibox. */
+     public static boolean shouldBackButtonBeInOmnibox() {
+         // Returns true if app menu is not kept in toolbar (Arm 1A).

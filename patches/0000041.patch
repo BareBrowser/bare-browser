@@ -1,50 +1,20 @@
-From 842e9adc56d08ea10f05cacf4c068e98bcec32c9 Mon Sep 17 00:00:00 2001
-From: Bare <git@barebrowser.org>
-Date: Sun, 8 Nov 2026 06:55:07 +0000
-Subject: [PATCH] Patch 0000041
-
----
- chrome/android/chrome_java_resources.gni      |  1 +
- chrome/android/chrome_java_sources.gni        |  1 +
- .../android/java/res/xml/main_preferences.xml |  5 ++
- .../java/res/xml/media_preferences.xml        | 16 +++++
- .../media/settings/MediaSettingsFragment.java | 69 ++++++++++++++++++
- .../browser/chrome_content_browser_client.cc  | 70 +++++++++++++++++++
- chrome/browser/prefs/browser_prefs.cc         |  3 +
- .../strings/android_chrome_strings.grd        |  9 +++
- chrome/common/pref_names.h                    |  7 ++
- .../web_preferences_mojom_traits.cc           |  2 +
- .../common/web_preferences/web_preferences.h  |  6 ++
- .../web_preferences_mojom_traits.h            |  5 ++
- .../webpreferences/web_preferences.mojom      |  1 +
- third_party/blink/public/web/web_settings.h   |  3 +
- .../blink/renderer/core/dom/document.cc       | 30 ++++++--
- .../blink/renderer/core/dom/document.h        |  2 +
- .../core/exported/web_settings_impl.cc        |  4 ++
- .../core/exported/web_settings_impl.h         |  1 +
- .../renderer/core/exported/web_view_impl.cc   |  2 +
- .../blink/renderer/core/frame/settings.json5  |  8 +++
- 20 files changed, 240 insertions(+), 5 deletions(-)
- create mode 100644 chrome/android/java/res/xml/media_preferences.xml
- create mode 100644 chrome/android/java/src/org/chromium/chrome/browser/media/settings/MediaSettingsFragment.java
-
 diff --git a/chrome/android/chrome_java_resources.gni b/chrome/android/chrome_java_resources.gni
-index 148d8715488..90293785592 100644
+index 5322d46df9c..01593c9bf1d 100644
 --- a/chrome/android/chrome_java_resources.gni
 +++ b/chrome/android/chrome_java_resources.gni
-@@ -654,6 +654,7 @@ chrome_java_resources = [
+@@ -672,6 +672,7 @@ chrome_java_resources = [
    "java/res/xml/homepage_preferences.xml",
    "java/res/xml/legal_information_preferences.xml",
    "java/res/xml/main_preferences.xml",
 +  "java/res/xml/media_preferences.xml",
+   "java/res/xml/on_startup_preferences.xml",
    "java/res/xml/personalize_google_services_preferences.xml",
    "java/res/xml/privacy_preferences.xml",
-   "java/res/xml/search_widget_info.xml",
 diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
-index 7b1a086972a..0b01ef6d464 100644
+index 5f07ca538ce..945e86d03b8 100644
 --- a/chrome/android/chrome_java_sources.gni
 +++ b/chrome/android/chrome_java_sources.gni
-@@ -843,6 +843,7 @@ chrome_java_sources = [
+@@ -829,6 +829,7 @@ chrome_java_sources = [
    "java/src/org/chromium/chrome/browser/media/immersive_playback/ImmersiveVideoFormatRadioGroup.java",
    "java/src/org/chromium/chrome/browser/media/immersive_playback/ImmersiveVideoFormatSelectionDialog.java",
    "java/src/org/chromium/chrome/browser/media/router/ChromeMediaRouterClient.java",
@@ -53,10 +23,10 @@ index 7b1a086972a..0b01ef6d464 100644
    "java/src/org/chromium/chrome/browser/media/ui/ChromeMediaNotificationManager.java",
    "java/src/org/chromium/chrome/browser/media/ui/MediaSessionTabHelper.java",
 diff --git a/chrome/android/java/res/xml/main_preferences.xml b/chrome/android/java/res/xml/main_preferences.xml
-index 67228cb0ac0..4b78d6fb095 100644
+index 17f7871f0f5..801c53ee3d8 100644
 --- a/chrome/android/java/res/xml/main_preferences.xml
 +++ b/chrome/android/java/res/xml/main_preferences.xml
-@@ -107,6 +107,11 @@ found in the LICENSE file.
+@@ -84,6 +84,11 @@ found in the LICENSE file.
          android:key="appearance"
          android:order="23"
          android:title="@string/appearance_settings" />
@@ -66,8 +36,8 @@ index 67228cb0ac0..4b78d6fb095 100644
 +        android:order="24"
 +        android:title="@string/media_settings" />
      <org.chromium.components.browser_ui.settings.ChromeBasePreference
-         android:fragment="org.chromium.chrome.browser.glic.GlicSettings"
-         android:key="glic"
+         android:fragment="org.chromium.chrome.browser.settings.startup.OnStartupSettingsFragment"
+         android:key="on_startup"
 diff --git a/chrome/android/java/res/xml/media_preferences.xml b/chrome/android/java/res/xml/media_preferences.xml
 new file mode 100644
 index 00000000000..cf6b2026a7e
@@ -166,10 +136,10 @@ index 00000000000..a099607fa50
 +    }
 +}
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 1defcfa514d..259aa430f5c 100644
+index 1289aceab09..bd55b026494 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -4672,6 +4672,59 @@ content::TtsPlatform* ChromeContentBrowserClient::GetTtsPlatform() {
+@@ -4733,6 +4733,59 @@ content::TtsPlatform* ChromeContentBrowserClient::GetTtsPlatform() {
  #endif
  }
  
@@ -229,8 +199,8 @@ index 1defcfa514d..259aa430f5c 100644
  void ChromeContentBrowserClient::OverrideWebPreferences(
      WebContents* web_contents,
      content::SiteInstance& main_frame_site,
-@@ -4680,6 +4733,11 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
-       Profile::FromBrowserContext(web_contents->GetBrowserContext());
+@@ -4740,6 +4793,11 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
+   Profile* profile = GetProfileForWebPreferences(web_contents);
    PrefService* prefs = profile->GetPrefs();
  
 +#if BUILDFLAG(IS_ANDROID)
@@ -241,7 +211,7 @@ index 1defcfa514d..259aa430f5c 100644
  // Fill font preferences. These are not registered on Android unless we're built
  // with extensions (the chrome.fontSettings API can change these).
  // - http://crbug.com/40337093, http://crbug.com/41304476.
-@@ -5056,6 +5114,18 @@ bool ChromeContentBrowserClient::OverrideWebPreferencesAfterNavigation(
+@@ -5136,6 +5194,18 @@ bool ChromeContentBrowserClient::OverrideWebPreferencesAfterNavigation(
    prefs_changed |= web_prefs->clipboard_focus_exempt != clipboard_focus_exempt;
    web_prefs->clipboard_focus_exempt = clipboard_focus_exempt;
  
@@ -261,10 +231,10 @@ index 1defcfa514d..259aa430f5c 100644
    const bool require_transient_activation_for_get_display_media =
        capture_policy::IsTransientActivationRequiredForGetDisplayMedia(
 diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
-index 334da9ad62b..5c867b2eb23 100644
+index 4d70dcc5193..8f43a92294e 100644
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -2506,6 +2506,9 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+@@ -2631,6 +2631,9 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
    registry->RegisterIntegerPref(prefs::kLensOverlayStartCount, 0);
  
    registry->RegisterBooleanPref(prefs::kViewSourceLineWrappingEnabled, false);
@@ -275,10 +245,10 @@ index 334da9ad62b..5c867b2eb23 100644
    // TODO(crbug.com/442891187): Move these to appropriate manager files when
    // the policies logic is implemented.
 diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-index 38ebcd7c159..12169f03e5e 100644
+index 26b9e2b01c2..0439ddd066d 100644
 --- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
 +++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-@@ -2210,6 +2210,15 @@ Your Google account may have other forms of browsing history like searches and a
+@@ -2255,6 +2255,15 @@ Your Google account may have other forms of browsing history like searches and a
        <message name="IDS_PREFS_ABOUT_CHROME" desc="Title for the About Chrome page. [CHAR_LIMIT=32]">
          About Bare
        </message>
@@ -295,10 +265,10 @@ index 38ebcd7c159..12169f03e5e 100644
          Copyright <ph name="year">%1$d<ex>2014</ex></ph> Google LLC. All rights reserved.
        </message>
 diff --git a/chrome/common/pref_names.h b/chrome/common/pref_names.h
-index 3824309147e..6a9d616abe4 100644
+index 0aa7b401538..6d9e4de91b2 100644
 --- a/chrome/common/pref_names.h
 +++ b/chrome/common/pref_names.h
-@@ -334,6 +334,13 @@ inline constexpr char kWebKitPasswordEchoEnabledTouch[] =
+@@ -340,6 +340,13 @@ inline constexpr char kWebKitPasswordEchoEnabledTouch[] =
  inline constexpr char kWebKitForceDarkModeEnabled[] =
      "webkit.webprefs.force_dark_mode_enabled";
  
@@ -326,10 +296,10 @@ index 180ee8bd4c3..7a7d3e35d47 100644
        data.default_minimum_page_scale_factor();
    out->default_maximum_page_scale_factor =
 diff --git a/third_party/blink/public/common/web_preferences/web_preferences.h b/third_party/blink/public/common/web_preferences/web_preferences.h
-index afad7285f65..6cb49e5341c 100644
+index 30380b7ce26..630ce069270 100644
 --- a/third_party/blink/public/common/web_preferences/web_preferences.h
 +++ b/third_party/blink/public/common/web_preferences/web_preferences.h
-@@ -325,6 +325,12 @@ struct BLINK_COMMON_EXPORT WebPreferences {
+@@ -328,6 +328,12 @@ struct BLINK_COMMON_EXPORT WebPreferences {
    // color scheme.
    bool force_dark_mode_enabled = false;
  
@@ -343,10 +313,10 @@ index afad7285f65..6cb49e5341c 100644
    // scale limits. These are set directly on the WebView so there's no analogue
    // in WebSettings.
 diff --git a/third_party/blink/public/common/web_preferences/web_preferences_mojom_traits.h b/third_party/blink/public/common/web_preferences/web_preferences_mojom_traits.h
-index 46399e82d3b..bd99ffe64a1 100644
+index ee4484a65e7..953f6559f92 100644
 --- a/third_party/blink/public/common/web_preferences/web_preferences_mojom_traits.h
 +++ b/third_party/blink/public/common/web_preferences/web_preferences_mojom_traits.h
-@@ -700,6 +700,11 @@ struct BLINK_COMMON_EXPORT StructTraits<blink::mojom::WebPreferencesDataView,
+@@ -699,6 +699,11 @@ struct BLINK_COMMON_EXPORT StructTraits<blink::mojom::WebPreferencesDataView,
      return r.force_dark_mode_enabled;
    }
  
@@ -371,10 +341,10 @@ index 505832dd70e..8a1a07dfa3d 100644
    // Default (used if the page or UA doesn't override these) values for page
    // scale limits. These are set directly on the WebView so there's no analogue
 diff --git a/third_party/blink/public/web/web_settings.h b/third_party/blink/public/web/web_settings.h
-index afe27dcc124..a15a371ed13 100644
+index 19a4febda77..c42806b6210 100644
 --- a/third_party/blink/public/web/web_settings.h
 +++ b/third_party/blink/public/web/web_settings.h
-@@ -277,6 +277,9 @@ class WebSettings {
+@@ -267,6 +267,9 @@ class WebSettings {
    virtual void SetLazyLoadingImageMarginPx3G(int) = 0;
    virtual void SetLazyLoadingImageMarginPx4G(int) = 0;
    virtual void SetForceDarkModeEnabled(bool) = 0;
@@ -385,10 +355,10 @@ index afe27dcc124..a15a371ed13 100644
    virtual void SetIsForcedColorsDisabled(bool) = 0;
    virtual void SetPreferredRootScrollbarColorScheme(
 diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
-index b9e45f1460a..af00be1bffb 100644
+index 40a4b969490..2205a48b251 100644
 --- a/third_party/blink/renderer/core/dom/document.cc
 +++ b/third_party/blink/renderer/core/dom/document.cc
-@@ -2354,8 +2354,23 @@ bool Document::IsPrefetchOnly() const {
+@@ -2357,8 +2357,23 @@ bool Document::IsPrefetchOnly() const {
    return no_state_prefetch_client && no_state_prefetch_client->IsPrefetchOnly();
  }
  
@@ -413,7 +383,7 @@ index b9e45f1460a..af00be1bffb 100644
      return V8VisibilityState(V8VisibilityState::Enum::kHidden);
    } else {
      return V8VisibilityState(V8VisibilityState::Enum::kVisible);
-@@ -2390,10 +2405,15 @@ void Document::DidChangeVisibilityState() {
+@@ -2393,10 +2408,15 @@ void Document::DidChangeVisibilityState() {
      // tab and update the visibility state.
      return;
    }
@@ -434,7 +404,7 @@ index b9e45f1460a..af00be1bffb 100644
    if (IsPageVisible())
      GetDocumentAnimations().MarkAnimationsCompositorPending();
 diff --git a/third_party/blink/renderer/core/dom/document.h b/third_party/blink/renderer/core/dom/document.h
-index e95caf0808f..3f51ec7b74e 100644
+index 68299a4e650..46ce7d6d43b 100644
 --- a/third_party/blink/renderer/core/dom/document.h
 +++ b/third_party/blink/renderer/core/dom/document.h
 @@ -602,6 +602,8 @@ class CORE_EXPORT Document : public ContainerNode,
@@ -447,10 +417,10 @@ index e95caf0808f..3f51ec7b74e 100644
    bool IsPageVisible() const;
    bool hidden() const;
 diff --git a/third_party/blink/renderer/core/exported/web_settings_impl.cc b/third_party/blink/renderer/core/exported/web_settings_impl.cc
-index 8e58be8163a..062b8989493 100644
+index 5d6f429c9ad..acd9eb727ef 100644
 --- a/third_party/blink/renderer/core/exported/web_settings_impl.cc
 +++ b/third_party/blink/renderer/core/exported/web_settings_impl.cc
-@@ -778,6 +778,10 @@ void WebSettingsImpl::SetLazyLoadingImageMarginPx4G(int distance_px) {
+@@ -761,6 +761,10 @@ void WebSettingsImpl::SetLazyLoadingImageMarginPx4G(int distance_px) {
    settings_->SetLazyLoadingImageMarginPx4G(distance_px);
  }
  
@@ -462,10 +432,10 @@ index 8e58be8163a..062b8989493 100644
    dev_tools_emulator_->SetForceDarkModeEnabled(enabled);
  }
 diff --git a/third_party/blink/renderer/core/exported/web_settings_impl.h b/third_party/blink/renderer/core/exported/web_settings_impl.h
-index 3d8839154bb..6c90f89b1dc 100644
+index 9d59f3ccb2d..2330b47e65e 100644
 --- a/third_party/blink/renderer/core/exported/web_settings_impl.h
 +++ b/third_party/blink/renderer/core/exported/web_settings_impl.h
-@@ -228,6 +228,7 @@ class CORE_EXPORT WebSettingsImpl final : public WebSettings {
+@@ -219,6 +219,7 @@ class CORE_EXPORT WebSettingsImpl final : public WebSettings {
    void SetLazyLoadingImageMarginPx4G(int) override;
  
    void SetForceDarkModeEnabled(bool) override;
@@ -474,10 +444,10 @@ index 3d8839154bb..6c90f89b1dc 100644
    void SetIsForcedColorsDisabled(bool) override;
    void SetPreferredRootScrollbarColorScheme(
 diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_party/blink/renderer/core/exported/web_view_impl.cc
-index 210e182a803..60f576deabe 100644
+index 8f1bbc293b6..d785bd81e7f 100644
 --- a/third_party/blink/renderer/core/exported/web_view_impl.cc
 +++ b/third_party/blink/renderer/core/exported/web_view_impl.cc
-@@ -1883,6 +1883,8 @@ void WebView::ApplyWebPreferences(const web_pref::WebPreferences& prefs,
+@@ -1937,6 +1937,8 @@ void WebView::ApplyWebPreferences(const web_pref::WebPreferences& prefs,
  #endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA)
  
    settings->SetForceDarkModeEnabled(prefs.force_dark_mode_enabled);
@@ -487,10 +457,10 @@ index 210e182a803..60f576deabe 100644
    settings->SetAccessibilityAlwaysShowFocus(prefs.always_show_focus);
    settings->SetAutoplayPolicy(prefs.autoplay_policy);
 diff --git a/third_party/blink/renderer/core/frame/settings.json5 b/third_party/blink/renderer/core/frame/settings.json5
-index 2fd38b078ec..86fe37696b0 100644
+index 83b82d307b3..0a90dcfb37b 100644
 --- a/third_party/blink/renderer/core/frame/settings.json5
 +++ b/third_party/blink/renderer/core/frame/settings.json5
-@@ -1057,6 +1057,14 @@
+@@ -1066,6 +1066,14 @@
        invalidate: ["ColorScheme", "Style", "Paint"],
      },
  

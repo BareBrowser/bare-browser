@@ -1,0 +1,95 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsSettingsFragment.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsSettingsFragment.java
+index 008ad057490..99ae76c0d6d 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsSettingsFragment.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsSettingsFragment.java
+@@ -49,8 +49,6 @@ public class BarePasswordsSettingsFragment extends ChromeBaseSettingsFragment
+     public static final int STATE_ON = 1;
+     public static final int STATE_OFF = 2;
+ 
+-    // Chromium won't use Google's own autofill service in "another service" mode.
+-    private static final String GOOGLE_AUTOFILL_PACKAGE = "com.google.android.gms";
+     // An unlikely package, so Android's picker always lists every service.
+     private static final String ANY_SERVICE = "package:not.a.package.so.all.providers.show";
+     // The welcome's own preferences file; the intro page reads the same key.
+@@ -156,7 +154,7 @@ public class BarePasswordsSettingsFragment extends ChromeBaseSettingsFragment
+         boolean off = state == STATE_OFF;
+         boolean otherServiceFills = prefs().getBoolean(Pref.AUTOFILL_USING_PLATFORM_AUTOFILL);
+         @Nullable String service = currentServicePackage(getContext());
+-        boolean usableService = service != null && !GOOGLE_AUTOFILL_PACKAGE.equals(service);
++        boolean usableService = service != null;
+ 
+         // Without a screen lock nothing is shown; what's saved waits, encrypted.
+         boolean locked = BareDeviceLock.isSecure();
+@@ -300,7 +298,7 @@ public class BarePasswordsSettingsFragment extends ChromeBaseSettingsFragment
+         }
+         prefs.setInteger(PREF_STATE, STATE_OFF);
+         @Nullable String service = currentServicePackage(context);
+-        boolean usable = service != null && !GOOGLE_AUTOFILL_PACKAGE.equals(service);
++        boolean usable = service != null;
+         // With no usable service, Chromium turns this back off at the next start.
+         if (otherServiceFills || !(usable || pickingService)) return false;
+         prefs.setBoolean(Pref.AUTOFILL_USING_PLATFORM_AUTOFILL, true);
+diff --git a/chrome/browser/autofill/android/java/src/org/chromium/chrome/browser/autofill/AutofillClientProviderUtils.java b/chrome/browser/autofill/android/java/src/org/chromium/chrome/browser/autofill/AutofillClientProviderUtils.java
+index ffa64d8ceb8..699717664ca 100644
+--- a/chrome/browser/autofill/android/java/src/org/chromium/chrome/browser/autofill/AutofillClientProviderUtils.java
++++ b/chrome/browser/autofill/android/java/src/org/chromium/chrome/browser/autofill/AutofillClientProviderUtils.java
+@@ -32,7 +32,6 @@ import org.chromium.components.user_prefs.UserPrefs;
+ public class AutofillClientProviderUtils {
+     private static final String TAG = "AutofillClientProviderUtils";
+ 
+-    private static final String AWG_PACKAGE_NAME = "com.google.android.gms";
+     private static @Nullable Integer sAndroidAutofillFrameworkAvailabilityForTesting;
+     private static @Nullable String sAndroidAutofillServicePackageNameForTesting;
+ 
+@@ -102,9 +101,6 @@ public class AutofillClientProviderUtils {
+         if (autofillServicePackage == null) {
+             return AndroidAutofillAvailabilityStatus.UNKNOWN_ANDROID_AUTOFILL_SERVICE;
+         }
+-        if (AWG_PACKAGE_NAME.equals(autofillServicePackage)) {
+-            return AndroidAutofillAvailabilityStatus.ANDROID_AUTOFILL_SERVICE_IS_GOOGLE;
+-        }
+         // If the user explicitly chose the current Autofill Service before, use it again. The
+         // browser may default to built-in Autofill while the preferred provider is unavailable.
+         String storedPackage =
+@@ -157,9 +153,6 @@ public class AutofillClientProviderUtils {
+         if (autofillServicePackage == null) {
+             return; // No update possible.
+         }
+-        if (AWG_PACKAGE_NAME.equals(autofillServicePackage)) {
+-            return; // AWG can never be the preferred Autofill service.
+-        }
+         prefs.setString(
+                 Pref.AUTOFILL_THIRD_PARTY_PACKAGE_USED_FOR_PLATFORM_AUTOFILL,
+                 autofillServicePackage);
+diff --git a/components/autofill/content/renderer/autofill_agent.cc b/components/autofill/content/renderer/autofill_agent.cc
+index 778f121019c..799b4027e86 100644
+--- a/components/autofill/content/renderer/autofill_agent.cc
++++ b/components/autofill/content/renderer/autofill_agent.cc
+@@ -1773,8 +1773,10 @@ void AutofillAgent::ShowSuggestions(
+   }
+ #if BUILDFLAG(IS_ANDROID)
+   // Bare: on login fields only Bare Passwords offers anything, through its
+-  // key; Chromium's form history bar doesn't open there.
+-  if (!password_request) {
++  // key; Chromium's form history bar doesn't open there. Not when the phone's
++  // autofill service fills (platform autofill): it needs this request to start
++  // its session.
++  if (!password_request && !config_.query_password_suggestions) {
+     if (auto input = element.DynamicTo<WebInputElement>();
+         input && IsBareLoginField(input)) {
+       HidePopup();
+diff --git a/components/autofill/core/common/autofill_prefs.cc b/components/autofill/core/common/autofill_prefs.cc
+index d63ff5f7734..e5100d74e21 100644
+--- a/components/autofill/core/common/autofill_prefs.cc
++++ b/components/autofill/core/common/autofill_prefs.cc
+@@ -147,8 +147,8 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+   // This build hides Google Password Manager, which upstream treats as the built-in option, so
+   // the default here would otherwise leave no working password manager at all. The availability
+   // check in AutofillClientProviderUtils still runs first and refuses when no service is
+-  // configured, when the service is Google's own, or when policy forbids it, falling back to
+-  // Chromium's own autofill in each case.
++  // configured or when policy forbids it, falling back to Chromium's own autofill in each
++  // case. Whichever service the user set in Android is used, Google's included.
+   registry->RegisterBooleanPref(kAutofillUsingPlatformAutofill, true);
+   registry->RegisterBooleanPref(kAutofillThirdPartyPasswordManagersAllowed,
+                                 true);

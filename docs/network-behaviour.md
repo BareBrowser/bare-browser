@@ -5,7 +5,9 @@ and recording the browser's own network log. For 1.0.0 that covered a wiped prof
 launch through the welcome screen, a network change and several minutes idle, then several
 sites, a page that fails to resolve, and the Languages and Search engine settings. What follows
 is what was actually observed, not what was intended. Nothing was captured again for 2.0: what changed since then
-is read from the patches, and the paragraphs below say where.
+is read from the patches, and the paragraphs below say where. 2.0.5 got one capture of the same kind
+(fresh profile, about nine minutes, a few pages, a search, a download and the settings pages).
+It showed the hosts above and no new ones.
 
 **Chromium's component updater contacts `update.googleapis.com`**, from the first start onwards,
 and fetches the components it needs as signed packages over plain HTTP from Google's download
@@ -32,6 +34,8 @@ can consult. Actor Safety Lists, the site lists of the Gemini agent this build k
 dropped in 0000149. There is no Widevine component on Android; protected video goes through the
 system's own DRM, below.
 
+Chromium 158 adds a prediction-model component. Patch 0000388 keeps it unregistered, so the component list above is the same as in 2.0.7.
+
 **Widevine provisioning contacts `www.googleapis.com`.** About a minute after startup on a fresh
 profile, Chromium has Android's MediaDrm provision two spare Widevine origin identifiers in
 advance, so that protected video can start without waiting, and the provisioning request goes to
@@ -43,8 +47,8 @@ as it is.
 **On the first run of a fresh profile, most of the rest is uBlock Origin** fetching the filter
 lists it ships enabled, from the list maintainers and their CDNs rather than from Google:
 `pgl.yoyo.org`, `ublockorigin.github.io`, `ublockorigin.pages.dev`, `malware-filter.pages.dev`,
-`malware-filter.gitlab.io`, `curbengh.github.io`, `phishing-filter.pages.dev`, `cdn.jsdelivr.net` and
-`publicsuffix.org`. That happens once and then on the extension's own
+`malware-filter.gitlab.io`, `curbengh.github.io`, `phishing-filter.pages.dev`, `cdn.jsdelivr.net`,
+`filters.adtidy.org` (the AdGuard Mobile Ads list) and `publicsuffix.org`. That happens once and then on the extension's own
 schedule. uBlock Origin is installed and fetching these while the welcome screen is still asking
 whether you want an ad blocker; turning the switch off removes it, with its settings.
 
@@ -115,10 +119,6 @@ turn it on. Both come from reading patches 0000174 and 0000195 and were not capt
   the receiver they would arrive through. With one, the subscription names the address that app
   gave out, Google is not asked, and delivery depends on that app. Only the intent actions are
   tested, with a stand-in app written for the purpose; no real distributor has been tried.
-- **A Google or YouTube page that publishes cross-origin speculation rules** can have Chromium
-  prefetch the pages it names through Google's private prefetch proxy, `tunnel.googlezip.net`,
-  after checking it can reach `dns-tunnel-check.googlezip.net` and `tls-tunnel-check.googlezip.net`.
-  This depends on the page you are on, not on your search engine.
 - **A payment form that asks for a shipping address** loads address formats from
   `chromium-i18n.appspot.com` when you edit the address.
 - **chrome://metrics-internals** can fetch a variations seed from Google if you open it and ask
@@ -129,7 +129,7 @@ turn it on. Both come from reading patches 0000174 and 0000195 and were not capt
   build does not have.
 - **A custom home page** may get its icon from Google's favicon server, `t0.gstatic.com`.
 
-The proxy, the payment form, metrics-internals, the home page icon and Touch to Search above are
+The payment form, metrics-internals, the home page icon and Touch to Search above are
 read from the code and were not captured.
 
 Extension update checks that do not go to the Chrome Web Store carry any cookies the browser
@@ -177,8 +177,53 @@ Chromium tries again with them.
 
 The 1.0.0 capture reached none of the hosts in this list.
 
+**Two Google paths that earlier releases had are gone in 2.0.5** (patch 0000359).
+
+- **The prefetch proxy.** Until 2.0.4, a Google or YouTube page that published cross-origin
+  speculation rules could have Chromium prefetch the pages it names through
+  `tunnel.googlezip.net`, after checking it could reach `dns-tunnel-check.googlezip.net` and
+  `tls-tunnel-check.googlezip.net`. In 2.0.5 the proxy address and the check addresses are empty
+  in the code, so the tunnel cannot be reached. The 2.0.5 capture shows no request to any of the
+  three hosts.
+- **The leaked-password check.** Chromium's credential API could reach
+  `passwordsleakcheck-pa.googleapis.com` to ask whether a saved password appears in a known
+  leak. In 2.0.5 the default is off and its switch is gone from the Privacy page. The capture
+  shows no contact with that host, but that only means it was not contacted in a normal
+  session; the check was not triggered on purpose. The host name is still in the binary
+  because the code was not removed. From 2.1 (patch 0000501) the factory that
+  would start the check returns nothing, so the check cannot run at all. Read from the patch, not
+  captured.
+
 Chromium 156 also started sending HEAD requests to three random hostnames after launch and after
 every network change, to detect DNS interception. Patch 0000131 turns that check off.
+
+**Bare Passwords (2.1) makes no request of its own.** Saved logins and 2FA codes live in two files
+inside Bare's profile on the phone. A password is encrypted with a random 32-byte key that is itself
+wrapped by an Android Keystore key. Website addresses and user names in the login file are **not**
+encrypted in 2.1.0, and a 2FA code's account details are not either; only the password and the 2FA secret are.
+The screen lock is asked for by Bare before it fills or shows anything (one check covers 60
+seconds), but the Keystore key is not tied to your lock, so code running as Bare, or a rooted phone,
+does not need the lock to read the vault. Delete my vault asks for the lock twice, deletes the
+saved rows, destroys the Keystore key and the wrapped key file, and at the restart overwrites the
+two files and their journals with random bytes before deleting them. On flash storage the overwrite
+is best effort: the system can keep an old block where no app can reach it, which is why the key
+is destroyed first and is the real protection. Tying the key to your screen lock and encrypting
+website addresses, user names and 2FA account names are planned for a later release. A copied secret is cleared from the clipboard after 60 seconds, or earlier when the session
+ends or the screen turns off. If Bare was closed before that, the next start removes it. Patch 0000501 cuts the Google calls the Chromium password manager
+would make: the leaked-password check, the per-site password rules fetched from `gstatic.com`, and
+the Safe Browsing reputation check on login pages. This is read from the patches. The 2.1.0 capture
+on a Pixel 3 covered launch, the welcome screens, idle, a page load and a Wi-Fi change; it did not
+save or fill a password, so it shows no password traffic but does not exercise the feature.
+
+**Filling by an Android autofill service.** When Bare Passwords is off and Android has an autofill
+service set (Settings, Passwords and autofill), Bare lets that service fill forms, as Chromium's
+platform autofill setting, which Bare leaves on, does. The service receives the form's fields and
+what is in them when you tap a field, and what it does next is its own and Android's business, not
+Bare's. Until 2.1 Bare refused one such service, Google's own. From 2.1 Google's service still gets
+nothing from Bare until you choose "Use my own password manager" on Bare's Passwords page; after
+that it fills like any other service, in normal and Incognito tabs alike. Any other service you set
+in Android fills as before. Bare does not switch this on or change your service for you: opening
+Bare's Passwords page changes nothing, and the service is the one you picked in Android. With Bare Passwords on, forms are not handed to the service.
 
 Traffic from Android itself and from Google Play Services is separate from all of this and is not
 affected by anything Bare does.
@@ -192,6 +237,10 @@ Phishing URL Blocklist (turned on once by Bare, from 2.0.4). These lists are sma
 so some dangerous sites still get through. Untick a list in uBlock Origin, Filter lists, to turn it
 off; Bare does not turn it on again. Treat unknown links with care.
 
-**Downloads and the external download manager.** With the external download manager on, a download goes to the app you chose only when you started it. Cookies go along only if you allowed it and an app is chosen, and only those the browser would send on that request. Incognito downloads stay in Bare.
+**Downloads and the external download manager.** With the external download manager on, a download goes to the app you chose only when you started it. Cookies go along only if you allowed it and the download goes to one named app, either the app you chose in Settings or the app you tap on the download card, and only those the browser would send on that request. They never go through Android's chooser. Incognito downloads stay in Bare.
 
-**Backups, automatic backup and Direct transfer make no internet request.** A backup is a file Bare writes to a folder on the phone, and an automatic backup writes the same file to the folder you picked when you leave Bare. A full backup holds settings, search engines, site settings, bookmarks, the reading list, extensions, open tabs (never Incognito), history and signed-in sessions (cookies). History means the pages and how often you visited them, not every visit. Full and automatic backups are encrypted. Setup files (Share my setup) are not encrypted, and their header is readable. When you restore, a row called Security settings that lower protection is off by default; in a Move it is on and locked. Direct transfer between two phones uses Wi-Fi Direct on the local radio, with a one-time certificate and a short code you compare on both screens, and sends nothing over the internet. A transfer copies your signed-in sessions; until you erase the old phone, the same sessions exist on both, and some sites will end one of them. Signing out everywhere on a site makes a copied session useless.
+**Exporting passwords to a CSV file writes them in plain text and does not escape spreadsheet formulas.** Bare asks for your screen lock first and warns that the file isn't encrypted. A value that starts with `=`, `+`, `-` or `@` is written as it is, so a spreadsheet may read it as a formula when you open the file. Bare doesn't change those values, because that would alter the passwords themselves and break importing the file again. Import refuses a file with two 2FA columns instead of guessing which one to use.
+
+**Android's local network permission.** Since 2.1.0 the app's permission list includes `ACCESS_LOCAL_NETWORK`, which Chromium 159 declares for sites and extensions that talk to devices on your own network (a printer or a router page, for example). Bare does not use it by itself and makes no local-network request of its own. If a store form asks about it, that is the reason it is listed.
+
+**Backups, automatic backup and Direct transfer make no internet request.** A backup is a file Bare writes to a folder on the phone, and an automatic backup writes the same file to the folder you picked when you leave Bare. A full backup holds settings, search engines, site settings, bookmarks, the reading list, extensions, open tabs (never Incognito), history and signed-in sessions (cookies). History means the pages and how often you visited them, not every visit. From 2.1 a full backup, and a Direct transfer, also carry the saved passwords, the sites you chose never to save and the 2FA codes. They are read out of the vault when the backup is made and saved again with the new phone's key when you restore, and they go into the same backup file as everything else; without a screen lock they are left out. Automatic backups leave passwords out. If the phone password store cannot be read when a backup is made, the backup fails with an error and no file is saved. A Direct transfer still goes ahead, without the passwords, and marks them as left behind. Full and automatic backups are encrypted. Setup files (Share my setup) are not encrypted, and their header is readable. When you restore, a row called Security settings that lower protection is off by default; in a Move it is on and locked. Direct transfer between two phones uses Wi-Fi Direct on the local radio, with a one-time certificate and a short code you compare on both screens, and sends nothing over the internet. A transfer copies your signed-in sessions; until you erase the old phone, the same sessions exist on both, and some sites will end one of them. Signing out everywhere on a site makes a copied session useless.

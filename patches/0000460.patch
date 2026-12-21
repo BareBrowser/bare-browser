@@ -1,0 +1,348 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerController.java
+index a252654359a..b80b1c64d84 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerController.java
+@@ -59,6 +59,15 @@ public final class BarePlayerController implements FullscreenManager.Observer, B
+     private static final long RETRY_LOOK_MS = 400;
+     private static final int LOOK_ATTEMPTS = 3;
+     private static final long POLL_MS = 500;
++    // Site captions are read more often than the rest of the state so a line keeps up with the
++    // speech; while none has been found the page is looked at less often.
++    private static final long CAPTION_MS = 250;
++    private static final long CAPTION_IDLE_MS = 1000;
++    // A known caption box showing pictures instead of text this many reads in a row gives the
++    // video back to the site's own player, where the captions can be seen.
++    private static final int IMAGE_CAPTION_READS = 3;
++    // Site caption mirroring is off for 2.0.10: nothing reads, draws or hands back captions.
++    private static final boolean MIRROR_SITE_CAPTIONS = false;
+     private static final long ENTER_CHECK_MS = 900;
+     private static final long REVEAL_SETTLE_MS = 300;
+     private static final long REVEAL_FALLBACK_MS = 1600;
+@@ -132,6 +141,8 @@ public final class BarePlayerController implements FullscreenManager.Observer, B
+     // The page whose video was handed to the site's own player. Its fullscreen is left alone until
+     // the page leaves fullscreen, so Bare does not take the video straight back.
+     private @Nullable WeakReference<WebContents> mSitePlayerContents;
++    private long mSitePlayerAt;
++    private static final long SITE_SWITCH_GRACE_MS = 2500;
+ 
+     // The video's own file, when it plays one straight from an http(s) address.
+     private @Nullable String mDirectSource;
+@@ -140,6 +151,9 @@ public final class BarePlayerController implements FullscreenManager.Observer, B
+     private int mGeneration;
+ 
+     private final Runnable mPoll = this::poll;
++    private final Runnable mCaptionPoll = this::pollCaption;
++    private boolean mCaptionInFlight;
++    private int mImageCaptionReads;
+ 
+     private BarePlayerController(Activity activity, FullscreenManager fullscreenManager) {
+         mActivity = activity;
+@@ -240,7 +254,11 @@ public final class BarePlayerController implements FullscreenManager.Observer, B
+ 
+     @Override
+     public void onExitFullscreen(Tab tab) {
+-        if (isSitePlayer(tab.getWebContents())) mSitePlayerContents = null;
++        // The switch itself leaves fullscreen for a moment before the site's element goes in.
++        if (isSitePlayer(tab.getWebContents())
++                && android.os.SystemClock.uptimeMillis() - mSitePlayerAt > SITE_SWITCH_GRACE_MS) {
++            mSitePlayerContents = null;
++        }
+         if (tab != mTab) return;
+         tearDown();
+     }
+@@ -299,6 +317,7 @@ public final class BarePlayerController implements FullscreenManager.Observer, B
+         }
+         showView();
+         mHandler.post(mPoll);
++        if (MIRROR_SITE_CAPTIONS) mHandler.post(mCaptionPoll);
+         // If the page keeps the video inside its own fullscreen, still show it after a moment.
+         mHandler.postDelayed(
+                 () -> {
+@@ -331,6 +350,8 @@ public final class BarePlayerController implements FullscreenManager.Observer, B
+         mGeneration++;
+         mHandler.removeCallbacksAndMessages(null);
+         mPollInFlight = false;
++        mCaptionInFlight = false;
++        mImageCaptionReads = 0;
+         mRefound = false;
+         BarePlayerView view = mView;
+         mView = null;
+@@ -405,6 +426,54 @@ public final class BarePlayerController implements FullscreenManager.Observer, B
+                 });
+     }
+ 
++    private void pollCaption() {
++        if (mView == null || mCaptionInFlight) return;
++        mCaptionInFlight = true;
++        int generation = mGeneration;
++        BarePlayerBridge.evaluateIn(
++                mWebContents,
++                mFrameId,
++                BarePlayerScripts.CAPTION,
++                false,
++                json -> {
++                    if (generation != mGeneration) return;
++                    mCaptionInFlight = false;
++                    boolean found = onCaption(json);
++                    if (mView != null && generation == mGeneration) {
++                        mHandler.postDelayed(mCaptionPoll, found ? CAPTION_MS : CAPTION_IDLE_MS);
++                    }
++                });
++    }
++
++    /** Shows the site's caption line. Returns whether the page has a caption source. */
++    private boolean onCaption(@Nullable String json) {
++        BarePlayerView view = mView;
++        if (view == null) return false;
++        JSONObject caption;
++        try {
++            caption = json == null || json.equals("null") ? null : new JSONObject(json);
++        } catch (JSONException e) {
++            caption = null;
++        }
++        String source = caption == null ? "none" : caption.optString("s", "none");
++        if (source.equals("image")) {
++            view.setSiteCaption(null);
++            if (++mImageCaptionReads >= IMAGE_CAPTION_READS) {
++                Log.i(TAG, "Captions are pictures; handing the video to the site's own player.");
++                onSitePlayer();
++                return false;
++            }
++            return true;
++        }
++        mImageCaptionReads = 0;
++        if (caption != null && (source.equals("known") || source.equals("generic"))) {
++            view.setSiteCaption(caption.optString("x", ""));
++            return true;
++        }
++        view.setSiteCaption(null);
++        return false;
++    }
++
+     private void onState(@Nullable String json) {
+         BarePlayerView view = mView;
+         if (view == null) return;
+@@ -566,6 +635,7 @@ public final class BarePlayerController implements FullscreenManager.Observer, B
+         WebContents webContents = mWebContents;
+         if (webContents == null || webContents.isDestroyed()) return;
+         mSitePlayerContents = new WeakReference<>(webContents);
++        mSitePlayerAt = android.os.SystemClock.uptimeMillis();
+         // The tap is the user's, so the frame gets the activation the site's fullscreen needs.
+         BarePlayerBridge.evaluateIn(
+                 webContents,
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerScripts.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerScripts.java
+index 0f4731af572..d0c066a0d60 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerScripts.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerScripts.java
+@@ -78,6 +78,32 @@ final class BarePlayerScripts {
+                     + "bp.showControls=()=>{if(!bp.sheet)return;const root=bp.sheetRoot,sh=bp.sheet;"
+                     + "root.adoptedStyleSheets=root.adoptedStyleSheets.filter(x=>x!==sh);"
+                     + "bp.sheet=null;bp.sheetRoot=null;};"
++                    // Site captions drawn as page elements, which element fullscreen on the video
++                    // hides. Known players by class, the nearest one to the video; otherwise an
++                    // element in the player that keeps changing while the video plays and is not
++                    // a control, a time or a title. Read as text and drawn by the native view.
++                    + "bp.CAPSEL='.vjs-text-track-display,.jw-captions,.jw-text-track-container,.plyr__captions,.shaka-text-container,.ytp-caption-window-container,media-captions,[data-part=\"captions\"],.vds-captions,media-text-display';"
++                    + "bp.qsa=(root,sel,out)=>{for(const e of root.querySelectorAll(sel))out.push(e);for(const e of root.querySelectorAll('*'))if(e.shadowRoot)bp.qsa(e.shadowRoot,sel,out);return out;};"
++                    + "bp.up=n=>n.parentNode&&n.parentNode.nodeType===11?n.parentNode.host:n.parentElement;"
++                    + "bp.depth=(a,v)=>{let d=0;for(let n=v;n;n=bp.up(n),d++){if(n===a)return d;if(d>12)break;}return -1;};"
++                    + "bp.near=(e,v)=>{for(let n=e,i=0;n&&i<12;n=bp.up(n),i++){const d=bp.depth(n,v);if(d>=0)return i+d;}return 99;};"
++                    + "bp.capScope=v=>{if(bp.site&&bp.site.isConnected&&bp.site!==v&&bp.holds(bp.site,v))return bp.site;let s=v;for(let n=bp.up(v),i=0;n&&i<4;n=bp.up(n),i++){if(n===document.body||n===document.documentElement)break;s=n;}return s;};"
++                    + "bp.NOTCAP=/control|time|title|menu|button|progress|tooltip|chapter|thumb|poster|share|setting|logo|watermark|banner|upnext|up-next|endscreen|toast|spinner|loading|\\bad\\b|ad-|ads/i;"
++                    + "bp.capOk=(e,v,scope)=>{if(!e||e.nodeType!==1||e===v||bp.holds(e,v))return false;"
++                    + "if(e.closest('button,a,input,select,textarea,[role=button],[role=slider],[role=menu],[role=dialog],[role=tooltip]'))return false;"
++                    + "for(let n=e;n&&n!==scope;n=bp.up(n)){const c=(typeof n.className==='string'?n.className:'')+' '+(n.id||'');if(bp.NOTCAP.test(c))return false;}"
++                    + "const t=(e.textContent||'').trim();if(!t||t.length>200||t.split('\\n').length>3)return false;"
++                    + "return !/^[\\d\\s:\\/.,%+-]+$/.test(t);};"
++                    + "bp.capWatch=v=>{if(bp.capObs)bp.capObs.disconnect();bp.capSeen=new WeakMap();const scope=bp.capScope(v);"
++                    + "bp.capObs=new MutationObserver(rs=>{if(v.paused||bp.capK==='known')return;for(const r of rs){"
++                    + "const e=r.target.nodeType===3?r.target.parentElement:r.target;if(!bp.capOk(e,v,scope))continue;"
++                    + "const k=(bp.capSeen.get(e)||0)+1;bp.capSeen.set(e,k);if(k>=2&&(!bp.capEl||!bp.capEl.isConnected)){bp.capEl=e;bp.capK='generic';}}});"
++                    + "bp.capObs.observe(scope,{subtree:true,childList:true,characterData:true});};"
++                    + "bp.capStop=()=>{if(bp.capObs)bp.capObs.disconnect();bp.capObs=null;bp.capEl=null;bp.capK=null;bp.capV=null;bp.capT=0;};"
++                    + "bp.capFind=v=>{let best=null,bd=99;for(const e of bp.qsa(document,bp.CAPSEL,[])){if(e.parentElement&&e.parentElement.closest(bp.CAPSEL))continue;const d=bp.near(e,v);if(d<bd){bd=d;best=e;}}return bd<=10?best:null;};"
++                    + "bp.capText=e=>{if(!e.getClientRects().length)return '';const st=getComputedStyle(e);if(st.visibility==='hidden'||st.display==='none'||st.opacity==='0')return '';"
++                    + "const ls=(e.innerText||'').split('\\n').map(s=>s.replace(/\\s+/g,' ').trim()).filter(Boolean).slice(-3);return ls.join('\\n').slice(0,300);};"
++                    + "bp.capImage=e=>{for(const m of e.querySelectorAll('img,canvas,svg')){const r=m.getBoundingClientRect();if(r.width>4&&r.height>4)return true;}return false;};"
+                     + "}";
+ 
+     private static String wrap(String body) {
+@@ -298,6 +324,22 @@ final class BarePlayerScripts {
+     static final String IN_PIP =
+             wrap("const v=bp.v;return !!v&&document.pictureInPictureElement===v;");
+ 
++    /**
++     * The site's own caption line: {@code s} is {@code known} or {@code generic} with the text in
++     * {@code x}, {@code image} when a known caption box shows no text, {@code own} when the video's
++     * own track is showing (the browser draws that), else {@code none} or {@code gone}.
++     */
++    static final String CAPTION =
++            wrap(
++                    "const v=bp.v;if(!v||!v.isConnected)return {s:'gone'};"
++                            + "for(const t of v.textTracks)if(t.mode==='showing')return {s:'own'};"
++                            + "if(bp.capV!==v){bp.capStop();bp.capV=v;bp.capWatch(v);}"
++                            + "if(bp.capK!=='known'||!bp.capEl||!bp.capEl.isConnected){const now=Date.now();"
++                            + "if(now-(bp.capT||0)>2000){bp.capT=now;const e=bp.capFind(v);if(e){bp.capEl=e;bp.capK='known';}}}"
++                            + "const e=bp.capEl;if(!e||!e.isConnected)return {s:'none'};"
++                            + "const x=bp.capText(e);if(!x&&bp.capK==='known'&&bp.capImage(e))return {s:'image'};"
++                            + "return {s:bp.capK,x:x};");
++
+     /** Turns the video's own subtitle tracks on (the first one) or off. */
+     static final String TOGGLE_CAPTIONS =
+             wrap(
+@@ -314,7 +356,7 @@ final class BarePlayerScripts {
+                             + "v.style.removeProperty('translate');v.style.removeProperty('transition');"
+                             + "if(bp.rad0!==undefined){if(bp.rad0)v.style.setProperty('border-radius',bp.rad0);"
+                             + "else v.style.removeProperty('border-radius');bp.rad0=undefined;}}"
+-                            + "bp.showControls();bp.v=null;return true;");
++                            + "bp.showControls();if(bp.capStop)bp.capStop();bp.v=null;return true;");
+ 
+     /**
+      * Hands the video back to the site's own player: the element the site had put into fullscreen
+@@ -331,9 +373,12 @@ final class BarePlayerScripts {
+                             + "v.style.removeProperty('translate');v.style.removeProperty('transition');"
+                             + "if(bp.rad0!==undefined){if(bp.rad0)v.style.setProperty('border-radius',bp.rad0);"
+                             + "else v.style.removeProperty('border-radius');bp.rad0=undefined;}"
+-                            + "bp.showControls();bp.v=null;bp.site=null;"
++                            + "bp.showControls();if(bp.capStop)bp.capStop();bp.v=null;bp.site=null;"
++                            // Out of fullscreen first and then the site's element in, rather than
++                            // swapping the element while fullscreen: a swap left the video black.
+                             + "if(site&&site.isConnected&&site!==v){"
+-                            + "site.requestFullscreen({navigationUI:'hide'}).catch(()=>{});return 'site';}"
++                            + "document.exitFullscreen().then(()=>site.requestFullscreen({navigationUI:'hide'}))"
++                            + ".catch(()=>{v.requestFullscreen().catch(()=>{});});return 'site';}"
+                             + "return 'native';");
+ 
+     /** Hides the browser's controls when the video was already fullscreen on its own. */
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerView.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerView.java
+index 284825c259e..e3af125ebd5 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerView.java
+@@ -19,6 +19,7 @@ import android.view.Choreographer;
+ import android.view.HapticFeedbackConstants;
+ import android.view.VelocityTracker;
+ import android.view.ViewGroup;
++import android.view.accessibility.CaptioningManager;
+ import android.view.animation.DecelerateInterpolator;
+ import android.graphics.Color;
+ import android.graphics.drawable.GradientDrawable;
+@@ -158,6 +159,9 @@ final class BarePlayerView extends FrameLayout {
+     private int mSafeBottom;
+     private int mPictureTop = -1;
+     private int mPictureBottom = -1;
++
++    // The site's own caption line, mirrored from the page; made on first use.
++    private @Nullable TextView mSiteCaption;
+     private boolean mLocked;
+     private boolean mUserSeeking;
+ 
+@@ -660,6 +664,7 @@ final class BarePlayerView extends FrameLayout {
+         mHandler.removeCallbacks(mHideRunnable);
+         if (mLocked) show = false;
+         mControlsShown = show;
++        placeSiteCaption();
+         mControls.animate().cancel();
+         if (show) {
+             mControls.setVisibility(VISIBLE);
+@@ -1432,7 +1437,10 @@ final class BarePlayerView extends FrameLayout {
+                         || bottom.bottomMargin != bottomMargin
+                         || top.leftMargin != mSafeLeft + pad
+                         || top.rightMargin != mSafeRight + pad;
+-        if (!changed) return;
++        if (!changed) {
++            placeSiteCaption();
++            return;
++        }
+         top.topMargin = topMargin;
+         top.leftMargin = mSafeLeft + pad;
+         top.rightMargin = mSafeRight + pad;
+@@ -1441,6 +1449,89 @@ final class BarePlayerView extends FrameLayout {
+         bottom.rightMargin = mSafeRight + pad;
+         mTopRow.setLayoutParams(top);
+         mBottomRow.setLayoutParams(bottom);
++        placeSiteCaption();
++    }
++
++    /** Shows the site's caption line, or hides it for null or empty text. */
++    void setSiteCaption(@Nullable String text) {
++        if (text == null || text.isEmpty()) {
++            if (mSiteCaption != null) mSiteCaption.setVisibility(GONE);
++            return;
++        }
++        TextView caption = mSiteCaption;
++        if (caption == null) {
++            caption = makeSiteCaption();
++            mSiteCaption = caption;
++            // Over the picture and the shade, under the black curtain used for transitions.
++            addView(
++                    caption,
++                    indexOfChild(mControls) + 1,
++                    new LayoutParams(
++                            LayoutParams.WRAP_CONTENT,
++                            LayoutParams.WRAP_CONTENT,
++                            Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
++        }
++        if (!text.contentEquals(caption.getText())) caption.setText(text);
++        caption.setVisibility(VISIBLE);
++        placeSiteCaption();
++    }
++
++    /** A caption in the look the user picked in Android's caption settings. */
++    private TextView makeSiteCaption() {
++        TextView caption = new TextView(getContext());
++        CaptioningManager manager =
++                (CaptioningManager) getContext().getSystemService(Context.CAPTIONING_SERVICE);
++        CaptioningManager.CaptionStyle style = manager == null ? null : manager.getUserStyle();
++        float scale = manager == null ? 1f : manager.getFontScale();
++        int foreground =
++                style != null && style.hasForegroundColor() ? style.foregroundColor : Color.WHITE;
++        int background =
++                style != null && style.hasBackgroundColor() ? style.backgroundColor : 0xCC000000;
++        caption.setTextColor(foreground);
++        caption.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18 * scale);
++        caption.setGravity(Gravity.CENTER);
++        android.graphics.Typeface typeface = style == null ? null : style.getTypeface();
++        if (typeface != null) caption.setTypeface(typeface);
++        if (style != null
++                && style.hasEdgeType()
++                && style.edgeType != CaptioningManager.CaptionStyle.EDGE_TYPE_NONE) {
++            int edge = style.hasEdgeColor() ? style.edgeColor : Color.BLACK;
++            caption.setShadowLayer(dp(2), dp(1), dp(1), edge);
++        }
++        GradientDrawable box = new GradientDrawable();
++        box.setCornerRadius(dp(4));
++        box.setColor(background);
++        caption.setBackground(box);
++        caption.setPadding(dp(8), dp(2), dp(8), dp(4));
++        caption.setClickable(false);
++        caption.setFocusable(false);
++        caption.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
++        caption.setVisibility(GONE);
++        return caption;
++    }
++
++    /**
++     * Keeps the caption near the bottom of the picture, and above the bottom controls while they
++     * show.
++     */
++    private void placeSiteCaption() {
++        TextView caption = mSiteCaption;
++        if (caption == null) return;
++        int height = getHeight();
++        int margin = mSafeBottom + dp(24);
++        if (height > 0 && mPictureBottom > mPictureTop && mPictureBottom <= height) {
++            margin = Math.max(margin, height - mPictureBottom + dp(16));
++        }
++        if (mControlsShown && height > 0 && mBottomRow.getHeight() > 0) {
++            LayoutParams row = (LayoutParams) mBottomRow.getLayoutParams();
++            margin = Math.max(margin, row.bottomMargin + mBottomRow.getHeight() + dp(8));
++        }
++        int maxWidth = getWidth() > 0 ? Math.round(getWidth() * 0.85f) : Integer.MAX_VALUE;
++        LayoutParams params = (LayoutParams) caption.getLayoutParams();
++        if (params.bottomMargin == margin && caption.getMaxWidth() == maxWidth) return;
++        params.bottomMargin = margin;
++        caption.setMaxWidth(maxWidth);
++        caption.setLayoutParams(params);
+     }
+ 
+     // ---- Helpers ----

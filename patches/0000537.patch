@@ -1,0 +1,192 @@
+diff --git a/chrome/browser/bare/passwords/keystore_key_provider.cc b/chrome/browser/bare/passwords/keystore_key_provider.cc
+index 4a55ad57382..72e82885c53 100644
+--- a/chrome/browser/bare/passwords/keystore_key_provider.cc
++++ b/chrome/browser/bare/passwords/keystore_key_provider.cc
+@@ -18,6 +18,7 @@
+ #include "base/strings/string_util.h"
+ #include "base/task/thread_pool.h"
+ #include "chrome/browser/bare/passwords/codes_store.h"
++#include "chrome/browser/bare/passwords_core/overwrite_delete.h"
+ #include "chrome/browser/bare/passwords_core/vault_classifier.h"
+ #include "chrome/browser/bare/passwords_core/vault_preservation.h"
+ #include "components/os_crypt/async/common/algorithm.mojom.h"
+@@ -90,14 +91,21 @@ LoadedKey LoadOrCreateKey(const std::string& key_file_name,
+     base::FilePath marker =
+         store_files.front().DirName().Append(kWipeMarkerFileName);
+     if (base::PathExists(marker)) {
++      // Each file is overwritten with random bytes before it is deleted, the
++      // database's journal, write-ahead log and shared memory files too. Best
++      // effort on flash: the system may keep an old block somewhere.
+       for (const base::FilePath& file : store_files) {
+-        base::DeleteFile(file);
++        OverwriteAndDeleteFile(file);
++        for (const char* suffix : {"-journal", "-wal", "-shm"}) {
++          OverwriteAndDeleteFile(
++              file.DirName().Append(file.BaseName().value() + suffix));
++        }
+         base::FileEnumerator aside(
+             file.DirName(), /*recursive=*/false, base::FileEnumerator::FILES,
+             file.BaseName().value() + ".unreadable*");
+         for (base::FilePath path = aside.Next(); !path.empty();
+              path = aside.Next()) {
+-          base::DeleteFile(path);
++          OverwriteAndDeleteFile(path);
+         }
+       }
+       // A set-aside interrupted before the wipe refers to files that are gone.
+diff --git a/chrome/browser/bare/passwords_core/BUILD.gn b/chrome/browser/bare/passwords_core/BUILD.gn
+index edc525fb17a..f80089adbc1 100644
+--- a/chrome/browser/bare/passwords_core/BUILD.gn
++++ b/chrome/browser/bare/passwords_core/BUILD.gn
+@@ -25,6 +25,8 @@ source_set("passwords_core") {
+     "fill_gate.h",
+     "fill_policy.cc",
+     "fill_policy.h",
++    "overwrite_delete.cc",
++    "overwrite_delete.h",
+     "restore_policy.cc",
+     "restore_policy.h",
+     "secret_operations.cc",
+@@ -55,6 +57,7 @@ test("bare_passwords_core_tests") {
+     "export_authorization_unittest.cc",
+     "fill_gate_unittest.cc",
+     "fill_policy_unittest.cc",
++    "overwrite_delete_unittest.cc",
+     "restore_policy_unittest.cc",
+     "secret_operations_unittest.cc",
+     "session_authenticator_unittest.cc",
+diff --git a/chrome/browser/bare/passwords_core/overwrite_delete.cc b/chrome/browser/bare/passwords_core/overwrite_delete.cc
+new file mode 100644
+index 00000000000..4daa4eaf4ba
+--- /dev/null
++++ b/chrome/browser/bare/passwords_core/overwrite_delete.cc
+@@ -0,0 +1,45 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/bare/passwords_core/overwrite_delete.h"
++
++#include <algorithm>
++#include <array>
++#include <cstdint>
++
++#include "base/files/file.h"
++#include "base/files/file_util.h"
++#include "base/rand_util.h"
++
++namespace bare_passwords {
++
++namespace {
++constexpr int64_t kChunk = 64 * 1024;
++}  // namespace
++
++bool OverwriteAndDeleteFile(const base::FilePath& path) {
++  if (!base::PathExists(path)) {
++    return true;
++  }
++  {
++    base::File file(path, base::File::FLAG_OPEN | base::File::FLAG_WRITE);
++    if (file.IsValid()) {
++      const int64_t length = file.GetLength();
++      std::array<uint8_t, kChunk> block;
++      for (int64_t done = 0; done < length;) {
++        const int64_t count = std::min(kChunk, length - done);
++        base::RandBytes(base::span(block).first(static_cast<size_t>(count)));
++        if (!file.WriteAndCheck(done, base::span(block).first(
++                                          static_cast<size_t>(count)))) {
++          break;
++        }
++        done += count;
++      }
++      file.Flush();
++    }
++  }
++  return base::DeleteFile(path);
++}
++
++}  // namespace bare_passwords
+diff --git a/chrome/browser/bare/passwords_core/overwrite_delete.h b/chrome/browser/bare/passwords_core/overwrite_delete.h
+new file mode 100644
+index 00000000000..f89e2a21e99
+--- /dev/null
++++ b/chrome/browser/bare/passwords_core/overwrite_delete.h
+@@ -0,0 +1,21 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_BARE_PASSWORDS_CORE_OVERWRITE_DELETE_H_
++#define CHROME_BROWSER_BARE_PASSWORDS_CORE_OVERWRITE_DELETE_H_
++
++#include "base/files/file_path.h"
++
++namespace bare_passwords {
++
++// Overwrites the file's whole length with random bytes, forces that to disk,
++// then deletes it. True if the file is gone afterwards (also when it never
++// existed). The overwrite is best effort: flash storage can remap blocks, so
++// an old copy may survive in a place no app can reach. A file that can't be
++// opened for writing is still deleted.
++bool OverwriteAndDeleteFile(const base::FilePath& path);
++
++}  // namespace bare_passwords
++
++#endif  // CHROME_BROWSER_BARE_PASSWORDS_CORE_OVERWRITE_DELETE_H_
+diff --git a/chrome/browser/bare/passwords_core/overwrite_delete_unittest.cc b/chrome/browser/bare/passwords_core/overwrite_delete_unittest.cc
+new file mode 100644
+index 00000000000..38e88d55fab
+--- /dev/null
++++ b/chrome/browser/bare/passwords_core/overwrite_delete_unittest.cc
+@@ -0,0 +1,51 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/bare/passwords_core/overwrite_delete.h"
++
++#include <unistd.h>
++
++#include <string>
++
++#include "base/files/file_util.h"
++#include "base/files/scoped_temp_dir.h"
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace bare_passwords {
++
++TEST(OverwriteDeleteTest, FileIsGone) {
++  base::ScopedTempDir dir;
++  ASSERT_TRUE(dir.CreateUniqueTempDir());
++  base::FilePath path = dir.GetPath().AppendASCII("Login Data");
++  ASSERT_TRUE(base::WriteFile(path, std::string(200 * 1000, 'x')));
++  EXPECT_TRUE(OverwriteAndDeleteFile(path));
++  EXPECT_FALSE(base::PathExists(path));
++}
++
++TEST(OverwriteDeleteTest, MissingFileIsFine) {
++  base::ScopedTempDir dir;
++  ASSERT_TRUE(dir.CreateUniqueTempDir());
++  EXPECT_TRUE(OverwriteAndDeleteFile(dir.GetPath().AppendASCII("none")));
++}
++
++// The content is replaced before the file goes: a second name for the same
++// data, made before the call, no longer shows the old bytes.
++TEST(OverwriteDeleteTest, OldBytesAreReplacedInPlace) {
++  base::ScopedTempDir dir;
++  ASSERT_TRUE(dir.CreateUniqueTempDir());
++  base::FilePath path = dir.GetPath().AppendASCII("Login Data");
++  base::FilePath hard = dir.GetPath().AppendASCII("hard");
++  const std::string secret(150 * 1000, 'S');
++  ASSERT_TRUE(base::WriteFile(path, secret));
++  ASSERT_EQ(0, link(path.value().c_str(), hard.value().c_str()));
++  EXPECT_TRUE(OverwriteAndDeleteFile(path));
++  EXPECT_FALSE(base::PathExists(path));
++  std::string left;
++  ASSERT_TRUE(base::ReadFileToString(hard, &left));
++  EXPECT_EQ(secret.size(), left.size());
++  EXPECT_NE(secret, left);
++  EXPECT_EQ(std::string::npos, left.find(std::string(64, 'S')));
++}
++
++}  // namespace bare_passwords

@@ -13,52 +13,51 @@ index f74906881cd..aadb3c7615f 100644
          // tablet) when running a minimal-ui WebAPK or shortcut web app, except on desktop devices
          // (where non-desktop windowing only occurs when fullscreened) or in fullscreen mode.
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/browserservices/ui/SharedActivityCoordinator.java b/chrome/android/java/src/org/chromium/chrome/browser/browserservices/ui/SharedActivityCoordinator.java
-index 166a366431c..a78407a5ded 100644
+index cac83650c4b..ec838eeeb8a 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/browserservices/ui/SharedActivityCoordinator.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/browserservices/ui/SharedActivityCoordinator.java
-@@ -47,6 +47,7 @@ public class SharedActivityCoordinator implements InflationObserver {
-     private final BrowserServicesThemeColorProvider mBrowserServicesThemeColorProvider;
+@@ -50,6 +50,7 @@ public class SharedActivityCoordinator implements InflationObserver {
+     private final Supplier<@Nullable Tab> mActivityTabSupplier;
  
      private final @Nullable ImmersiveMode mImmersiveDisplayMode;
 +    private final boolean mIsWebapp;
  
      private boolean mUseAppModeUi;
  
-@@ -66,6 +67,7 @@ public class SharedActivityCoordinator implements InflationObserver {
+@@ -70,6 +71,7 @@ public class SharedActivityCoordinator implements InflationObserver {
          mStatusBarColorProvider = statusBarColorProvider;
          mImmersiveModeController = immersiveModeController;
          mImmersiveDisplayMode = computeImmersiveMode(intentDataProvider);
 +        mIsWebapp = intentDataProvider.isWebappOrWebApkActivity();
          mCustomTabOrientationController = customTabOrientationController;
          mBrowserServicesThemeColorProvider = browserServicesThemeColorProvider;
-         mUseAppModeUi = appModeUiAllowedFor(mCurrentPageVerifier.getState());
-@@ -112,9 +114,11 @@ public class SharedActivityCoordinator implements InflationObserver {
- 
+         mActivityTabSupplier = activityTabSupplier;
+@@ -136,8 +138,10 @@ public class SharedActivityCoordinator implements InflationObserver {
      private void updateUi() {
-         updateImmersiveMode();
+         mBrowserControlsVisibilityManager.updateIsInAppMode(mUseAppModeUi);
+         updateImmersiveMode(isAppModeWithHiddenBrowserControls());
 -        mBrowserServicesThemeColorProvider.setUseTabTheme(mUseAppModeUi);
+-        mStatusBarColorProvider.setUseTabThemeColor(mUseAppModeUi);
 +        // Bare: an installed app's bars keep Bare's colors, not the page's theme color.
 +        boolean useTabTheme = mUseAppModeUi && !mIsWebapp;
 +        mBrowserServicesThemeColorProvider.setUseTabTheme(useTabTheme);
-         mBrowserControlsVisibilityManager.updateIsInAppMode(mUseAppModeUi);
--        mStatusBarColorProvider.setUseTabThemeColor(mUseAppModeUi);
 +        mStatusBarColorProvider.setUseTabThemeColor(useTabTheme);
          mCustomTabOrientationController.setCanControlOrientation(mUseAppModeUi);
+         updateDisplayCutoutLayout();
      }
- 
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/customtabs/features/CustomTabNavigationBarController.java b/chrome/android/java/src/org/chromium/chrome/browser/customtabs/features/CustomTabNavigationBarController.java
-index 1dddcaf9884..be9d92aa79b 100644
+index f3303ec4a46..8817e5827ed 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/customtabs/features/CustomTabNavigationBarController.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/customtabs/features/CustomTabNavigationBarController.java
-@@ -14,6 +14,7 @@ import org.chromium.chrome.R;
- import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider;
+@@ -18,6 +18,7 @@ import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntent
  import org.chromium.chrome.browser.customtabs.CustomTabsConnection;
  import org.chromium.chrome.browser.ui.google_bottom_bar.GoogleBottomBarCoordinator;
+ import org.chromium.components.browser_ui.styles.SemanticColorUtils;
 +import org.chromium.components.browser_ui.styles.ChromeColors;
  import org.chromium.ui.UiUtils;
  import org.chromium.ui.edge_to_edge.EdgeToEdgeSystemBarColorHelper;
- import org.chromium.ui.util.ColorUtils;
-@@ -86,8 +87,16 @@ public class CustomTabNavigationBarController {
+ import org.chromium.ui.util.AttrUtils;
+@@ -94,8 +95,16 @@ public class CustomTabNavigationBarController {
          }
  
          Integer navigationBarColor = intentDataProvider.getColorProvider().getNavigationBarColor();

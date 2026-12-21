@@ -49,3 +49,5 @@ build to Bare.
 
 The Chromium Extend releases are left published as the line Bare grew out of. Their hashes are
 still good for checking a download, but their signatures mean nothing: the key is public.
+
+If a rebuild gives you something different from these notes, write to support@barebrowser.org with the details.

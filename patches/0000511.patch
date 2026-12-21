@@ -1,0 +1,2953 @@
+diff --git a/chrome/android/java/res/values/bare_backup_strings.xml b/chrome/android/java/res/values/bare_backup_strings.xml
+index 30382f7fb9d..a7b1b368a42 100644
+--- a/chrome/android/java/res/values/bare_backup_strings.xml
++++ b/chrome/android/java/res/values/bare_backup_strings.xml
+@@ -181,7 +181,7 @@
+     <string name="bare_direct_waiting_restore">Waiting for %1$s to restore</string>
+     <string name="bare_direct_waiting_restore_body">Keep this page open. Once everything is restored there, Bare offers to erase itself on this phone.</string>
+     <string name="bare_direct_moved">Everything arrived on %1$s</string>
+-    <string name="bare_direct_erase_what">Erasing removes everything Bare keeps on this phone: settings, bookmarks, site settings, extensions, tabs, history and cookies.</string>
++    <string name="bare_direct_erase_what">Erasing removes everything Bare keeps on this phone: settings, bookmarks, site settings, extensions, passwords, 2FA codes, tabs, history and cookies.</string>
+     <string name="bare_direct_erase_kept">It doesn\'t touch files in Downloads, backup files you saved, or anything Android or your phone maker keeps.</string>
+     <string name="bare_direct_not_moved">Not moved: other site data, so some sites ask you to sign in again. Anything you opened here after the transfer started is not on the other phone.</string>
+     <string name="bare_direct_by_hand">Reinstall these yourself: %1$s</string>
+@@ -301,4 +301,35 @@
+     <string name="bare_welcome_backup_on">On</string>
+     <string name="bare_welcome_backup_not_now">Not now</string>
+     <string name="bare_welcome_backup_set_up_button">Set up backups</string>
++    <string name="bare_backup_passwords">Passwords</string>
++    <string name="bare_backup_section_passwords">Passwords (%1$d), 2FA codes (%2$d)</string>
++    <string name="bare_backup_section_passwords_summary">Saved again with this phone\'s own key. A login saved on both phones keeps the more recently changed password.</string>
++    <string name="bare_backup_saved_no_passwords">Backup saved. Passwords and 2FA codes were left out: this phone has no screen lock.</string>
++    <string name="bare_direct_move_passwords_here">Your passwords stayed on this phone because it has no screen lock, so it wasn\'t erased. Set a screen lock and move again.</string>
++    <string name="bare_direct_move_old_receiver">The other phone couldn\'t take your passwords. Update Bare there first.</string>
++    <string name="bare_backup_passwords_consent_title">Include saved passwords?</string>
++    <string name="bare_backup_passwords_consent_message">This backup will also hold your saved passwords and 2FA codes. Anyone who has the file and its passphrase can read them.</string>
++    <string name="bare_backup_passwords_include">Include them</string>
++    <string name="bare_backup_passwords_leave_out">Leave them out</string>
++    <string name="bare_backup_saved_left_out">Backup saved. Your passwords and 2FA codes were left out.</string>
++    <string name="bare_backup_passwords_not_confirmed">Your screen lock wasn\'t confirmed, so no backup was saved.</string>
++    <string name="bare_direct_passwords_consent_title">Send saved passwords?</string>
++    <string name="bare_direct_passwords_consent_message">Your saved passwords and 2FA codes will go to %1$s with everything else.</string>
++    <string name="bare_direct_passwords_send">Send them</string>
++    <string name="bare_direct_passwords_not_confirmed">Your screen lock wasn\'t confirmed, so nothing was sent.</string>
++    <string name="bare_direct_passwords_expired">The permission to send your passwords ran out before the other phone accepted. Nothing was sent. Try again.</string>
++    <string name="bare_direct_move_passwords_left_out">Your passwords stayed on this phone because you left them out, so it wasn\'t erased.</string>
++    <string name="bare_backup_report_passwords">%1$d passwords added</string>
++    <string name="bare_backup_report_passwords_updated" translatable="false">%1$d passwords updated with newer ones from the backup</string>
++    <string name="bare_backup_report_passwords_kept" translatable="false">%1$d passwords kept from this phone, changed more recently here</string>
++    <string name="bare_backup_report_conflict_backup" translatable="false">%1$s · %2$s: kept the backup\'s newer password</string>
++    <string name="bare_backup_report_conflict_here" translatable="false">%1$s · %2$s: kept this phone\'s newer password</string>
++    <string name="bare_backup_report_passwords_not_confirmed">Passwords weren\'t restored: the screen lock wasn\'t confirmed. Restore again to try once more.</string>
++    <string name="bare_backup_report_passwords_differ">%1$d passwords are different from the ones saved on this phone. This phone\'s were kept.</string>
++    <string name="bare_backup_report_conflict_kept_here">%1$s · %2$s: a different password is saved here. It was kept, and the restored one wasn\'t saved.</string>
++    <string name="bare_backup_report_codes_differ">%1$d 2FA codes are different from the ones saved on this phone. This phone\'s were kept.</string>
++    <string name="bare_backup_report_codes">%1$d 2FA codes added</string>
++    <string name="bare_backup_report_passwords_skipped">%1$d passwords or codes couldn\'t be read and were left out</string>
++    <string name="bare_backup_report_passwords_on">Bare Passwords is now on</string>
++    <string name="bare_backup_report_passwords_need_lock">Set a screen lock to use them</string>
+ </resources>
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/backup/BareBackupBridge.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/backup/BareBackupBridge.java
+index 04d239f24e9..c7c2c2d1c73 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/backup/BareBackupBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/backup/BareBackupBridge.java
+@@ -67,10 +67,26 @@ public final class BareBackupBridge {
+         void onBuilt(byte[] transfer, String expected);
+     }
+ 
+-    /** The package for a phone-to-phone transfer: Setup, or everything with extension files. */
+-    static void buildTransfer(Profile profile, boolean full, TransferCallback done) {
++    /**
++     * The package for a phone-to-phone transfer: Setup, or everything with extension files.
++     * Passwords and 2FA codes go only under {@code passwordsOperation}, a Direct send that
++     * BareSecretOperations authorized for the phone with {@code receiverCertificate}; 0 leaves
++     * them out. Native code checks the operation, not this class.
++     */
++    static void buildTransfer(
++            Profile profile,
++            boolean full,
++            long passwordsOperation,
++            byte[] receiverCertificate,
++            TransferCallback done) {
+         BareBackupBridgeJni.get()
+-                .buildTransfer(profile, full, full ? BareBackupTabs.collect() : "", done);
++                .buildTransfer(
++                        profile,
++                        full,
++                        full ? BareBackupTabs.collect() : "",
++                        passwordsOperation,
++                        receiverCertificate,
++                        done);
+     }
+ 
+     /** The six digits both phones show, or an empty string for bad input. */
+@@ -83,13 +99,19 @@ public final class BareBackupBridge {
+         return BareBackupBridgeJni.get().customDnsHost();
+     }
+ 
+-    /** Builds a backup. {@code done} gets the file's bytes, or an empty array on failure. */
++    /**
++     * Builds a backup. {@code done} gets the file's bytes, or an empty array on failure. Passwords
++     * and 2FA codes go in only under {@code passwordsOperation}, a backup file that
++     * BareSecretOperations authorized for {@code destination}; 0 leaves them out.
++     */
+     public static void createBackup(
+             Profile profile,
+             boolean full,
+             byte[] secret,
+             boolean secretIsCode,
+             boolean includeCustomDns,
++            long passwordsOperation,
++            String destination,
+             String deviceLabel,
+             String bareVersion,
+             int bareVersionCode,
+@@ -102,6 +124,8 @@ public final class BareBackupBridge {
+                         secret,
+                         secretIsCode,
+                         includeCustomDns,
++                        passwordsOperation,
++                        destination,
+                         deviceLabel,
+                         bareVersion,
+                         bareVersionCode,
+@@ -200,6 +224,14 @@ public final class BareBackupBridge {
+             BareBackupBridgeJni.get().open(mHandle, profile, secret, secretIsCode, done);
+         }
+ 
++        /**
++         * What the passwords section's own screen lock check is bound to: this package, as long as
++         * it is open. Must match bare_passwords::RestoreBinding().
++         */
++        public String restoreBinding() {
++            return "restore:" + mHandle;
++        }
++
+         /** Like {@link #open}, for a package received from another phone. */
+         public void openTransfer(Profile profile, Callback<String> done) {
+             BareBackupBridgeJni.get().openTransfer(mHandle, profile, done);
+@@ -216,6 +248,7 @@ public final class BareBackupBridge {
+                 boolean cookies,
+                 boolean customDns,
+                 boolean lowerProtection,
++                long passwordsOperation,
+                 String[] approvedExtensions,
+                 String bookmarkFolderTitle,
+                 Callback<String> done) {
+@@ -232,6 +265,7 @@ public final class BareBackupBridge {
+                             cookies,
+                             customDns,
+                             lowerProtection,
++                            passwordsOperation,
+                             approvedExtensions,
+                             bookmarkFolderTitle,
+                             json -> done.onResult(reopenTabs(profile, json)));
+@@ -387,6 +421,8 @@ public final class BareBackupBridge {
+                 @JniType("std::vector<uint8_t>") byte[] secret,
+                 boolean secretIsCode,
+                 boolean includeCustomDns,
++                long passwordsOperation,
++                @JniType("std::string") String destination,
+                 @JniType("std::string") String deviceLabel,
+                 @JniType("std::string") String bareVersion,
+                 int bareVersionCode,
+@@ -398,6 +434,8 @@ public final class BareBackupBridge {
+                 Profile profile,
+                 boolean full,
+                 @JniType("std::string") String tabsJson,
++                long passwordsOperation,
++                @JniType("std::vector<uint8_t>") byte[] receiverCertificate,
+                 TransferCallback done);
+ 
+         void deriveStoredKey(
+@@ -467,6 +505,7 @@ public final class BareBackupBridge {
+                 boolean cookies,
+                 boolean customDns,
+                 boolean lowerProtection,
++                long passwordsOperation,
+                 @JniType("std::vector<std::string>") String[] approvedExtensions,
+                 @JniType("std::u16string") String bookmarkFolderTitle,
+                 Callback<String> done);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/backup/BareBackupCreateFragment.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/backup/BareBackupCreateFragment.java
+index 16bed6886c8..96800810f41 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/backup/BareBackupCreateFragment.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/backup/BareBackupCreateFragment.java
+@@ -9,6 +9,7 @@ import android.content.Context;
+ import android.graphics.Typeface;
+ import android.net.Uri;
+ import android.os.Bundle;
++import android.provider.DocumentsContract;
+ import android.text.Editable;
+ import android.util.TypedValue;
+ import android.widget.EditText;
+@@ -19,16 +20,19 @@ import android.widget.Toast;
+ import androidx.activity.result.ActivityResultLauncher;
+ import androidx.activity.result.contract.ActivityResultContracts;
+ 
++import org.chromium.base.ContextUtils;
+ import org.chromium.base.supplier.MonotonicObservableSupplier;
+ import org.chromium.base.supplier.ObservableSuppliers;
+ import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
+ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.R;
++import org.chromium.chrome.browser.bare.passwords.BareSecretOperations;
+ import org.chromium.chrome.browser.settings.ChromeBaseSettingsFragment;
+ import org.chromium.components.browser_ui.settings.ChromeSwitchPreference;
+ import org.chromium.components.browser_ui.settings.SettingsUtils;
+ import org.chromium.components.browser_ui.settings.TextMessagePreference;
+ 
++import java.io.FileNotFoundException;
+ import java.nio.charset.StandardCharsets;
+ import java.util.Arrays;
+ 
+@@ -49,6 +53,8 @@ public class BareBackupCreateFragment extends ChromeBaseSettingsFragment {
+     private byte @Nullable [] mSecret;
+     private boolean mSecretIsCode;
+     private boolean mFull;
++    // The passwords' operation for the backup in progress: 0 when they are left out.
++    private long mPasswordsOperation;
+ 
+     @Override
+     public void onCreate(@Nullable Bundle savedInstanceState) {
+@@ -124,26 +130,96 @@ public class BareBackupCreateFragment extends ChromeBaseSettingsFragment {
+         mCreateDocument.launch(getContext().getString(name, BareBackupIo.today()));
+     }
+ 
++    /**
++     * The file is chosen. A full backup on a phone with a screen lock asks whether the passwords
++     * go in; if they do, native code asks for the screen lock for this file only, and the backup
++     * starts with the operation that check authorized. Without a screen lock they stay out.
++     */
+     private void onDocumentChosen(@Nullable Uri uri) {
+         Context context = getContext();
+         if (uri == null || context == null) {
+             wipeSecret();
+             return;
+         }
++        BareSecretOperations.cancel(mPasswordsOperation);
++        mPasswordsOperation = 0;
++        if (!mFull || !BareScreenLock.isSet(context) || getActivity() == null) {
++            build(context, uri);
++            return;
++        }
++        BareBackupDialogs.builder(context)
++                .setTitle(R.string.bare_backup_passwords_consent_title)
++                .setMessage(R.string.bare_backup_passwords_consent_message)
++                .setCancelable(false)
++                .setNegativeButton(
++                        R.string.bare_backup_passwords_leave_out, (d, w) -> build(context, uri))
++                .setPositiveButton(
++                        R.string.bare_backup_passwords_include,
++                        (d, w) -> authorizePasswords(uri))
++                .show();
++    }
++
++    private void authorizePasswords(Uri uri) {
++        if (getActivity() == null) {
++            discard(uri);
++            wipeSecret();
++            return;
++        }
++        BareSecretOperations.authorize(
++                getActivity(),
++                getProfile(),
++                BareSecretOperations.KIND_BACKUP_FILE,
++                uri.toString(),
++                operation -> {
++                    Context context = getContext();
++                    if (operation == 0 || context == null || !isAdded()) {
++                        BareSecretOperations.cancel(operation);
++                        // The picker already made the file, empty: take it away again.
++                        discard(uri);
++                        wipeSecret();
++                        if (context != null) {
++                            BareBackupDialogs.message(
++                                    context, R.string.bare_backup_passwords_not_confirmed);
++                        }
++                        return;
++                    }
++                    mPasswordsOperation = operation;
++                    build(context, uri);
++                });
++    }
++
++    private static void discard(Uri uri) {
++        try {
++            DocumentsContract.deleteDocument(
++                    ContextUtils.getApplicationContext().getContentResolver(), uri);
++        } catch (FileNotFoundException | RuntimeException e) {
++            // Nothing was written to it; an empty file may stay.
++        }
++    }
++
++    private void build(Context context, Uri uri) {
+         AlertDialog progress = BareBackupDialogs.progress(context, R.string.bare_backup_working);
+         byte[] secret = mSecret == null ? new byte[0] : mSecret;
++        long operation = mPasswordsOperation;
+         BareBackupBridge.createBackup(
+                 getProfile(),
+                 mFull,
+                 secret,
+                 mSecretIsCode,
+                 !mFull && mIncludeDns.isVisible() && mIncludeDns.isChecked(),
++                // Native code takes the operation as spent or cancelled either way.
++                operation,
++                uri.toString(),
+                 BareBackupIo.deviceLabel(),
+                 BareBackupIo.bareVersion(context),
+                 BareBackupIo.bareVersionCode(context),
+                 mFull && mIncludeSessions.isChecked(),
+                 bytes -> {
++                    if (mPasswordsOperation == operation) mPasswordsOperation = 0;
+                     if (bytes == null || bytes.length == 0) {
++                        // Possibly empty because the passwords' permission ran out: the file the
++                        // picker made goes again.
++                        if (operation != 0) discard(uri);
+                         finish(progress, R.string.bare_backup_save_failed);
+                         return;
+                     }
+@@ -156,13 +232,14 @@ public class BareBackupCreateFragment extends ChromeBaseSettingsFragment {
+                                     finish(progress, R.string.bare_backup_save_failed);
+                                     return;
+                                 }
+-                                checkSaved(context, uri, progress);
++                                checkSaved(context, uri, progress, operation != 0);
+                             });
+                 });
+     }
+ 
+     // Reads the file back from where it was saved and opens it as a restore would.
+-    private void checkSaved(Context context, Uri uri, AlertDialog progress) {
++    private void checkSaved(
++            Context context, Uri uri, AlertDialog progress, boolean withPasswords) {
+         BareBackupIo.read(
+                 context,
+                 uri,
+@@ -179,9 +256,15 @@ public class BareBackupCreateFragment extends ChromeBaseSettingsFragment {
+                             ok ->
+                                     finish(
+                                             progress,
+-                                            ok
+-                                                    ? R.string.bare_backup_saved
+-                                                    : R.string.bare_backup_check_failed));
++                                            !ok
++                                                    ? R.string.bare_backup_check_failed
++                                                    : !mFull || withPasswords
++                                                            ? R.string.bare_backup_saved
++                                                            : !BareScreenLock.isSet(context)
++                                                                    ? R.string
++                                                                            .bare_backup_saved_no_passwords
++                                                                    : R.string
++                                                                            .bare_backup_saved_left_out));
+                 });
+     }
+ 
+@@ -192,6 +275,9 @@ public class BareBackupCreateFragment extends ChromeBaseSettingsFragment {
+         if (context == null) return;
+         if (message == R.string.bare_backup_saved) {
+             Toast.makeText(context, message, Toast.LENGTH_SHORT).show();
++        } else if (message == R.string.bare_backup_saved_no_passwords
++                || message == R.string.bare_backup_saved_left_out) {
++            Toast.makeText(context, message, Toast.LENGTH_LONG).show();
+         } else {
+             BareBackupDialogs.message(context, message);
+         }
+@@ -213,6 +299,8 @@ public class BareBackupCreateFragment extends ChromeBaseSettingsFragment {
+ 
+     @Override
+     public void onDestroy() {
++        BareSecretOperations.cancel(mPasswordsOperation);
++        mPasswordsOperation = 0;
+         wipeSecret();
+         super.onDestroy();
+     }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/backup/BareBackupRestoreFragment.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/backup/BareBackupRestoreFragment.java
+index 805a522d1a8..b34e4a96e96 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/backup/BareBackupRestoreFragment.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/backup/BareBackupRestoreFragment.java
+@@ -25,6 +25,7 @@ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.R;
+ import org.chromium.chrome.browser.bare.BareLauncherIcon;
+ import org.chromium.chrome.browser.bare.BareWelcomeOverlay;
++import org.chromium.chrome.browser.bare.passwords.BareSecretOperations;
+ import org.chromium.chrome.browser.homepage.HomepageManager;
+ import org.chromium.chrome.browser.lifetime.ApplicationLifetime;
+ import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+@@ -235,6 +236,7 @@ public class BareBackupRestoreFragment extends ChromeBaseSettingsFragment {
+             addCount(context, parts, contents, "tabs", R.string.bare_backup_section_tabs);
+             addCount(context, parts, contents, "history", R.string.bare_backup_section_history);
+             addCount(context, parts, contents, "cookies", R.string.bare_backup_section_cookies);
++            addCount(context, parts, contents, "passwords", R.string.bare_backup_passwords);
+             if (!parts.isEmpty()) summary.append("\n").append(String.join(" · ", parts));
+         }
+         about.setSummary(summary.toString());
+@@ -388,12 +390,24 @@ public class BareBackupRestoreFragment extends ChromeBaseSettingsFragment {
+                     title = R.string.bare_backup_section_bookmarks;
+                     summary = R.string.bare_backup_section_bookmarks_summary;
+                     break;
++                case "passwords":
++                    title = R.string.bare_backup_section_passwords;
++                    summary = R.string.bare_backup_section_passwords_summary;
++                    break;
+                 default:
+                     continue;
+             }
+             ChromeSwitchPreference row = new ChromeSwitchPreference(context);
+             row.setPersistent(false);
+-            row.setTitle(title);
++            if (section.equals("passwords")) {
++                row.setTitle(
++                        context.getString(
++                                title,
++                                counts == null ? 0 : counts.optInt("passwords"),
++                                counts == null ? 0 : counts.optInt("codes")));
++            } else {
++                row.setTitle(title);
++            }
+             if (summary != 0) row.setSummary(summary);
+             if (summaryText != null) row.setSummary(summaryText);
+             row.setChecked(on);
+@@ -563,6 +577,34 @@ public class BareBackupRestoreFragment extends ChromeBaseSettingsFragment {
+     }
+ 
+     private void runRestore() {
++        if (mOpened == null) return;
++        if (!chosen("passwords")) {
++            runRestore(0, false);
++            return;
++        }
++        // Writing passwords into this phone needs its own fresh check, shown by native code and
++        // bound to this package. Without it the rest is restored and the passwords are not.
++        Activity activity = getActivity();
++        if (activity == null) return;
++        BareSecretOperations.authorize(
++                activity,
++                getProfile(),
++                BareSecretOperations.KIND_RESTORE_PASSWORDS,
++                mOpened.restoreBinding(),
++                operation -> {
++                    if (getContext() == null || mOpened == null) {
++                        BareSecretOperations.cancel(operation);
++                        return;
++                    }
++                    runRestore(operation, operation == 0);
++                });
++    }
++
++    /**
++     * Restores what was chosen. {@code passwordsOperation} is the passwords section's authorized
++     * operation, or 0 when it wasn't chosen or its check failed ({@code passwordsNotConfirmed}).
++     */
++    private void runRestore(long passwordsOperation, boolean passwordsNotConfirmed) {
+         if (mOpened == null) return;
+         Context context = getContext();
+         List<String> approved = new ArrayList<>();
+@@ -581,6 +623,7 @@ public class BareBackupRestoreFragment extends ChromeBaseSettingsFragment {
+                 chosen("cookies"),
+                 mCustomDns != null && mCustomDns.isChecked(),
+                 mLowering != null && mLowering.isChecked(),
++                passwordsOperation,
+                 approved.toArray(new String[0]),
+                 context.getString(R.string.bare_backup_restored_folder, BareBackupIo.today()),
+                 json -> {
+@@ -592,6 +635,7 @@ public class BareBackupRestoreFragment extends ChromeBaseSettingsFragment {
+                     if (getContext() == null) return;
+                     try {
+                         JSONObject report = new JSONObject(json);
++                        if (passwordsNotConfirmed) markPasswordsNotConfirmed(report);
+                         applyAfterRestore(report.optJSONArray("android_changed"));
+                         showReport(report);
+                         if (mMove != null) sendReceiptWhenWritten(mMove, report);
+@@ -753,6 +797,7 @@ public class BareBackupRestoreFragment extends ChromeBaseSettingsFragment {
+         } else if (report.optBoolean("tabs_failed")) {
+             line(context.getString(R.string.bare_backup_report_tabs_failed));
+         }
++        showPasswordsReport(context, report.optJSONObject("passwords"));
+         JSONObject extensions = report.optJSONObject("extensions");
+         if (extensions != null) {
+             Iterator<String> ids = extensions.keys();
+@@ -793,6 +838,61 @@ public class BareBackupRestoreFragment extends ChromeBaseSettingsFragment {
+         }
+     }
+ 
++    /** The check for the passwords failed before the restore: say so in the report. */
++    private static void markPasswordsNotConfirmed(JSONObject report) throws JSONException {
++        JSONObject passwords = report.optJSONObject("passwords");
++        if (passwords == null) {
++            passwords = new JSONObject();
++            report.put("passwords", passwords);
++        }
++        passwords.put("not_confirmed", true);
++    }
++
++    private void showPasswordsReport(Context context, @Nullable JSONObject passwords) {
++        if (passwords == null) return;
++        if (passwords.optBoolean("not_confirmed")) {
++            line(context.getString(R.string.bare_backup_report_passwords_not_confirmed));
++        }
++        int added = passwords.optInt("added");
++        int updated = passwords.optInt("updated");
++        int keptHere = passwords.optInt("kept_here");
++        int codes = passwords.optInt("codes_added");
++        int skipped = passwords.optInt("skipped");
++        if (added > 0) line(context.getString(R.string.bare_backup_report_passwords, added));
++        if (updated > 0) {
++            line(context.getString(R.string.bare_backup_report_passwords_updated, updated));
++        }
++        if (keptHere > 0) {
++            line(context.getString(R.string.bare_backup_report_passwords_differ, keptHere));
++        }
++        JSONArray conflicts = passwords.optJSONArray("conflicts");
++        for (int i = 0; conflicts != null && i < conflicts.length(); i++) {
++            JSONObject conflict = conflicts.optJSONObject(i);
++            if (conflict == null) continue;
++            line(
++                    context.getString(
++                            "backup".equals(conflict.optString("kept"))
++                                    ? R.string.bare_backup_report_conflict_backup
++                                    : R.string.bare_backup_report_conflict_kept_here,
++                            conflict.optString("site"),
++                            conflict.optString("username")));
++        }
++        if (codes > 0) line(context.getString(R.string.bare_backup_report_codes, codes));
++        int codesKeptHere = passwords.optInt("codes_kept_here");
++        if (codesKeptHere > 0) {
++            line(context.getString(R.string.bare_backup_report_codes_differ, codesKeptHere));
++        }
++        if (skipped > 0) {
++            line(context.getString(R.string.bare_backup_report_passwords_skipped, skipped));
++        }
++        if (passwords.optBoolean("turned_on")) {
++            line(context.getString(R.string.bare_backup_report_passwords_on));
++        }
++        if (added + updated + codes > 0 && !BareScreenLock.isSet(context)) {
++            line(context.getString(R.string.bare_backup_report_passwords_need_lock));
++        }
++    }
++
+     private static int sectionLabel(String section) {
+         switch (section) {
+             case "settings":
+@@ -809,6 +909,8 @@ public class BareBackupRestoreFragment extends ChromeBaseSettingsFragment {
+                 return R.string.bare_backup_section_history;
+             case "cookies":
+                 return R.string.bare_backup_section_cookies;
++            case "passwords":
++                return R.string.bare_backup_passwords;
+             default:
+                 return 0;
+         }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/backup/BareDirectSession.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/backup/BareDirectSession.java
+index 3ff8b3c9791..fce4bd0d84b 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/backup/BareDirectSession.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/backup/BareDirectSession.java
+@@ -29,6 +29,7 @@ import org.chromium.base.Log;
+ import org.chromium.base.ObserverList;
+ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.R;
++import org.chromium.chrome.browser.bare.passwords.BareSecretOperations;
+ import org.chromium.chrome.browser.profiles.Profile;
+ import org.chromium.chrome.browser.profiles.ProfileManager;
+ 
+@@ -55,7 +56,9 @@ import java.util.HashMap;
+ import java.util.LinkedHashMap;
+ import java.util.List;
+ import java.util.Map;
++import java.util.concurrent.ExecutionException;
+ import java.util.concurrent.ExecutorService;
++import java.util.concurrent.FutureTask;
+ import java.util.concurrent.Executors;
+ 
+ /**
+@@ -211,6 +214,12 @@ public final class BareDirectSession {
+     private volatile @Nullable JSONObject mExpected;
+     private volatile byte @Nullable [] mReceiverCertificate;
+     private boolean mDelivered;
++    // Sender, Copy or Move with a screen lock: whether the passwords go is asked once both
++    // people confirmed the code, and they go only under the operation native code authorized
++    // for this receiver after a fresh screen lock check. 0 while they don't.
++    private boolean mAwaitingPasswords;
++    private boolean mPasswordsLeftOut;
++    private volatile long mPasswordsOperation;
+     private List<String> mByHand = new ArrayList<>();
+ 
+     private BareDirectTls.@Nullable Identity mIdentity;
+@@ -665,6 +674,13 @@ public final class BareDirectSession {
+         // The offer only goes out once the package is built.
+         byte[] transfer = mPackage;
+         if (transfer == null) throw new IOException("no package");
++        // A package with the passwords leaves only while its operation is still live and bound
++        // to this receiver: it may have run out, or been revoked, while the other person decided.
++        long operation = mPasswordsOperation;
++        if (operation != 0 && !mayReleasePasswords(operation)) {
++            mHandler.post(() -> fail(R.string.bare_direct_passwords_expired));
++            return;
++        }
+         mHandler.post(() -> setState(State.SENDING));
+         synchronized (out) {
+             out.writeByte(FRAME_PACKAGE);
+@@ -672,6 +688,7 @@ public final class BareDirectSession {
+             out.write(transfer);
+             out.flush();
+         }
++        if (operation != 0) mHandler.post(() -> BareSecretOperations.finish(operation));
+         if (readEmpty(in) != FRAME_RECEIVED) throw new IOException("not received");
+         if (mMode != Mode.MOVE) {
+             mHandler.post(() -> end(State.SENT, 0));
+@@ -700,12 +717,39 @@ public final class BareDirectSession {
+                 () -> {
+                     if (differences.isEmpty()) {
+                         end(State.MOVED, 0);
++                    } else if (differences.contains("passwords_left_behind")) {
++                        fail(
++                                mPasswordsLeftOut
++                                        ? R.string.bare_direct_move_passwords_left_out
++                                        : R.string.bare_direct_move_passwords_here);
++                    } else if (differences.contains("passwords_not_supported")) {
++                        fail(R.string.bare_direct_move_old_receiver);
+                     } else {
+                         fail(R.string.bare_direct_move_mismatch);
+                     }
+                 });
+     }
+ 
++    /** Sender, on the IO thread: asks native code, on the main thread, and waits for it. */
++    private boolean mayReleasePasswords(long operation) throws IOException {
++        byte[] certificate = mReceiverCertificate;
++        if (certificate == null) return false;
++        FutureTask<Boolean> check =
++                new FutureTask<>(
++                        () ->
++                                !mEnded
++                                        && BareSecretOperations.mayReleaseDirect(
++                                                operation,
++                                                ProfileManager.getLastUsedRegularProfile(),
++                                                certificate));
++        mHandler.post(check);
++        try {
++            return check.get();
++        } catch (InterruptedException | ExecutionException e) {
++            throw new IOException(e);
++        }
++    }
++
+     /**
+      * Sender: checks the receipt's signature against the certificate the phones confirmed, then
+      * compares it with what was sent. Returns what differs.
+@@ -743,10 +787,21 @@ public final class BareDirectSession {
+                     "reading_list",
+                     "tabs",
+                     "history",
+-                    "cookies"
++                    "cookies",
++                    "passwords",
++                    "never_saved",
++                    "codes"
+                 }) {
+             if (expected.optInt(key) != receipt.optInt(key, -1)) differ.add(key);
+         }
++        // A Bare without Bare Passwords sends no password counts.
++        boolean sentPasswords =
++                expected.optInt("passwords") + expected.optInt("never_saved")
++                                + expected.optInt("codes")
++                        > 0;
++        if (sentPasswords && !receipt.has("passwords")) differ.add("passwords_not_supported");
++        // Left out on this phone for want of a screen lock: erasing would lose them.
++        if (expected.optBoolean("passwords_left_behind")) differ.add("passwords_left_behind");
+         // Anything refused, skipped or not run means something stayed behind.
+         for (String key :
+                 new String[] {
+@@ -756,6 +811,7 @@ public final class BareDirectSession {
+                     "site_settings_skipped",
+                     "bookmarks_skipped",
+                     "reading_list_skipped",
++                    "passwords_skipped",
+                     "ignored",
+                     "not_run"
+                 }) {
+@@ -935,18 +991,67 @@ public final class BareDirectSession {
+         mHandler.removeCallbacks(mGiveUp);
+         // The receiver waits for the sender to build and offer; that shouldn't take long.
+         if (!mSending) mHandler.postDelayed(mGiveUp, OFFER_WAIT_MS);
++        if (mSending
++                && mMode != Mode.SETUP
++                && BareScreenLock.isSet(mContext)
++                && mReceiverCertificate != null) {
++            // The page asks the person; offer() waits for the answer.
++            mAwaitingPasswords = true;
++            setState(State.CONFIRMED);
++            return;
++        }
+         setState(State.CONFIRMED);
+         if (mSending) offer();
+     }
+ 
++    /** Sender: whether the page should ask about the passwords now. */
++    boolean isAwaitingPasswords() {
++        return mAwaitingPasswords && !mEnded;
++    }
++
++    /** Sender: the certificate of the phone both people confirmed. */
++    byte @Nullable [] getReceiverCertificate() {
++        return mReceiverCertificate;
++    }
++
++    /** Sender: the passwords go, under {@code operation}, which native code authorized. */
++    void sendPasswords(long operation) {
++        if (mEnded || !mAwaitingPasswords) {
++            BareSecretOperations.cancel(operation);
++            return;
++        }
++        mAwaitingPasswords = false;
++        mPasswordsOperation = operation;
++        offer();
++    }
++
++    /** Sender: the person leaves the passwords out. */
++    void leavePasswordsOut() {
++        if (mEnded || !mAwaitingPasswords) return;
++        mAwaitingPasswords = false;
++        mPasswordsLeftOut = true;
++        offer();
++    }
++
++    /** Sender: the passwords were asked for, but the check failed or was dismissed. */
++    void passwordsNotConfirmed() {
++        if (mEnded) return;
++        mAwaitingPasswords = false;
++        if (mOut != null) send(FRAME_CANCEL);
++        end(State.FAILED, R.string.bare_direct_passwords_not_confirmed);
++    }
++
+     /** Sender: builds the package, then tells the receiver what's coming. */
+     private void offer() {
+         boolean full = mMode != Mode.SETUP;
+         Profile profile = ProfileManager.getLastUsedRegularProfile();
+         boolean move = mMode == Mode.MOVE;
++        byte[] certificate = mReceiverCertificate;
+         BareBackupBridge.buildTransfer(
+                 profile,
+                 full,
++                mPasswordsOperation,
++                certificate == null ? new byte[0] : certificate,
+                 (transfer, expectedJson) -> {
+                     if (mEnded) {
+                         if (transfer != null) Arrays.fill(transfer, (byte) 0);
+@@ -1019,6 +1124,10 @@ public final class BareDirectSession {
+         mEnded = true;
+         Log.i(TAG, "Transfer ended in state %d after state %d", state, mState);
+         mError = error;
++        mAwaitingPasswords = false;
++        long operation = mPasswordsOperation;
++        mPasswordsOperation = 0;
++        BareSecretOperations.cancel(operation);
+         mHandler.removeCallbacks(mGiveUp);
+         mHandler.removeCallbacks(mRediscover);
+         byte[] transfer = mPackage;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BareSecretOperations.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BareSecretOperations.java
+new file mode 100644
+index 00000000000..79d66430815
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BareSecretOperations.java
+@@ -0,0 +1,98 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.bare.passwords;
++
++import android.app.Activity;
++
++import org.jni_zero.JniType;
++import org.jni_zero.NativeMethods;
++
++import org.chromium.base.Callback;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.chrome.browser.profiles.Profile;
++
++/**
++ * The screen lock check for operations that read every saved password and 2FA key at once, or
++ * destroy them: a backup file that carries them, a Direct send, "Delete my vault" and the erase
++ * after a Move. Native code shows the prompt and keeps the permission; Java only carries the
++ * operation's id to the native call that reads or destroys, which checks it again.
++ *
++ * <p>A permission is for one operation, one profile and one destination (the file, the receiving
++ * phone or the vault). Asking again for the same kind cancels the earlier one. Having a screen lock
++ * set up authorizes nothing.
++ */
++@NullMarked
++public final class BareSecretOperations {
++    // Must match bare_passwords::SecretOperationKind.
++    public static final int KIND_BACKUP_FILE = 1;
++    public static final int KIND_DIRECT_SEND = 2;
++    public static final int KIND_VAULT_WIPE = 3;
++    public static final int KIND_MOVE_ERASE = 4;
++    public static final int KIND_RESTORE_PASSWORDS = 5;
++
++    /** The binding of the wipe and of the erase after a Move. */
++    public static final String VAULT = "vault";
++
++    private BareSecretOperations() {}
++
++    /**
++     * Asks for the screen lock for one operation. {@code done} gets the operation's id once a
++     * fresh check passed, or 0 if it failed, was dismissed, or the operation was cancelled or
++     * superseded in the meantime. Always called later, never from inside this call.
++     */
++    public static void authorize(
++            Activity activity, Profile profile, int kind, String binding, Callback<Long> done) {
++        BareSecretOperationsJni.get().authorize(activity, profile, kind, binding, done);
++    }
++
++    /** The binding of a Direct send to the receiving phone, by its certificate. */
++    public static String directBinding(byte[] certificate) {
++        return BareSecretOperationsJni.get().directBinding(certificate);
++    }
++
++    /** True if the Direct package built under {@code operation} may go to this phone now. */
++    public static boolean mayReleaseDirect(long operation, Profile profile, byte[] certificate) {
++        return BareSecretOperationsJni.get().mayReleaseDirect(operation, profile, certificate);
++    }
++
++    /** True, once, for an erase after a Move that was just checked. */
++    public static boolean spendErase(long operation, Profile profile) {
++        return BareSecretOperationsJni.get().spendErase(operation, profile);
++    }
++
++    /** The operation is done. */
++    public static void finish(long operation) {
++        if (operation != 0) BareSecretOperationsJni.get().finish(operation);
++    }
++
++    /** The operation is abandoned; a prompt still on screen for it is dismissed. */
++    public static void cancel(long operation) {
++        if (operation != 0) BareSecretOperationsJni.get().cancel(operation);
++    }
++
++    @NativeMethods
++    interface Natives {
++        void authorize(
++                Activity activity,
++                @JniType("Profile*") Profile profile,
++                int kind,
++                @JniType("std::string") String binding,
++                Callback<Long> done);
++
++        @JniType("std::string")
++        String directBinding(@JniType("std::vector<uint8_t>") byte[] certificate);
++
++        boolean mayReleaseDirect(
++                long operation,
++                @JniType("Profile*") Profile profile,
++                @JniType("std::vector<uint8_t>") byte[] certificate);
++
++        boolean spendErase(long operation, @JniType("Profile*") Profile profile);
++
++        void finish(long operation);
++
++        void cancel(long operation);
++    }
++}
+diff --git a/chrome/browser/bare/backup/BUILD.gn b/chrome/browser/bare/backup/BUILD.gn
+index 3ff766e5818..be5d1d2537b 100644
+--- a/chrome/browser/bare/backup/BUILD.gn
++++ b/chrome/browser/bare/backup/BUILD.gn
+@@ -35,6 +35,8 @@ static_library("data") {
+     "backup_contents.h",
+     "backup_extensions.cc",
+     "backup_extensions.h",
++    "backup_passwords.cc",
++    "backup_passwords.h",
+     "backup_reading_list.cc",
+     "backup_reading_list.h",
+     "backup_search_engines.cc",
+@@ -59,6 +61,7 @@ static_library("data") {
+     "//components/reading_list/core",
+     "//components/search_engines",
+     "//net",
++    "//third_party/boringssl",
+     "//url",
+   ]
+ }
+@@ -104,6 +107,7 @@ if (is_android) {
+                 "backup_bookmarks_unittest.cc",
+                 "backup_contents_unittest.cc",
+                 "backup_extensions_unittest.cc",
++                "backup_passwords_unittest.cc",
+                 "backup_reading_list_unittest.cc",
+                 "backup_search_engines_unittest.cc",
+                 "backup_settings_unittest.cc",
+diff --git a/chrome/browser/bare/backup/backup_contents.cc b/chrome/browser/bare/backup/backup_contents.cc
+index eed1e6e2a45..405197ac8c0 100644
+--- a/chrome/browser/bare/backup/backup_contents.cc
++++ b/chrome/browser/bare/backup/backup_contents.cc
+@@ -59,7 +59,8 @@ bool IsKnownEntry(const std::string& name, Kind kind) {
+   }
+   for (const char* known :
+        {kPersonalSettings, kPersonalSearchEngines, kPersonalSiteSettings,
+-        kPersonalBookmarks, kPersonalReadingList}) {
++        kPersonalBookmarks, kPersonalReadingList, kPasswordsLogins,
++        kPasswordsNever, kPasswordsCodes}) {
+     if (name == known) {
+       return true;
+     }
+@@ -225,6 +226,18 @@ std::optional<BuiltPackage> BuildPackage(Kind kind, const Sources& from) {
+       }
+     }
+   }
++  if (kind == Kind::kFull && from.passwords && !from.passwords->empty()) {
++    PasswordsJson passwords = PasswordsToJson(*from.passwords);
++    if (!writer.Add(kPasswordsLogins, passwords.logins) ||
++        !writer.Add(kPasswordsNever, passwords.never) ||
++        !writer.Add(kPasswordsCodes, passwords.codes)) {
++      return std::nullopt;
++    }
++    sections.Append(kSectionPasswords);
++    built.counts["passwords"] = static_cast<int>(from.passwords->logins.size());
++    built.counts["never_saved"] = static_cast<int>(from.passwords->never.size());
++    built.counts["codes"] = static_cast<int>(from.passwords->codes.size());
++  }
+   built.counts["settings"] = settings_count;
+ 
+   // Last, so the rest of the package always fits.
+@@ -288,7 +301,8 @@ base::expected<PackageSummary, ContentsError> ReadManifest(
+         (file_kind == Kind::kFull &&
+          (name == kSectionSearchEngines || name == kSectionSiteSettings ||
+           name == kSectionBookmarks || name == kSectionTabs ||
+-          name == kSectionHistory || name == kSectionCookies));
++          name == kSectionHistory || name == kSectionCookies ||
++          name == kSectionPasswords));
+     // Sections from a later Bare, or personal ones in a setup file, are not
+     // offered.
+     if (known && seen.insert(name).second) {
+diff --git a/chrome/browser/bare/backup/backup_contents.h b/chrome/browser/bare/backup/backup_contents.h
+index 1da6c489b16..35a478525e8 100644
+--- a/chrome/browser/bare/backup/backup_contents.h
++++ b/chrome/browser/bare/backup/backup_contents.h
+@@ -16,6 +16,7 @@
+ #include "chrome/browser/bare/backup/backup_extensions.h"
+ #include "chrome/browser/bare/backup/backup_file.h"
+ #include "chrome/browser/bare/backup/backup_package.h"
++#include "chrome/browser/bare/backup/backup_passwords.h"
+ #include "chrome/browser/bare/backup/backup_reading_list.h"
+ #include "chrome/browser/bare/backup/backup_search_engines.h"
+ #include "chrome/browser/bare/backup/backup_settings.h"
+@@ -43,6 +44,7 @@ class BookmarkModel;
+ //   personal/reading_list.json
+ //   setup/extensions.json, setup/extensions/<id>/...  see backup_extensions.h
+ //   state/...                  open tabs, history, cookies; see backup_state.h
++//   passwords/...              see backup_passwords.h
+ //
+ // A setup package has the manifest and setup/ only, and no extension files.
+ namespace bare::backup {
+@@ -67,6 +69,8 @@ struct Sources {
+   raw_ptr<const CollectedExtensions> extensions = nullptr;
+   // Tabs, history and cookies, collected beforehand. Full packages only.
+   raw_ptr<const CollectedState> state = nullptr;
++  // Full packages only. Collected beforehand, since the stores are async.
++  raw_ptr<const CollectedPasswords> passwords = nullptr;
+   SettingsOptions settings_options;
+ };
+ 
+diff --git a/chrome/browser/bare/backup/backup_contents_unittest.cc b/chrome/browser/bare/backup/backup_contents_unittest.cc
+index c7f377b31e7..7908142f158 100644
+--- a/chrome/browser/bare/backup/backup_contents_unittest.cc
++++ b/chrome/browser/bare/backup/backup_contents_unittest.cc
+@@ -313,11 +313,12 @@ TEST_F(BackupContentsTest, ManifestChecks) {
+             ContentsError::kKindMismatch);
+   package["manifest.json"] =
+       R"j({"schema": 1, "kind": "full",
+-          "sections": ["settings", "passwords", "bookmarks", "bookmarks"]})j";
++          "sections": ["settings", "passwords", "from_a_later_bare",
++                       "bookmarks", "bookmarks"]})j";
+   auto summary = ReadManifest(package, Kind::kFull);
+   ASSERT_TRUE(summary.has_value());
+   EXPECT_EQ(summary->sections,
+-            (std::vector<std::string>{"settings", "bookmarks"}));
++            (std::vector<std::string>{"settings", "passwords", "bookmarks"}));
+ }
+ 
+ TEST_F(BackupContentsTest, FailureStopsTheRestore) {
+diff --git a/chrome/browser/bare/backup/backup_passwords.cc b/chrome/browser/bare/backup/backup_passwords.cc
+new file mode 100644
+index 00000000000..28677da31db
+--- /dev/null
++++ b/chrome/browser/bare/backup/backup_passwords.cc
+@@ -0,0 +1,323 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/bare/backup/backup_passwords.h"
++
++#include <openssl/mem.h>
++
++#include <string_view>
++#include <utility>
++
++#include "base/json/json_reader.h"
++#include "base/json/string_escape.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/values.h"
++#include "url/gurl.h"
++
++namespace bare::backup {
++
++namespace {
++
++constexpr size_t kMaxRecords = 20000;
++constexpr size_t kMaxFieldBytes = 64 * 1024;
++constexpr size_t kMaxJsonDepth = 4;
++
++void Wipe(std::string& s) {
++  OPENSSL_cleanse(s.data(), s.size());
++}
++
++void Wipe(std::u16string& s) {
++  OPENSSL_cleanse(s.data(), s.size() * sizeof(char16_t));
++}
++
++// Wipes every string in a parsed tree before it's freed.
++void WipeTree(base::Value& value) {
++  if (value.is_string()) {
++    Wipe(value.GetString());
++  } else if (value.is_list()) {
++    for (base::Value& item : value.GetList()) {
++      WipeTree(item);
++    }
++  } else if (value.is_dict()) {
++    for (auto [key, item] : value.GetDict()) {
++      WipeTree(item);
++    }
++  }
++}
++
++std::string TimeText(base::Time time) {
++  return base::NumberToString(time.ToDeltaSinceWindowsEpoch().InMicroseconds());
++}
++
++base::Time TimeFrom(const std::string* text) {
++  int64_t micros = 0;
++  if (!text || !base::StringToInt64(*text, &micros) || micros < 0) {
++    return base::Time();
++  }
++  return base::Time::FromDeltaSinceWindowsEpoch(base::Microseconds(micros));
++}
++
++// Appends `"key":"value"` to a JSON object being written by hand, so the text
++// with the secrets in it is one buffer that can be wiped.
++class ObjectText {
++ public:
++  explicit ObjectText(std::string& out) : out_(out) { out_ += '{'; }
++  ~ObjectText() { out_ += '}'; }
++
++  void Add(std::string_view key, std::string_view value) {
++    Key(key);
++    base::EscapeJSONString(value, /*put_in_quotes=*/true, &out_);
++  }
++  void Add(std::string_view key, std::u16string_view value) {
++    Key(key);
++    base::EscapeJSONString(value, /*put_in_quotes=*/true, &out_);
++  }
++
++ private:
++  void Key(std::string_view key) {
++    if (!first_) {
++      out_ += ',';
++    }
++    first_ = false;
++    base::EscapeJSONString(key, /*put_in_quotes=*/true, &out_);
++    out_ += ':';
++  }
++
++  std::string& out_;
++  bool first_ = true;
++};
++
++size_t Estimate(const CollectedPasswords& passwords) {
++  size_t bytes = 64;
++  for (const LoginRecord& login : passwords.logins) {
++    bytes += 200 + login.signon_realm.size() + login.url.size() +
++             6 * (login.username.size() + login.password.size() +
++                  login.note.size());
++  }
++  for (const std::string& site : passwords.never) {
++    bytes += 8 + 2 * site.size();
++  }
++  for (const CodeRecord& code : passwords.codes) {
++    bytes += 120 + code.signon_realm.size() + 6 * code.username.size() +
++             2 * code.otpauth.size();
++  }
++  return bytes;
++}
++
++// The list under `key` in a parsed entry; nullopt if the entry is there and
++// unreadable, an empty list if it's missing.
++std::optional<base::Value> ReadList(const Package& package,
++                                    const char* name,
++                                    const char* key) {
++  auto it = package.find(name);
++  if (it == package.end()) {
++    return base::Value(base::Value::Type::LIST);
++  }
++  std::optional<base::Value> parsed = base::JSONReader::Read(
++      it->second, base::JSON_PARSE_RFC, kMaxJsonDepth);
++  if (!parsed || !parsed->is_dict()) {
++    if (parsed) {
++      WipeTree(*parsed);
++    }
++    return std::nullopt;
++  }
++  base::Value* list = parsed->GetDict().Find(key);
++  if (!list || !list->is_list()) {
++    WipeTree(*parsed);
++    return std::nullopt;
++  }
++  base::Value out = std::move(*list);
++  WipeTree(*parsed);
++  return out;
++}
++
++bool FieldOk(const std::string* field) {
++  return field && field->size() <= kMaxFieldBytes;
++}
++
++}  // namespace
++
++bool IsBackupRealm(const std::string& signon_realm) {
++  GURL url(signon_realm);
++  return url.is_valid() && url.SchemeIsHTTPOrHTTPS() && url.path() == "/" &&
++         !url.has_query() && !url.has_ref() && !url.has_username() &&
++         url.spec() == signon_realm;
++}
++
++LoginRecord::LoginRecord() = default;
++LoginRecord::LoginRecord(LoginRecord&&) = default;
++LoginRecord& LoginRecord::operator=(LoginRecord&&) = default;
++LoginRecord::~LoginRecord() {
++  Wipe(username);
++  Wipe(password);
++  Wipe(note);
++}
++
++CodeRecord::CodeRecord() = default;
++CodeRecord::CodeRecord(CodeRecord&&) = default;
++CodeRecord& CodeRecord::operator=(CodeRecord&&) = default;
++CodeRecord::~CodeRecord() {
++  Wipe(username);
++  Wipe(otpauth);
++}
++
++CollectedPasswords::CollectedPasswords() = default;
++CollectedPasswords::CollectedPasswords(CollectedPasswords&&) = default;
++CollectedPasswords& CollectedPasswords::operator=(CollectedPasswords&&) =
++    default;
++CollectedPasswords::~CollectedPasswords() = default;
++
++PasswordsJson::PasswordsJson() = default;
++PasswordsJson::PasswordsJson(PasswordsJson&&) = default;
++PasswordsJson& PasswordsJson::operator=(PasswordsJson&&) = default;
++PasswordsJson::~PasswordsJson() {
++  Wipe(logins);
++  Wipe(never);
++  Wipe(codes);
++}
++
++PasswordsFromPackageResult::PasswordsFromPackageResult() = default;
++PasswordsFromPackageResult::PasswordsFromPackageResult(
++    PasswordsFromPackageResult&&) = default;
++PasswordsFromPackageResult& PasswordsFromPackageResult::operator=(
++    PasswordsFromPackageResult&&) = default;
++PasswordsFromPackageResult::~PasswordsFromPackageResult() = default;
++
++PasswordsJson PasswordsToJson(const CollectedPasswords& passwords) {
++  PasswordsJson json;
++  // One allocation up front, so no half-written copy is left behind by a
++  // reallocation.
++  json.logins.reserve(Estimate(passwords));
++
++  json.logins += "{\"logins\":[";
++  bool first = true;
++  for (const LoginRecord& login : passwords.logins) {
++    if (!first) {
++      json.logins += ',';
++    }
++    first = false;
++    ObjectText object(json.logins);
++    object.Add("realm", login.signon_realm);
++    object.Add("url", login.url);
++    object.Add("username", login.username);
++    object.Add("password", login.password);
++    object.Add("note", login.note);
++    object.Add("created", TimeText(login.created));
++    object.Add("last_used", TimeText(login.last_used));
++    object.Add("changed", TimeText(login.last_changed));
++  }
++  json.logins += "]}";
++
++  json.never += "{\"sites\":[";
++  first = true;
++  for (const std::string& site : passwords.never) {
++    if (!first) {
++      json.never += ',';
++    }
++    first = false;
++    base::EscapeJSONString(site, /*put_in_quotes=*/true, &json.never);
++  }
++  json.never += "]}";
++
++  json.codes.reserve(Estimate(passwords));
++  json.codes += "{\"codes\":[";
++  first = true;
++  for (const CodeRecord& code : passwords.codes) {
++    if (!first) {
++      json.codes += ',';
++    }
++    first = false;
++    ObjectText object(json.codes);
++    object.Add("realm", code.signon_realm);
++    object.Add("username", code.username);
++    object.Add("otpauth", code.otpauth);
++    object.Add("created", TimeText(code.created));
++  }
++  json.codes += "]}";
++  return json;
++}
++
++std::optional<PasswordsFromPackageResult> PasswordsFromPackage(
++    const Package& package) {
++  std::optional<base::Value> logins =
++      ReadList(package, kPasswordsLogins, "logins");
++  std::optional<base::Value> never = ReadList(package, kPasswordsNever, "sites");
++  std::optional<base::Value> codes = ReadList(package, kPasswordsCodes, "codes");
++  if (!logins || !never || !codes) {
++    for (std::optional<base::Value>* list : {&logins, &never, &codes}) {
++      if (*list) {
++        WipeTree(**list);
++      }
++    }
++    return std::nullopt;
++  }
++
++  PasswordsFromPackageResult result;
++  for (base::Value& item : logins->GetList()) {
++    base::DictValue* dict = item.GetIfDict();
++    if (!dict || result.passwords.logins.size() >= kMaxRecords) {
++      ++result.skipped;
++      continue;
++    }
++    const std::string* realm = dict->FindString("realm");
++    const std::string* url = dict->FindString("url");
++    const std::string* username = dict->FindString("username");
++    const std::string* password = dict->FindString("password");
++    const std::string* note = dict->FindString("note");
++    if (!realm || !IsBackupRealm(*realm) || !FieldOk(url) ||
++        !FieldOk(username) || !FieldOk(password) || !FieldOk(note) ||
++        password->empty()) {
++      ++result.skipped;
++      continue;
++    }
++    LoginRecord login;
++    login.signon_realm = *realm;
++    login.url = GURL(*url).is_valid() ? *url : *realm;
++    login.username = base::UTF8ToUTF16(*username);
++    login.password = base::UTF8ToUTF16(*password);
++    login.note = base::UTF8ToUTF16(*note);
++    login.created = TimeFrom(dict->FindString("created"));
++    login.last_used = TimeFrom(dict->FindString("last_used"));
++    login.last_changed = TimeFrom(dict->FindString("changed"));
++    result.passwords.logins.push_back(std::move(login));
++  }
++
++  for (base::Value& item : never->GetList()) {
++    if (!item.is_string() || !IsBackupRealm(item.GetString()) ||
++        result.passwords.never.size() >= kMaxRecords) {
++      ++result.skipped;
++      continue;
++    }
++    result.passwords.never.push_back(item.GetString());
++  }
++
++  for (base::Value& item : codes->GetList()) {
++    base::DictValue* dict = item.GetIfDict();
++    if (!dict || result.passwords.codes.size() >= kMaxRecords) {
++      ++result.skipped;
++      continue;
++    }
++    const std::string* realm = dict->FindString("realm");
++    const std::string* username = dict->FindString("username");
++    const std::string* otpauth = dict->FindString("otpauth");
++    if (!realm || !IsBackupRealm(*realm) || !FieldOk(username) ||
++        !FieldOk(otpauth) || otpauth->empty()) {
++      ++result.skipped;
++      continue;
++    }
++    CodeRecord code;
++    code.signon_realm = *realm;
++    code.username = base::UTF8ToUTF16(*username);
++    code.otpauth = *otpauth;
++    code.created = TimeFrom(dict->FindString("created"));
++    result.passwords.codes.push_back(std::move(code));
++  }
++
++  WipeTree(*logins);
++  WipeTree(*codes);
++  return result;
++}
++
++}  // namespace bare::backup
+diff --git a/chrome/browser/bare/backup/backup_passwords.h b/chrome/browser/bare/backup/backup_passwords.h
+new file mode 100644
+index 00000000000..25e400bfa88
+--- /dev/null
++++ b/chrome/browser/bare/backup/backup_passwords.h
+@@ -0,0 +1,112 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_BARE_BACKUP_BACKUP_PASSWORDS_H_
++#define CHROME_BROWSER_BARE_BACKUP_BACKUP_PASSWORDS_H_
++
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "base/time/time.h"
++#include "chrome/browser/bare/backup/backup_package.h"
++
++// Saved passwords, the "Never save" list and 2FA codes in a full package:
++//
++//   passwords/logins.json  {"logins": [{"realm", "url", "username",
++//                           "password", "note", "created", "last_used",
++//                           "changed"}]}
++//   passwords/never.json   {"sites": ["https://example.com/"]}
++//   passwords/codes.json   {"codes": [{"realm", "username", "otpauth",
++//                           "created"}]}
++//
++// Times are microseconds since the Windows epoch, as decimal strings. A full
++// package is encrypted with the passphrase, a transfer travels inside TLS;
++// the JSON text and the records are wiped from memory after use.
++namespace bare::backup {
++
++inline constexpr char kSectionPasswords[] = "passwords";
++inline constexpr char kPasswordsLogins[] = "passwords/logins.json";
++inline constexpr char kPasswordsNever[] = "passwords/never.json";
++inline constexpr char kPasswordsCodes[] = "passwords/codes.json";
++
++struct LoginRecord {
++  LoginRecord();
++  LoginRecord(LoginRecord&&);
++  LoginRecord& operator=(LoginRecord&&);
++  ~LoginRecord();
++
++  std::string signon_realm;
++  std::string url;
++  std::u16string username;
++  std::u16string password;
++  std::u16string note;
++  base::Time created;
++  base::Time last_used;
++  base::Time last_changed;
++};
++
++struct CodeRecord {
++  CodeRecord();
++  CodeRecord(CodeRecord&&);
++  CodeRecord& operator=(CodeRecord&&);
++  ~CodeRecord();
++
++  std::string signon_realm;
++  std::u16string username;
++  // The key and its settings as an otpauth://totp/ link.
++  std::string otpauth;
++  base::Time created;
++};
++
++struct CollectedPasswords {
++  CollectedPasswords();
++  CollectedPasswords(CollectedPasswords&&);
++  CollectedPasswords& operator=(CollectedPasswords&&);
++  ~CollectedPasswords();
++
++  bool empty() const { return logins.empty() && never.empty() && codes.empty(); }
++
++  std::vector<LoginRecord> logins;
++  std::vector<std::string> never;
++  std::vector<CodeRecord> codes;
++};
++
++// The three entries' text. Wiped when it goes out of scope.
++struct PasswordsJson {
++  PasswordsJson();
++  PasswordsJson(PasswordsJson&&);
++  PasswordsJson& operator=(PasswordsJson&&);
++  ~PasswordsJson();
++
++  std::string logins;
++  std::string never;
++  std::string codes;
++};
++
++// An http or https signon realm ("https://example.com/"), the only kind a
++// package carries. The sender collects only these, so a Move's counts match.
++bool IsBackupRealm(const std::string& signon_realm);
++
++PasswordsJson PasswordsToJson(const CollectedPasswords& passwords);
++
++struct PasswordsFromPackageResult {
++  PasswordsFromPackageResult();
++  PasswordsFromPackageResult(PasswordsFromPackageResult&&);
++  PasswordsFromPackageResult& operator=(PasswordsFromPackageResult&&);
++  ~PasswordsFromPackageResult();
++
++  CollectedPasswords passwords;
++  // Records left out: no valid site, a field too long, or over the limit.
++  int skipped = 0;
++};
++
++// Reads the passwords section. nullopt when an entry is there but isn't
++// readable JSON of the right shape; a missing entry reads as empty.
++std::optional<PasswordsFromPackageResult> PasswordsFromPackage(
++    const Package& package);
++
++}  // namespace bare::backup
++
++#endif  // CHROME_BROWSER_BARE_BACKUP_BACKUP_PASSWORDS_H_
+diff --git a/chrome/browser/bare/backup/backup_passwords_unittest.cc b/chrome/browser/bare/backup/backup_passwords_unittest.cc
+new file mode 100644
+index 00000000000..a5801a2db36
+--- /dev/null
++++ b/chrome/browser/bare/backup/backup_passwords_unittest.cc
+@@ -0,0 +1,113 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/bare/backup/backup_passwords.h"
++
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace bare::backup {
++namespace {
++
++// Made-up logins and the RFC 6238 documentation key; nothing real.
++CollectedPasswords Sample() {
++  CollectedPasswords passwords;
++  LoginRecord login;
++  login.signon_realm = "https://example.com/";
++  login.url = "https://example.com/login";
++  login.username = u"fake-user";
++  login.password = u"not \"a\" real\\password";
++  login.note = u"line one\nline two";
++  login.created = base::Time::FromSecondsSinceUnixEpoch(1700000000);
++  login.last_changed = base::Time::FromSecondsSinceUnixEpoch(1700000500);
++  passwords.logins.push_back(std::move(login));
++  passwords.never.push_back("https://never.example/");
++  CodeRecord code;
++  code.signon_realm = "https://example.com/";
++  code.username = u"fake-user";
++  code.otpauth = "otpauth://totp/Example:fake-user?secret=JBSWY3DPEHPK3PXP";
++  code.created = base::Time::FromSecondsSinceUnixEpoch(1700000100);
++  passwords.codes.push_back(std::move(code));
++  return passwords;
++}
++
++Package ToPackage(const PasswordsJson& json) {
++  return {{kPasswordsLogins, json.logins},
++          {kPasswordsNever, json.never},
++          {kPasswordsCodes, json.codes}};
++}
++
++TEST(BackupPasswordsTest, RoundTrip) {
++  PasswordsJson json = PasswordsToJson(Sample());
++  auto read = PasswordsFromPackage(ToPackage(json));
++  ASSERT_TRUE(read.has_value());
++  EXPECT_EQ(read->skipped, 0);
++  ASSERT_EQ(read->passwords.logins.size(), 1u);
++  const LoginRecord& login = read->passwords.logins[0];
++  EXPECT_EQ(login.signon_realm, "https://example.com/");
++  EXPECT_EQ(login.url, "https://example.com/login");
++  EXPECT_EQ(login.username, u"fake-user");
++  EXPECT_EQ(login.password, u"not \"a\" real\\password");
++  EXPECT_EQ(login.note, u"line one\nline two");
++  EXPECT_EQ(login.created, base::Time::FromSecondsSinceUnixEpoch(1700000000));
++  EXPECT_EQ(login.last_changed,
++            base::Time::FromSecondsSinceUnixEpoch(1700000500));
++  ASSERT_EQ(read->passwords.never.size(), 1u);
++  EXPECT_EQ(read->passwords.never[0], "https://never.example/");
++  ASSERT_EQ(read->passwords.codes.size(), 1u);
++  EXPECT_EQ(read->passwords.codes[0].otpauth,
++            "otpauth://totp/Example:fake-user?secret=JBSWY3DPEHPK3PXP");
++  EXPECT_EQ(read->passwords.codes[0].created,
++            base::Time::FromSecondsSinceUnixEpoch(1700000100));
++}
++
++TEST(BackupPasswordsTest, MissingEntriesReadAsEmpty) {
++  auto read = PasswordsFromPackage(Package());
++  ASSERT_TRUE(read.has_value());
++  EXPECT_TRUE(read->passwords.empty());
++  EXPECT_EQ(read->skipped, 0);
++}
++
++TEST(BackupPasswordsTest, UnreadableEntryFails) {
++  Package package = {{kPasswordsLogins, "{\"logins\": [ not json"}};
++  EXPECT_FALSE(PasswordsFromPackage(package).has_value());
++  package = {{kPasswordsCodes, "{\"codes\": {}}"}};
++  EXPECT_FALSE(PasswordsFromPackage(package).has_value());
++}
++
++TEST(BackupPasswordsTest, BadRecordsAreSkippedAndCounted) {
++  Package package = {
++      {kPasswordsLogins,
++       "{\"logins\":["
++       "{\"realm\":\"https://ok.example/\",\"url\":\"https://ok.example/\","
++       "\"username\":\"u\",\"password\":\"p\",\"note\":\"\"},"
++       "{\"realm\":\"android://app/\",\"url\":\"\",\"username\":\"u\","
++       "\"password\":\"p\",\"note\":\"\"},"
++       "{\"realm\":\"https://ok.example/path\",\"url\":\"\",\"username\":\"u\","
++       "\"password\":\"p\",\"note\":\"\"},"
++       "{\"realm\":\"https://ok.example/\",\"url\":\"\",\"username\":\"u\","
++       "\"password\":\"\",\"note\":\"\"},"
++       "\"not an object\"]}"},
++      {kPasswordsNever, "{\"sites\":[\"https://n.example/\", 5, \"ftp://x/\"]}"},
++      {kPasswordsCodes,
++       "{\"codes\":[{\"realm\":\"https://ok.example/\",\"username\":\"u\","
++       "\"otpauth\":\"\"}]}"}};
++  auto read = PasswordsFromPackage(package);
++  ASSERT_TRUE(read.has_value());
++  EXPECT_EQ(read->passwords.logins.size(), 1u);
++  EXPECT_EQ(read->passwords.never.size(), 1u);
++  EXPECT_EQ(read->passwords.codes.size(), 0u);
++  EXPECT_EQ(read->skipped, 4 + 2 + 1);
++}
++
++TEST(BackupPasswordsTest, OnlyOriginRealmsAreBackupRealms) {
++  EXPECT_TRUE(IsBackupRealm("https://example.com/"));
++  EXPECT_TRUE(IsBackupRealm("http://example.com:8080/"));
++  EXPECT_FALSE(IsBackupRealm("https://example.com"));
++  EXPECT_FALSE(IsBackupRealm("https://example.com/login"));
++  EXPECT_FALSE(IsBackupRealm("android://hash@com.example/"));
++  EXPECT_FALSE(IsBackupRealm("https://user@example.com/"));
++}
++
++}  // namespace
++}  // namespace bare::backup
+diff --git a/chrome/browser/ui/android/BUILD.gn b/chrome/browser/ui/android/BUILD.gn
+index 52c64c584e8..2b88f033773 100644
+--- a/chrome/browser/ui/android/BUILD.gn
++++ b/chrome/browser/ui/android/BUILD.gn
+@@ -73,13 +73,20 @@ if (is_android) {
+       "bare_media_registry.cc",
+       "bare_media_registry.h",
+       "bare_backup_bridge.cc",
++      "bare_backup_passwords.cc",
++      "bare_backup_passwords.h",
+       "bare_code_fill.h",
+       "bare_codes_bridge.cc",
++      "bare_filling_watch.cc",
++      "bare_filling_watch.h",
+       "bare_message_card.cc",
+       "bare_message_card.h",
+       "bare_passwords_bridge.cc",
++      "bare_passwords_auth.cc",
+       "bare_passwords_csv.cc",
+       "bare_script_bridge.cc",
++      "bare_secret_operations.cc",
++      "bare_secret_operations.h",
+       "bare_ubo_update.cc",
+       "context_menu_helper.cc",
+       "context_menu_helper.h",
+@@ -91,6 +98,7 @@ if (is_android) {
+       "//chrome/android:chrome_jni_headers",
+       "//chrome/browser/bare/passwords",
+       "//chrome/common:mojo_bindings",
++      "//components/device_reauth",
+       "//components/embedder_support/android:context_menu",
+       "//components/history/core/browser",
+       "//components/password_manager/core/browser",
+@@ -98,6 +106,7 @@ if (is_android) {
+       "//components/password_manager/core/browser/import:csv",
+       "//components/viz/common",
+       "//content/public/browser",
++      "//crypto",
+       "//extensions/buildflags",
+       "//mojo/public/cpp/bindings",
+       "//net",
+diff --git a/chrome/browser/ui/android/bare_backup_bridge.cc b/chrome/browser/ui/android/bare_backup_bridge.cc
+index 7eaea9d43ff..108f850049c 100644
+--- a/chrome/browser/ui/android/bare_backup_bridge.cc
++++ b/chrome/browser/ui/android/bare_backup_bridge.cc
+@@ -41,11 +41,15 @@
+ #include "chrome/browser/bare/backup/backup_settings.h"
+ #include "chrome/browser/bare/backup/backup_state.h"
+ #include "chrome/browser/bare/backup/backup_transfer_code.h"
++#include "chrome/browser/bare/passwords_core/restore_policy.h"
++#include "chrome/browser/bare/passwords_core/secret_operations.h"
+ #include "chrome/browser/bookmarks/bookmark_model_factory.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+ #include "chrome/browser/history/history_service_factory.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/android/bare_backup_passwords.h"
++#include "chrome/browser/ui/android/bare_secret_operations.h"
+ #include "chrome/browser/reading_list/reading_list_model_factory.h"
+ #include "chrome/browser/search_engines/template_url_service_factory.h"
+ #include "components/history/core/browser/history_service.h"
+@@ -375,16 +379,124 @@ std::vector<uint8_t> EncryptOffThread(Kind kind,
+   return file.value_or(std::vector<uint8_t>());
+ }
+ 
++// The passwords' part of a full package.
++struct PasswordsPart {
++  PasswordsPart() = default;
++  PasswordsPart(PasswordsPart&&) = default;
++  PasswordsPart& operator=(PasswordsPart&&) = default;
++
++  CollectedPasswords passwords;
++  // Read for this package, under an operation the person authorized.
++  bool included = false;
++  // Not read, and the phone holds some: a Move must not offer to erase it.
++  bool left_behind = false;
++};
++
++using PasswordsNext =
++    base::OnceCallback<void(CollectedState, CollectedExtensions, PasswordsPart)>;
++
++// What the person authorized vault secrets for: nothing (operation 0), or one
++// operation bound to this profile and `binding`.
++struct PasswordsRequest {
++  bare_passwords::PackageOrigin origin;
++  bare_passwords::SecretOperationKind kind;
++  uint64_t operation = 0;
++  std::string binding;
++};
++
++// For a full package, the passwords if `request` authorizes them; CollectPasswords()
++// decides, and refuses an automatic backup or a missing, stale or
++// mismatched operation. A Move whose passwords are not authorized learns
++// whether any stay behind without reading them. Then runs `next`.
++void ThenPasswords(base::WeakPtr<Profile> profile,
++                   bool full,
++                   PasswordsRequest request,
++                   PasswordsNext next,
++                   CollectedState state,
++                   CollectedExtensions extensions) {
++  if (!full || !profile) {
++    std::move(next).Run(std::move(state), std::move(extensions),
++                        PasswordsPart());
++    return;
++  }
++  const bool for_transfer =
++      request.origin == bare_passwords::PackageOrigin::kDirectTransfer;
++  auto when_refused = base::BindOnce(
++      [](base::WeakPtr<Profile> profile, bool for_transfer, PasswordsNext next,
++         CollectedState state, CollectedExtensions extensions) {
++        if (!for_transfer || !profile) {
++          std::move(next).Run(std::move(state), std::move(extensions),
++                              PasswordsPart());
++          return;
++        }
++        VaultHoldsPackageData(
++            profile.get(),
++            base::BindOnce(
++                [](PasswordsNext next, CollectedState state,
++                   CollectedExtensions extensions, bool holds_data) {
++                  PasswordsPart part;
++                  part.left_behind = holds_data;
++                  std::move(next).Run(std::move(state), std::move(extensions),
++                                      std::move(part));
++                },
++                std::move(next), std::move(state), std::move(extensions)));
++      },
++      profile, for_transfer);
++  if (request.operation == 0) {
++    // Nothing was authorized: nothing is asked for.
++    std::move(when_refused)
++        .Run(std::move(next), std::move(state), std::move(extensions));
++    return;
++  }
++  CollectPasswords(
++      profile.get(), request.origin, request.operation, request.kind,
++      request.binding,
++      base::BindOnce(
++          [](decltype(when_refused) when_refused, PasswordsNext next,
++             CollectedState state, CollectedExtensions extensions,
++             std::optional<CollectedPasswords> passwords) {
++            if (!passwords) {
++              std::move(when_refused)
++                  .Run(std::move(next), std::move(state),
++                       std::move(extensions));
++              return;
++            }
++            PasswordsPart part;
++            part.passwords = std::move(*passwords);
++            part.included = true;
++            std::move(next).Run(std::move(state), std::move(extensions),
++                                std::move(part));
++          },
++          std::move(when_refused), std::move(next), std::move(state),
++          std::move(extensions)));
++}
++
++// True while the backup's operation may still hand out what it collected.
++bool MayReleaseBackup(Profile* profile, const PasswordsRequest& request) {
++  return bare_passwords::SecretOperations::Get().MayRelease(
++      request.operation, bare_passwords::SecretOperationKind::kBackupFile,
++      bare_passwords::SecretProfileId(profile), request.binding);
++}
++
+ void OnCollected(base::WeakPtr<Profile> profile,
+                  Kind kind,
+                  bool include_custom_dns,
++                 PasswordsRequest request,
+                  Description description,
+                  std::vector<uint8_t> secret,
+                  ScopedJavaGlobalRef<jobject> callback,
+                  CollectedState state,
+-                 CollectedExtensions extensions) {
++                 CollectedExtensions extensions,
++                 PasswordsPart passwords) {
+   JNIEnv* env = AttachCurrentThread();
+-  if (!profile) {
++  // Asked for and not read (refused, revoked, cancelled or expired), or no
++  // longer releasable: no file at all, rather than one without the passwords
++  // the person asked for.
++  if (!profile ||
++      (request.operation != 0 &&
++       (!passwords.included || !MayReleaseBackup(profile.get(), request)))) {
++    bare_passwords::SecretOperations::Get().Cancel(request.operation);
++    WipeSecret(secret);
+     Java_BareBackupBridge_onBytes(env, callback, std::vector<uint8_t>());
+     return;
+   }
+@@ -392,10 +504,15 @@ void OnCollected(base::WeakPtr<Profile> profile,
+   Sources sources = SourcesFor(profile.get(), &android);
+   sources.extensions = &extensions;
+   sources.state = &state;
++  if (passwords.included) {
++    sources.passwords = &passwords.passwords;
++  }
+   sources.settings_options.custom_dns_in_setup =
+       kind == Kind::kSetup && include_custom_dns;
+   std::optional<BuiltPackage> built = BuildPackage(kind, sources);
+   if (!built) {
++    bare_passwords::SecretOperations::Get().Cancel(request.operation);
++    WipeSecret(secret);
+     Java_BareBackupBridge_onBytes(env, callback, std::vector<uint8_t>());
+     return;
+   }
+@@ -407,11 +524,27 @@ void OnCollected(base::WeakPtr<Profile> profile,
+       base::BindOnce(&EncryptOffThread, kind, std::move(description),
+                      std::move(built->zip), std::move(secret)),
+       base::BindOnce(
+-          [](ScopedJavaGlobalRef<jobject> callback,
++          [](base::WeakPtr<Profile> profile, bool included,
++             PasswordsRequest request, ScopedJavaGlobalRef<jobject> callback,
+              std::vector<uint8_t> bytes) {
++            // The file carries the passwords: the operation must still be
++            // live right as it leaves native code.
++            if (included &&
++                (!profile || !MayReleaseBackup(profile.get(), request))) {
++              OPENSSL_cleanse(bytes.data(), bytes.size());
++              bytes.clear();
++            }
++            if (included) {
++              bare_passwords::SecretOperations::Get().Finish(
++                  request.operation);
++            } else {
++              bare_passwords::SecretOperations::Get().Cancel(
++                  request.operation);
++            }
+             Java_BareBackupBridge_onBytes(AttachCurrentThread(), callback,
+                                           bytes);
+           },
++          profile, passwords.included, std::move(request),
+           std::move(callback)));
+ }
+ 
+@@ -419,11 +552,22 @@ void OnCollected(base::WeakPtr<Profile> profile,
+ // backup file carries. It travels inside TLS, so it isn't encrypted again.
+ void OnCollectedForTransfer(base::WeakPtr<Profile> profile,
+                             Kind kind,
++                            PasswordsRequest request,
+                             ScopedJavaGlobalRef<jobject> callback,
+                             CollectedState state,
+-                            CollectedExtensions extensions) {
++                            CollectedExtensions extensions,
++                            PasswordsPart passwords) {
+   JNIEnv* env = AttachCurrentThread();
+-  if (!profile) {
++  // Carrying the passwords, the package leaves native code only while the
++  // operation is still live and bound to this receiving phone. Java checks
++  // again right before it leaves the phone, and finishes the operation then.
++  if (!profile ||
++      (request.operation != 0 && !passwords.included) ||
++      (passwords.included &&
++       !bare_passwords::SecretOperations::Get().MayRelease(
++           request.operation, bare_passwords::SecretOperationKind::kDirectSend,
++           bare_passwords::SecretProfileId(profile.get()), request.binding))) {
++    bare_passwords::SecretOperations::Get().Cancel(request.operation);
+     Java_BareBackupBridge_onTransferBuilt(env, callback, std::vector<uint8_t>(),
+                                           "{}");
+     return;
+@@ -432,8 +576,12 @@ void OnCollectedForTransfer(base::WeakPtr<Profile> profile,
+   Sources sources = SourcesFor(profile.get(), &android);
+   sources.extensions = &extensions;
+   sources.state = &state;
++  if (passwords.included) {
++    sources.passwords = &passwords.passwords;
++  }
+   std::optional<BuiltPackage> built = BuildPackage(kind, sources);
+   if (!built || built->zip.size() > kMaxBodySize) {
++    bare_passwords::SecretOperations::Get().Cancel(request.operation);
+     Java_BareBackupBridge_onTransferBuilt(env, callback, std::vector<uint8_t>(),
+                                           "{}");
+     return;
+@@ -455,6 +603,10 @@ void OnCollectedForTransfer(base::WeakPtr<Profile> profile,
+   }
+   expected.Set("extension_ids", std::move(with_files));
+   expected.Set("extensions_by_hand", std::move(by_hand));
++  // Passwords that weren't authorized stay on this phone, so a Move must not
++  // offer to erase it.
++  expected.Set("passwords_left_behind",
++               !passwords.included && passwords.left_behind);
+ 
+   std::vector<uint8_t> transfer;
+   transfer.reserve(built->zip.size() + 1);
+@@ -524,6 +676,11 @@ std::vector<uint8_t> EncryptWithStoredKeyOffThread(
+   return file.value_or(std::vector<uint8_t>());
+ }
+ 
++// Automatic backups never carry saved passwords, notes or 2FA keys: nobody is
++// there to agree or to pass a check, and Bare does not keep a way around that.
++// This path never calls CollectPasswords() (which would refuse
++// PackageOrigin::kAutomaticBackup anyway), so they are neither read nor
++// decrypted, and the package has no passwords section.
+ void OnCollectedForAuto(base::WeakPtr<Profile> profile,
+                         Description description,
+                         std::vector<uint8_t> stored,
+@@ -1102,6 +1259,62 @@ base::DictValue ReportJson(const RestoreReport& report,
+   return json;
+ }
+ 
++// Adds the passwords' part of the report and receipt, then answers Java.
++// `skipped` counts records the package had but this phone couldn't read.
++void FinishPasswords(ScopedJavaGlobalRef<jobject> callback,
++                     base::DictValue json,
++                     int skipped,
++                     uint64_t operation,
++                     bool not_confirmed,
++                     std::optional<PasswordsRestoreResult> result) {
++  if (operation != 0) {
++    bare_passwords::SecretOperations::Get().Finish(operation);
++  }
++  base::DictValue report;
++  base::DictValue* receipt = json.FindDict("receipt");
++  if (not_confirmed || (result && result->not_confirmed)) {
++    report.Set("not_confirmed", true);
++  }
++  if (result) {
++    report.Set("added", result->logins_added);
++    report.Set("updated", result->logins_updated);
++    report.Set("kept_here", result->logins_kept_here);
++    report.Set("present", result->logins_present);
++    report.Set("never_added", result->never_added);
++    report.Set("codes_added", result->codes_added);
++    report.Set("codes_kept_here", result->codes_kept_here);
++    report.Set("turned_on", result->turned_on);
++    base::ListValue conflicts;
++    for (const std::vector<std::string>& conflict : result->conflicts) {
++      conflicts.Append(base::DictValue()
++                           .Set("site", conflict[0])
++                           .Set("username", conflict[1])
++                           .Set("kept", conflict[2]));
++    }
++    report.Set("conflicts", std::move(conflicts));
++    skipped += result->codes_failed;
++    if (receipt) {
++      // A login or code that differs here did not arrive: this phone kept its
++      // own. Counting it would let a Move erase the other phone's copy.
++      receipt->Set("passwords",
++                   result->logins_added + result->logins_present);
++      receipt->Set("never_saved", result->never_added + result->never_present);
++      receipt->Set("codes", result->codes_added + result->codes_present);
++    }
++  } else if (receipt) {
++    receipt->Set("passwords", 0);
++    receipt->Set("never_saved", 0);
++    receipt->Set("codes", 0);
++  }
++  report.Set("skipped", skipped);
++  if (receipt) {
++    receipt->Set("passwords_skipped", skipped);
++  }
++  json.Set("passwords", std::move(report));
++  Java_BareBackupBridge_onJson(AttachCurrentThread(), callback,
++                               ToJson(base::Value(std::move(json))));
++}
++
+ }  // namespace
+ }  // namespace bare::backup
+ 
+@@ -1165,6 +1378,8 @@ static void JNI_BareBackupBridge_CreateBackup(
+     std::vector<uint8_t> secret,
+     jboolean secret_is_code,
+     jboolean include_custom_dns,
++    int64_t passwords_operation,
++    std::string destination,
+     std::string device_label,
+     std::string bare_version,
+     jint bare_version_code,
+@@ -1173,6 +1388,17 @@ static void JNI_BareBackupBridge_CreateBackup(
+     const JavaRef<jobject>& jcallback) {
+   ScopedJavaGlobalRef<jobject> callback(jcallback);
+   Profile* profile = Profile::FromJavaObject(jprofile);
++  // The passwords go in only under an operation authorized for this file:
++  // CollectPasswords() checks it against `destination`.
++  bare_backup::PasswordsRequest passwords;
++  passwords.origin = bare_passwords::PackageOrigin::kManualBackup;
++  passwords.kind = bare_passwords::SecretOperationKind::kBackupFile;
++  passwords.operation = full ? static_cast<uint64_t>(passwords_operation) : 0;
++  passwords.binding = destination;
++  if (!full) {
++    bare_passwords::SecretOperations::Get().Cancel(
++        static_cast<uint64_t>(passwords_operation));
++  }
+   // Signed-in sessions go in only under the number or a strong own
+   // passphrase. Java asks for that too; this is the backstop.
+   const bool cookies =
+@@ -1184,6 +1410,7 @@ static void JNI_BareBackupBridge_CreateBackup(
+       full ? bare_backup::SecretBytes(std::move(secret), secret_is_code)
+            : std::vector<uint8_t>();
+   if (!profile || (full && key_input.empty())) {
++    bare_passwords::SecretOperations::Get().Cancel(passwords.operation);
+     Java_BareBackupBridge_onBytes(env, callback, std::vector<uint8_t>());
+     return;
+   }
+@@ -1199,10 +1426,12 @@ static void JNI_BareBackupBridge_CreateBackup(
+       full ? bare_backup::Kind::kFull : bare_backup::Kind::kSetup;
+   bare_backup::CollectAll(
+       profile, full, std::move(tabs_json), cookies,
+-      base::BindOnce(&bare_backup::OnCollected, profile->GetWeakPtr(), kind,
+-                     static_cast<bool>(include_custom_dns),
+-                     std::move(description), std::move(key_input),
+-                     std::move(callback)));
++      base::BindOnce(
++          &bare_backup::ThenPasswords, profile->GetWeakPtr(), full, passwords,
++          base::BindOnce(&bare_backup::OnCollected, profile->GetWeakPtr(),
++                         kind, static_cast<bool>(include_custom_dns),
++                         passwords, std::move(description),
++                         std::move(key_input), std::move(callback))));
+ }
+ 
+ static void JNI_BareBackupBridge_BuildTransfer(
+@@ -1210,11 +1439,26 @@ static void JNI_BareBackupBridge_BuildTransfer(
+     const JavaRef<jobject>& jprofile,
+     jboolean full,
+     std::string tabs_json,
++    int64_t passwords_operation,
++    std::vector<uint8_t> receiver_certificate,
+     const JavaRef<jobject>& jcallback) {
+   ScopedJavaGlobalRef<jobject> callback(jcallback);
+   Profile* profile = Profile::FromJavaObject(jprofile);
++  // The passwords go only under an operation authorized for the phone whose
++  // certificate both people confirmed: the binding is computed here, from the
++  // certificate itself.
++  bare_backup::PasswordsRequest passwords;
++  passwords.origin = bare_passwords::PackageOrigin::kDirectTransfer;
++  passwords.kind = bare_passwords::SecretOperationKind::kDirectSend;
++  passwords.operation = full ? static_cast<uint64_t>(passwords_operation) : 0;
++  passwords.binding = bare_passwords::DirectPeerBinding(receiver_certificate);
++  if (!profile || !full) {
++    bare_passwords::SecretOperations::Get().Cancel(
++        static_cast<uint64_t>(passwords_operation));
++  }
+   if (!profile) {
+-    Java_BareBackupBridge_onBytes(env, callback, std::vector<uint8_t>());
++    Java_BareBackupBridge_onTransferBuilt(env, callback, std::vector<uint8_t>(),
++                                          "{}");
+     return;
+   }
+   const bare_backup::Kind kind =
+@@ -1223,8 +1467,11 @@ static void JNI_BareBackupBridge_BuildTransfer(
+   // the other phone chooses what to restore.
+   bare_backup::CollectAll(
+       profile, full, std::move(tabs_json), /*include_cookies=*/true,
+-      base::BindOnce(&bare_backup::OnCollectedForTransfer,
+-                     profile->GetWeakPtr(), kind, std::move(callback)));
++      base::BindOnce(
++          &bare_backup::ThenPasswords, profile->GetWeakPtr(), full, passwords,
++          base::BindOnce(&bare_backup::OnCollectedForTransfer,
++                         profile->GetWeakPtr(), kind, passwords,
++                         std::move(callback))));
+ }
+ 
+ static void JNI_BareBackupBridge_VerifyBackup(
+@@ -1315,6 +1562,7 @@ static void JNI_BareBackupBridge_Restore(
+     jboolean cookies,
+     jboolean custom_dns,
+     jboolean lower_protection,
++    jlong passwords_operation,
+     std::vector<std::string> approved_extensions,
+     std::u16string bookmark_folder_title,
+     const JavaRef<jobject>& jcallback) {
+@@ -1339,8 +1587,37 @@ static void JNI_BareBackupBridge_Restore(
+       bare_backup::SourcesFor(profile, &android), bookmark_folder_title);
+   base::DictValue json = bare_backup::ReportJson(report, android.changed());
+ 
+-  // History and cookies after the rest, then the extensions. Java reopens
+-  // the tabs last, from the checked list in the reply.
++  // Read now: the package can be closed before the stores answer.
++  bool passwords_offered = std::ranges::contains(
++      backup->summary().sections, bare_backup::kSectionPasswords);
++  // The passwords section is restored only under its own fresh check, made
++  // for this package. Java passes 0 when it wasn't chosen or the check
++  // failed; then nothing is read from the section.
++  const uint64_t operation = static_cast<uint64_t>(passwords_operation);
++  const std::string profile_id = bare_passwords::SecretProfileId(profile);
++  const std::string binding = bare_passwords::RestoreBinding(handle);
++  const bool authorized =
++      operation != 0 && passwords_offered &&
++      bare_passwords::SecretOperations::Get().StartCollection(
++          operation, bare_passwords::SecretOperationKind::kRestorePasswords,
++          profile_id, binding);
++  const bool not_confirmed = operation != 0 && passwords_offered && !authorized;
++  std::optional<bare_backup::PasswordsFromPackageResult> incoming;
++  if (authorized) {
++    incoming = bare_backup::PasswordsFromPackage(backup->package());
++  }
++  bool read_failed = authorized && !incoming;
++  // Asked again right before the first write.
++  base::RepeatingCallback<bool()> may_write = base::BindRepeating(
++      [](uint64_t operation, std::string profile_id, std::string binding) {
++        return bare_passwords::SecretOperations::Get().MayRelease(
++            operation, bare_passwords::SecretOperationKind::kRestorePasswords,
++            profile_id, binding);
++      },
++      operation, profile_id, binding);
++
++  // History and cookies after the rest, then the extensions, then the
++  // passwords. Java reopens the tabs last, from the checked list in the reply.
+   bare_backup::StateRestore::Start(
+       profile, backup->package(), backup->summary(), tabs, history, cookies,
+       std::move(json),
+@@ -1348,33 +1625,66 @@ static void JNI_BareBackupBridge_Restore(
+           [](base::WeakPtr<Profile> profile,
+              base::WeakPtr<bare_backup::OpenedBackup> backup,
+              std::vector<std::string> approved_extensions,
+-             ScopedJavaGlobalRef<jobject> callback, base::DictValue json) {
++             ScopedJavaGlobalRef<jobject> callback,
++             std::optional<bare_backup::PasswordsFromPackageResult> incoming,
++             bool read_failed, uint64_t operation, bool not_confirmed,
++             base::RepeatingCallback<bool()> may_write, base::DictValue json) {
+             if (!profile || !backup || !backup->opened()) {
+-              Java_BareBackupBridge_onJson(
+-                  AttachCurrentThread(), callback,
+-                  bare_backup::ToJson(base::Value(std::move(json))));
++              bare_backup::FinishPasswords(std::move(callback), std::move(json),
++                                           read_failed ? 1 : 0, operation,
++                                           not_confirmed, std::nullopt);
+               return;
+             }
+             bare_backup::InstallExtensions(
+                 profile.get(), backup->package(), backup->summary(),
+                 approved_extensions,
+                 base::BindOnce(
+-                    [](ScopedJavaGlobalRef<jobject> callback,
++                    [](base::WeakPtr<Profile> profile,
++                       ScopedJavaGlobalRef<jobject> callback,
+                        base::DictValue json,
++                       std::optional<bare_backup::PasswordsFromPackageResult>
++                           incoming,
++                       bool read_failed, uint64_t operation,
++                       bool not_confirmed,
++                       base::RepeatingCallback<bool()> may_write,
+                        bare_backup::ExtensionInstallResults results) {
+                       base::DictValue extensions;
+                       for (const auto& [id, error] : results) {
+                         extensions.Set(id, error);
+                       }
+                       json.Set("extensions", std::move(extensions));
+-                      Java_BareBackupBridge_onJson(
+-                          AttachCurrentThread(), callback,
+-                          bare_backup::ToJson(base::Value(std::move(json))));
++                      if (!incoming || !profile) {
++                        bare_backup::FinishPasswords(
++                            std::move(callback), std::move(json),
++                            read_failed ? 1 : 0, operation, not_confirmed,
++                            std::nullopt);
++                        return;
++                      }
++                      int skipped = incoming->skipped;
++                      bare_backup::RestorePasswords(
++                          profile.get(), std::move(incoming->passwords),
++                          std::move(may_write),
++                          base::BindOnce(
++                              [](ScopedJavaGlobalRef<jobject> callback,
++                                 base::DictValue json, int skipped,
++                                 uint64_t operation,
++                                 bare_backup::PasswordsRestoreResult result) {
++                                bare_backup::FinishPasswords(
++                                    std::move(callback), std::move(json),
++                                    skipped, operation,
++                                    /*not_confirmed=*/false, std::move(result));
++                              },
++                              std::move(callback), std::move(json), skipped,
++                              operation));
+                     },
+-                    std::move(callback), std::move(json)));
++                    profile, std::move(callback), std::move(json),
++                    std::move(incoming), read_failed, operation, not_confirmed,
++                    std::move(may_write)));
+           },
+           profile->GetWeakPtr(), backup->GetWeakPtr(),
+-          std::move(approved_extensions), std::move(callback)));
++          std::move(approved_extensions), std::move(callback),
++          std::move(incoming), read_failed, operation, not_confirmed,
++          std::move(may_write)));
+ }
+ 
+ static void JNI_BareBackupBridge_Close(JNIEnv* env, jlong handle) {
+diff --git a/chrome/browser/ui/android/bare_backup_passwords.cc b/chrome/browser/ui/android/bare_backup_passwords.cc
+new file mode 100644
+index 00000000000..ba8f2a0f937
+--- /dev/null
++++ b/chrome/browser/ui/android/bare_backup_passwords.cc
+@@ -0,0 +1,479 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/android/bare_backup_passwords.h"
++
++#include <openssl/mem.h>
++
++#include <map>
++#include <set>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/strings/utf_string_conversions.h"
++#include "chrome/browser/bare/passwords_core/restore_policy.h"
++#include "chrome/browser/bare/passwords/codes_store.h"
++#include "chrome/browser/bare/passwords/totp.h"
++#include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/android/bare_secret_operations.h"
++#include "components/keyed_service/core/service_access_type.h"
++#include "components/password_manager/core/browser/password_form.h"
++#include "components/password_manager/core/browser/password_store/password_form_converters.h"
++#include "components/password_manager/core/browser/password_store/password_store_consumer.h"
++#include "components/password_manager/core/browser/password_store/password_store_interface.h"
++#include "components/password_manager/core/browser/password_store/stored_credential.h"
++#include "components/password_manager/core/browser/password_string.h"
++#include "components/password_manager/core/common/bare_passwords_pref.h"
++#include "components/prefs/pref_service.h"
++#include "url/gurl.h"
++
++namespace bare::backup {
++
++namespace {
++
++using bare_passwords::CodeEntry;
++using bare_passwords::CodesStore;
++using bare_passwords::TotpParams;
++using password_manager::PasswordForm;
++using password_manager::PasswordStoreInterface;
++using password_manager::StoredCredential;
++
++using LoginKey = std::pair<std::string, std::u16string>;
++
++CodesStore* CodesFor(Profile* profile) {
++  return CodesStore::Get(profile->GetOriginalProfile()->GetPath());
++}
++
++scoped_refptr<PasswordStoreInterface> StoreFor(Profile* profile) {
++  return ProfilePasswordStoreFactory::GetForProfile(
++      profile->GetOriginalProfile(), ServiceAccessType::EXPLICIT_ACCESS);
++}
++
++void WipeParams(TotpParams& params) {
++  OPENSSL_cleanse(params.secret.data(), params.secret.size());
++}
++
++bool SameCode(const TotpParams& a, const TotpParams& b) {
++  return a.secret == b.secret && a.algorithm == b.algorithm &&
++         a.digits == b.digits && a.period == b.period;
++}
++
++base::Time OrNow(base::Time time) {
++  return time.is_null() ? base::Time::Now() : time;
++}
++
++class Collector : public password_manager::PasswordStoreConsumer {
++ public:
++  Collector(Profile* profile,
++            base::OnceCallback<void(CollectedPasswords)> done)
++      : profile_(profile), done_(std::move(done)) {}
++
++  void Start() {
++    scoped_refptr<PasswordStoreInterface> store = StoreFor(profile_);
++    if (!store) {
++      Finish();
++      return;
++    }
++    CodesFor(profile_)->GetAll(base::BindOnce(
++        &Collector::OnCodes, weak_factory_.GetWeakPtr(), store));
++  }
++
++ private:
++  void OnCodes(scoped_refptr<PasswordStoreInterface> store,
++               std::vector<CodeEntry> codes) {
++    for (CodeEntry& entry : codes) {
++      if (IsBackupRealm(entry.signon_realm)) {
++        CodeRecord code;
++        code.signon_realm = entry.signon_realm;
++        code.username = entry.username;
++        code.otpauth = bare_passwords::ToOtpauthUri(
++            entry.params, base::UTF16ToUTF8(entry.username));
++        code.created = entry.date_created;
++        collected_.codes.push_back(std::move(code));
++      }
++      WipeParams(entry.params);
++    }
++    store->GetAllLogins(weak_factory_.GetWeakPtr());
++  }
++
++  // PasswordStoreConsumer:
++  void OnGetPasswordStoreResultsOrErrorFrom(
++      PasswordStoreInterface* store,
++      base::expected<std::vector<StoredCredential>,
++                     password_manager::PasswordStoreBackendError> results)
++      override {
++    if (results.has_value()) {
++      for (const StoredCredential& saved : *results) {
++        if (saved.scheme != PasswordForm::Scheme::kHtml ||
++            !IsBackupRealm(saved.signon_realm)) {
++          continue;
++        }
++        if (saved.blocked_by_user) {
++          collected_.never.push_back(saved.signon_realm);
++          continue;
++        }
++        LoginRecord login;
++        login.signon_realm = saved.signon_realm;
++        login.url = saved.url.is_valid() ? saved.url.spec() : saved.signon_realm;
++        login.username = saved.username_value;
++        login.password = saved.password_value.value();
++        login.note = saved.GetPasswordNote();
++        login.created = saved.date_created;
++        login.last_used = saved.date_last_used;
++        login.last_changed = saved.date_password_modified.is_null()
++                                 ? saved.date_created
++                                 : saved.date_password_modified;
++        collected_.logins.push_back(std::move(login));
++      }
++    }
++    Finish();
++  }
++
++  void Finish() {
++    std::move(done_).Run(std::move(collected_));
++    delete this;
++  }
++
++  raw_ptr<Profile> profile_;
++  base::OnceCallback<void(CollectedPasswords)> done_;
++  CollectedPasswords collected_;
++  base::WeakPtrFactory<Collector> weak_factory_{this};
++};
++
++class Restorer : public password_manager::PasswordStoreConsumer {
++ public:
++  Restorer(Profile* profile,
++           CollectedPasswords incoming,
++           base::RepeatingCallback<bool()> may_write,
++           base::OnceCallback<void(PasswordsRestoreResult)> done)
++      : profile_(profile),
++        store_(StoreFor(profile)),
++        incoming_(std::move(incoming)),
++        may_write_(std::move(may_write)),
++        done_(std::move(done)) {}
++
++  void Start() {
++    if (!store_) {
++      result_.codes_failed = static_cast<int>(incoming_.codes.size());
++      Finish();
++      return;
++    }
++    CodesFor(profile_)->GetAll(
++        base::BindOnce(&Restorer::OnCodes, weak_factory_.GetWeakPtr()));
++  }
++
++ private:
++  struct HereCode {
++    TotpParams params;
++    base::Time created;
++  };
++
++  void OnCodes(std::vector<CodeEntry> codes) {
++    for (CodeEntry& entry : codes) {
++      here_codes_[{entry.signon_realm, entry.username}] = {
++          std::move(entry.params), entry.date_created};
++    }
++    store_->GetAllLogins(weak_factory_.GetWeakPtr());
++  }
++
++  // PasswordStoreConsumer:
++  void OnGetPasswordStoreResultsOrErrorFrom(
++      PasswordStoreInterface* store,
++      base::expected<std::vector<StoredCredential>,
++                     password_manager::PasswordStoreBackendError> results)
++      override {
++    std::map<LoginKey, const StoredCredential*> here;
++    std::set<std::string> never_here;
++    if (results.has_value()) {
++      for (const StoredCredential& saved : *results) {
++        if (saved.blocked_by_user) {
++          never_here.insert(saved.signon_realm);
++        } else {
++          here[{saved.signon_realm, saved.username_value}] = &saved;
++        }
++      }
++    }
++    // The check this restore was authorized with must still hold now, right
++    // before the first write.
++    if (!may_write_.Run()) {
++      result_.not_confirmed = true;
++      Finish();
++      return;
++    }
++    RestoreLogins(here);
++    RestoreNever(never_here);
++    RestoreCodes();
++    if (pending_puts_ == 0) {
++      Finish();
++    }
++  }
++
++  void RestoreLogins(const std::map<LoginKey, const StoredCredential*>& here) {
++    // One record per login: two in the package for the same site and
++    // username keep the more recently changed one.
++    std::map<LoginKey, LoginRecord*> newest;
++    for (LoginRecord& login : incoming_.logins) {
++      LoginRecord*& slot = newest[{login.signon_realm, login.username}];
++      if (!slot) {
++        slot = &login;
++        continue;
++      }
++      ++result_.logins_present;
++      if (login.last_changed > slot->last_changed) {
++        slot = &login;
++      }
++    }
++
++    for (auto& [key, login] : newest) {
++      auto found = here.find(key);
++      const bool saved_here = found != here.end();
++      const bool same =
++          saved_here && found->second->password_value.value() == login->password;
++      bare_passwords::RestoreAction action =
++          bare_passwords::DecideRestore(saved_here, same);
++      if (action == bare_passwords::RestoreAction::kAdd) {
++        StoredCredential added;
++        added.scheme = PasswordForm::Scheme::kHtml;
++        added.signon_realm = login->signon_realm;
++        added.url = GURL(login->url);
++        added.username_value = login->username;
++        added.password_value =
++            password_manager::PasswordString(std::u16string(login->password));
++        added.date_created = OrNow(login->created);
++        added.date_last_used = login->last_used;
++        added.date_password_modified = OrNow(login->last_changed);
++        added.type = PasswordForm::Type::kImported;
++        added.in_store = PasswordForm::Store::kProfileStore;
++        if (!login->note.empty()) {
++          added.SetPasswordNote(login->note);
++        }
++        store_->AddLogin(std::move(added));
++        ++result_.logins_added;
++        continue;
++      }
++      if (action == bare_passwords::RestoreAction::kAlreadyThere) {
++        ++result_.logins_present;
++        continue;
++      }
++      // A different password is saved here. Whatever the dates in the package
++      // say, it stays: a backup's maker can write any date. The report lists
++      // the login so the person can look at it.
++      ++result_.logins_kept_here;
++      result_.conflicts.push_back({std::string(GURL(login->signon_realm).host()),
++                                   base::UTF16ToUTF8(login->username), "here"});
++    }
++    if (result_.logins_added > 0) {
++      TurnOnIfUndecided();
++    }
++  }
++
++  void RestoreNever(std::set<std::string>& never_here) {
++    for (const std::string& site : incoming_.never) {
++      if (!never_here.insert(site).second) {
++        ++result_.never_present;
++        continue;
++      }
++      StoredCredential blocked;
++      blocked.scheme = PasswordForm::Scheme::kHtml;
++      blocked.signon_realm = site;
++      blocked.url = GURL(site);
++      blocked.blocked_by_user = true;
++      blocked.date_created = base::Time::Now();
++      blocked.in_store = PasswordForm::Store::kProfileStore;
++      store_->AddLogin(std::move(blocked));
++      ++result_.never_added;
++    }
++  }
++
++  void RestoreCodes() {
++    std::map<LoginKey, base::Time> seen;
++    for (CodeRecord& code : incoming_.codes) {
++      auto params = bare_passwords::ParseTotpInput(code.otpauth);
++      if (!params.has_value()) {
++        ++result_.codes_failed;
++        continue;
++      }
++      LoginKey key{code.signon_realm, code.username};
++      auto earlier = seen.find(key);
++      if (earlier != seen.end()) {
++        // A second code for the same login in the package.
++        ++result_.codes_present;
++        WipeParams(*params);
++        continue;
++      }
++      seen[key] = code.created;
++      auto found = here_codes_.find(key);
++      const bool saved_here = found != here_codes_.end();
++      bare_passwords::RestoreAction action = bare_passwords::DecideRestore(
++          saved_here, saved_here && SameCode(found->second.params, *params));
++      if (action == bare_passwords::RestoreAction::kAlreadyThere) {
++        ++result_.codes_present;
++        WipeParams(*params);
++        continue;
++      }
++      if (action == bare_passwords::RestoreAction::kConflictKeepHere) {
++        // Never replaced, as for passwords.
++        ++result_.codes_kept_here;
++        WipeParams(*params);
++        continue;
++      }
++      ++pending_puts_;
++      CodesFor(profile_)->Put(
++          code.signon_realm, code.username, *params,
++          base::BindOnce(&Restorer::OnPut, weak_factory_.GetWeakPtr()));
++      WipeParams(*params);
++    }
++  }
++
++  void OnPut(bool ok) {
++    if (ok) {
++      ++result_.codes_added;
++      TurnOnIfUndecided();
++    } else {
++      ++result_.codes_failed;
++    }
++    if (--pending_puts_ == 0) {
++      Finish();
++    }
++  }
++
++  void TurnOnIfUndecided() {
++    PrefService* prefs = profile_->GetOriginalProfile()->GetPrefs();
++    if (prefs->GetInteger(password_manager::prefs::kBarePasswordsState) ==
++        password_manager::prefs::kBarePasswordsUndecided) {
++      prefs->SetInteger(password_manager::prefs::kBarePasswordsState,
++                        password_manager::prefs::kBarePasswordsOn);
++      result_.turned_on = true;
++    }
++  }
++
++  void Finish() {
++    for (auto& [key, code] : here_codes_) {
++      WipeParams(code.params);
++    }
++    std::move(done_).Run(std::move(result_));
++    delete this;
++  }
++
++  raw_ptr<Profile> profile_;
++  scoped_refptr<PasswordStoreInterface> store_;
++  CollectedPasswords incoming_;
++  base::RepeatingCallback<bool()> may_write_;
++  base::OnceCallback<void(PasswordsRestoreResult)> done_;
++  std::map<LoginKey, HereCode> here_codes_;
++  int pending_puts_ = 0;
++  PasswordsRestoreResult result_;
++  base::WeakPtrFactory<Restorer> weak_factory_{this};
++};
++
++// See VaultHoldsPackageData().
++class Presence : public password_manager::PasswordStoreConsumer {
++ public:
++  Presence(Profile* profile, base::OnceCallback<void(bool)> done)
++      : profile_(profile), done_(std::move(done)) {}
++
++  void Start() {
++    CodesFor(profile_)->GetAllLogins(
++        base::BindOnce(&Presence::OnCodes, weak_factory_.GetWeakPtr()));
++  }
++
++ private:
++  void OnCodes(std::vector<std::pair<std::string, std::u16string>> logins) {
++    for (const auto& [realm, username] : logins) {
++      if (IsBackupRealm(realm)) {
++        Finish(true);
++        return;
++      }
++    }
++    scoped_refptr<PasswordStoreInterface> store = StoreFor(profile_);
++    if (!store) {
++      Finish(false);
++      return;
++    }
++    store->GetAllLogins(weak_factory_.GetWeakPtr());
++  }
++
++  // PasswordStoreConsumer:
++  void OnGetPasswordStoreResultsOrErrorFrom(
++      PasswordStoreInterface* store,
++      base::expected<std::vector<StoredCredential>,
++                     password_manager::PasswordStoreBackendError> results)
++      override {
++    if (!results.has_value()) {
++      // Can't tell: count it as there, so nothing is erased.
++      Finish(true);
++      return;
++    }
++    for (const StoredCredential& saved : *results) {
++      if (saved.scheme == PasswordForm::Scheme::kHtml &&
++          IsBackupRealm(saved.signon_realm)) {
++        Finish(true);
++        return;
++      }
++    }
++    Finish(false);
++  }
++
++  void Finish(bool holds_data) {
++    std::move(done_).Run(holds_data);
++    delete this;
++  }
++
++  raw_ptr<Profile> profile_;
++  base::OnceCallback<void(bool)> done_;
++  base::WeakPtrFactory<Presence> weak_factory_{this};
++};
++
++}  // namespace
++
++PasswordsRestoreResult::PasswordsRestoreResult() = default;
++PasswordsRestoreResult::PasswordsRestoreResult(PasswordsRestoreResult&&) =
++    default;
++PasswordsRestoreResult& PasswordsRestoreResult::operator=(
++    PasswordsRestoreResult&&) = default;
++PasswordsRestoreResult::~PasswordsRestoreResult() = default;
++
++void CollectPasswords(
++    Profile* profile,
++    bare_passwords::PackageOrigin origin,
++    uint64_t operation,
++    bare_passwords::SecretOperationKind kind,
++    const std::string& binding,
++    base::OnceCallback<void(std::optional<CollectedPasswords>)> done) {
++  if (!profile ||
++      !bare_passwords::SecretOperations::Get().MayCollectFor(
++          origin, operation, kind, bare_passwords::SecretProfileId(profile),
++          binding)) {
++    std::move(done).Run(std::nullopt);
++    return;
++  }
++  (new Collector(profile,
++                 base::BindOnce(
++                     [](base::OnceCallback<void(
++                            std::optional<CollectedPasswords>)> done,
++                        CollectedPasswords passwords) {
++                       std::move(done).Run(std::move(passwords));
++                     },
++                     std::move(done))))
++      ->Start();
++}
++
++void VaultHoldsPackageData(Profile* profile,
++                           base::OnceCallback<void(bool)> done) {
++  (new Presence(profile, std::move(done)))->Start();
++}
++
++void RestorePasswords(Profile* profile,
++                      CollectedPasswords passwords,
++                      base::RepeatingCallback<bool()> may_write,
++                      base::OnceCallback<void(PasswordsRestoreResult)> done) {
++  (new Restorer(profile, std::move(passwords), std::move(may_write),
++                std::move(done)))
++      ->Start();
++}
++
++}  // namespace bare::backup
+diff --git a/chrome/browser/ui/android/bare_backup_passwords.h b/chrome/browser/ui/android/bare_backup_passwords.h
+new file mode 100644
+index 00000000000..13ec9f2d862
+--- /dev/null
++++ b/chrome/browser/ui/android/bare_backup_passwords.h
+@@ -0,0 +1,85 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_ANDROID_BARE_BACKUP_PASSWORDS_H_
++#define CHROME_BROWSER_UI_ANDROID_BARE_BACKUP_PASSWORDS_H_
++
++#include <cstdint>
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "base/functional/callback_forward.h"
++#include "chrome/browser/bare/backup/backup_passwords.h"
++#include "chrome/browser/bare/passwords_core/secret_operations.h"
++
++class Profile;
++
++namespace bare::backup {
++
++// Reads every saved login, "Never save" site and 2FA code of the profile, keys
++// and passwords decrypted, for a full backup or a transfer. This is the only
++// code that reads them for a package, and it does so only for an operation the
++// person agreed to and passed a fresh screen lock check for, bound to this
++// profile and `binding` (the backup file, or the receiving phone): see
++// bare_passwords::SecretOperations. An automatic backup is always refused.
++// Refused, it reads nothing and `done` gets nullopt.
++void CollectPasswords(
++    Profile* profile,
++    bare_passwords::PackageOrigin origin,
++    uint64_t operation,
++    bare_passwords::SecretOperationKind kind,
++    const std::string& binding,
++    base::OnceCallback<void(std::optional<CollectedPasswords>)> done);
++
++// Whether the profile has anything a full package would carry: a login, a
++// "Never save" site or a 2FA code for an http or https site. Answers from the
++// codes store's key-free list and the login store's rows, which are checked
++// and dropped here: nothing is kept and nothing leaves. For a Move whose
++// passwords stay behind, so this phone isn't offered for erasing.
++void VaultHoldsPackageData(Profile* profile,
++                           base::OnceCallback<void(bool)> done);
++
++struct PasswordsRestoreResult {
++  PasswordsRestoreResult();
++  PasswordsRestoreResult(PasswordsRestoreResult&&);
++  PasswordsRestoreResult& operator=(PasswordsRestoreResult&&);
++  ~PasswordsRestoreResult();
++
++  int logins_added = 0;
++  // Same password already saved here.
++  int logins_present = 0;
++  // Never set any more: a restore doesn't replace a saved password.
++  int logins_updated = 0;
++  // Saved here with another password: this phone's is kept, never replaced.
++  int logins_kept_here = 0;
++  int never_added = 0;
++  int never_present = 0;
++  int codes_added = 0;
++  int codes_present = 0;
++  int codes_kept_here = 0;
++  // Codes the store couldn't take, or links it couldn't read.
++  int codes_failed = 0;
++  // {site, username, "backup" or "here"} for each login saved both places
++  // with different passwords.
++  std::vector<std::vector<std::string>> conflicts;
++  // Bare Passwords was undecided and is now on, since passwords came in.
++  bool turned_on = false;
++  // The restore's screen lock check had run out or was revoked when the
++  // passwords were about to be written: nothing was written.
++  bool not_confirmed = false;
++};
++
++// Merges `passwords` into the profile's stores. Each phone encrypts with its
++// own key, so everything is encrypted again as it's saved here.
++// `may_write` is asked right before anything is written; if it says no,
++// nothing is, and the result says so.
++void RestorePasswords(Profile* profile,
++                      CollectedPasswords passwords,
++                      base::RepeatingCallback<bool()> may_write,
++                      base::OnceCallback<void(PasswordsRestoreResult)> done);
++
++}  // namespace bare::backup
++
++#endif  // CHROME_BROWSER_UI_ANDROID_BARE_BACKUP_PASSWORDS_H_
+diff --git a/chrome/browser/ui/android/bare_secret_operations.cc b/chrome/browser/ui/android/bare_secret_operations.cc
+new file mode 100644
+index 00000000000..376865ad499
+--- /dev/null
++++ b/chrome/browser/ui/android/bare_secret_operations.cc
+@@ -0,0 +1,222 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// The screen lock check for operations that read every vault secret at once
++// (a backup file that carries the passwords, a Direct send) or destroy the
++// vault (the wipe, the erase after a Move). Native code shows the prompt and
++// decides: the permission is minted inside the success callback of a fresh
++// check made by SessionAuthenticator, never from a "yes" that Java reports. A
++// screen lock that is merely set up proves nothing and authorizes nothing.
++
++#include "chrome/browser/ui/android/bare_secret_operations.h"
++
++#include <map>
++#include <memory>
++#include <string>
++#include <utility>
++
++#include "base/android/callback_android.h"
++#include "base/android/jni_android.h"
++#include "base/android/jni_array.h"
++#include "base/android/jni_string.h"
++#include "base/android/scoped_java_ref.h"
++#include "base/callback_list.h"
++#include "base/files/file_path.h"
++#include "base/functional/bind.h"
++#include "base/no_destructor.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/task/sequenced_task_runner.h"
++#include "chrome/browser/bare/passwords_core/auth_session.h"
++#include "chrome/browser/bare/passwords_core/secret_operations.h"
++#include "chrome/browser/bare/passwords_core/session_authenticator.h"
++#include "chrome/browser/device_reauth/chrome_device_authenticator_factory.h"
++#include "chrome/browser/profiles/profile.h"
++#include "components/device_reauth/device_authenticator.h"
++#include "crypto/hash.h"
++
++// Must come after all headers that specialize FromJniType() / ToJniType().
++#include "chrome/android/chrome_jni_headers/BareSecretOperations_jni.h"
++
++using base::android::JavaRef;
++using base::android::ScopedJavaGlobalRef;
++using bare_passwords::SecretOperationKind;
++using bare_passwords::SecretOperations;
++
++namespace bare_passwords {
++
++std::string SecretProfileId(Profile* profile) {
++  return profile->GetOriginalProfile()->GetPath().AsUTF8Unsafe();
++}
++
++std::string DirectPeerBinding(base::span<const uint8_t> certificate) {
++  if (certificate.empty()) {
++    return std::string();
++  }
++  return "peer:" + base::HexEncode(crypto::hash::Sha256(certificate));
++}
++
++}  // namespace bare_passwords
++
++namespace {
++
++// One prompt on screen, for one operation.
++struct Prompt {
++  std::unique_ptr<bare_passwords::SessionAuthenticator> authenticator;
++  ScopedJavaGlobalRef<jobject> callback;
++};
++
++std::map<uint64_t, Prompt>& Prompts() {
++  static base::NoDestructor<std::map<uint64_t, Prompt>> prompts;
++  return *prompts;
++}
++
++// Java hears once per operation: its id when authorized, else 0. Always from a
++// fresh task, never inside the call or notification that decided it.
++void Answer(uint64_t operation, bool authorized) {
++  auto it = Prompts().find(operation);
++  if (it == Prompts().end()) {
++    return;
++  }
++  Prompt prompt = std::move(it->second);
++  Prompts().erase(it);
++  scoped_refptr<base::SequencedTaskRunner> runner =
++      base::SequencedTaskRunner::GetCurrentDefault();
++  // The authenticator may be the one calling: it goes after this task.
++  runner->DeleteSoon(FROM_HERE, std::move(prompt.authenticator));
++  runner->PostTask(
++      FROM_HERE,
++      base::BindOnce(
++          [](ScopedJavaGlobalRef<jobject> callback, int64_t result) {
++            base::android::RunLongCallbackAndroid(callback, result);
++          },
++          std::move(prompt.callback),
++          authorized ? static_cast<int64_t>(operation) : 0));
++}
++
++// Superseded, revoked, expired or cancelled: the prompt for it is dismissed
++// and Java hears 0.
++void OnCancelled(uint64_t operation) {
++  auto it = Prompts().find(operation);
++  if (it != Prompts().end() && it->second.authenticator) {
++    // Cancel() drops the authenticator's own callback, so Answer() is the only
++    // reply Java gets.
++    it->second.authenticator->Cancel();
++  }
++  Answer(operation, false);
++}
++
++void WatchCancellations() {
++  static base::NoDestructor<base::CallbackListSubscription> subscription(
++      SecretOperations::Get().AddCancelCallback(
++          base::BindRepeating(&OnCancelled)));
++}
++
++void OnChecked(uint64_t operation, bool success) {
++  // Runs inside SessionAuthenticator's success callback, where the grant of
++  // the fresh check that just completed is readable, and nowhere else.
++  if (!success || !SecretOperations::Get().AuthorizeFromCompletingCheck(
++                      operation)) {
++    // A refused authorization was already dropped and answered through
++    // OnCancelled(); this covers a "no".
++    SecretOperations::Get().Cancel(operation);
++    Answer(operation, false);
++    return;
++  }
++  Answer(operation, true);
++}
++
++bool KnownKind(int32_t kind) {
++  switch (static_cast<SecretOperationKind>(kind)) {
++    case SecretOperationKind::kBackupFile:
++    case SecretOperationKind::kDirectSend:
++    case SecretOperationKind::kVaultWipe:
++    case SecretOperationKind::kMoveErase:
++    case SecretOperationKind::kRestorePasswords:
++      return true;
++  }
++  return false;
++}
++
++}  // namespace
++
++// Starts `kind` for `binding` and asks for the screen lock. `callback` gets the
++// operation's id once the check passed, or 0. Any unfinished operation of the
++// same kind is superseded, and its prompt dismissed.
++static void JNI_BareSecretOperations_Authorize(
++    JNIEnv* env,
++    const JavaRef<jobject>& activity,
++    Profile* profile,
++    int32_t kind,
++    std::string binding,
++    const JavaRef<jobject>& callback) {
++  WatchCancellations();
++  ScopedJavaGlobalRef<jobject> java_callback(callback);
++  if (!profile || !KnownKind(kind) || binding.empty()) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(
++                       [](ScopedJavaGlobalRef<jobject> callback) {
++                         base::android::RunLongCallbackAndroid(callback, 0);
++                       },
++                       std::move(java_callback)));
++    return;
++  }
++  const uint64_t operation = SecretOperations::Get().Begin(
++      static_cast<SecretOperationKind>(kind),
++      bare_passwords::SecretProfileId(profile), binding);
++  // The system's own "still valid" window is off, so the system really
++  // prompts; SessionAuthenticator refuses a cached or synchronous "yes", and a
++  // phone with no screen lock.
++  device_reauth::DeviceAuthParams params(
++      base::Seconds(0), device_reauth::DeviceAuthSource::kPasswordManager);
++  Prompt& prompt = Prompts()[operation];
++  prompt.callback = std::move(java_callback);
++  prompt.authenticator = std::make_unique<bare_passwords::SessionAuthenticator>(
++      ChromeDeviceAuthenticatorFactory::GetForProfile(profile, activity,
++                                                      params),
++      bare_passwords::AuthSession::Get());
++  prompt.authenticator->AuthenticateWithMessage(
++      u"", base::BindOnce(&OnChecked, operation));
++}
++
++static std::string JNI_BareSecretOperations_DirectBinding(
++    JNIEnv* env,
++    std::vector<uint8_t> certificate) {
++  return bare_passwords::DirectPeerBinding(certificate);
++}
++
++// Right before a Direct package that carries the passwords leaves the phone.
++static jboolean JNI_BareSecretOperations_MayReleaseDirect(
++    JNIEnv* env,
++    int64_t operation,
++    Profile* profile,
++    std::vector<uint8_t> certificate) {
++  return profile &&
++         SecretOperations::Get().MayRelease(
++             static_cast<uint64_t>(operation),
++             SecretOperationKind::kDirectSend,
++             bare_passwords::SecretProfileId(profile),
++             bare_passwords::DirectPeerBinding(certificate));
++}
++
++// For the erase after a Move, which Android performs for Java: true, once,
++// right after a fresh check made for it.
++static jboolean JNI_BareSecretOperations_SpendErase(JNIEnv* env,
++                                                    int64_t operation,
++                                                    Profile* profile) {
++  return profile && SecretOperations::Get().Spend(
++                        static_cast<uint64_t>(operation),
++                        SecretOperationKind::kMoveErase,
++                        bare_passwords::SecretProfileId(profile),
++                        bare_passwords::kVaultBinding);
++}
++
++static void JNI_BareSecretOperations_Finish(JNIEnv* env, int64_t operation) {
++  SecretOperations::Get().Finish(static_cast<uint64_t>(operation));
++}
++
++static void JNI_BareSecretOperations_Cancel(JNIEnv* env, int64_t operation) {
++  SecretOperations::Get().Cancel(static_cast<uint64_t>(operation));
++}
++
++DEFINE_JNI(BareSecretOperations)
+diff --git a/chrome/browser/ui/android/bare_secret_operations.h b/chrome/browser/ui/android/bare_secret_operations.h
+new file mode 100644
+index 00000000000..93e3440858a
+--- /dev/null
++++ b/chrome/browser/ui/android/bare_secret_operations.h
+@@ -0,0 +1,31 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_ANDROID_BARE_SECRET_OPERATIONS_H_
++#define CHROME_BROWSER_UI_ANDROID_BARE_SECRET_OPERATIONS_H_
++
++#include <cstdint>
++#include <string>
++
++#include "base/containers/span.h"
++
++class Profile;
++
++namespace bare_passwords {
++
++// What a secret-bearing operation is bound to, so the code that asks for the
++// check and the code that reads or destroys agree on it.
++
++// The profile whose vault an operation reads or destroys.
++std::string SecretProfileId(Profile* profile);
++
++// A Direct send: the receiving phone, by its TLS certificate.
++std::string DirectPeerBinding(base::span<const uint8_t> certificate);
++
++// The vault wipe and the erase after a Move.
++inline constexpr char kVaultBinding[] = "vault";
++
++}  // namespace bare_passwords
++
++#endif  // CHROME_BROWSER_UI_ANDROID_BARE_SECRET_OPERATIONS_H_

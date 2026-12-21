@@ -1,22 +1,8 @@
-From e35cc3548793116c7c85f5fc621cd21838f61e8d Mon Sep 17 00:00:00 2001
-From: Bare <git@barebrowser.org>
-Date: Sun, 8 Nov 2026 06:57:27 +0000
-Subject: [PATCH] Patch 0000063
-
----
- chrome/android/java/res/values/ids.xml        |   1 +
- .../browser/bare/BareMediaRegistryBridge.java |  64 +++---
- .../contextmenu/ChromeContextMenuItem.java    |   8 +-
- .../ChromeContextMenuPopulator.java           |  72 ++++---
- .../browser/ui/android/bare_media_registry.cc | 194 ++++++++++++++----
- .../browser/ui/android/bare_media_registry.h  |  14 +-
- 6 files changed, 250 insertions(+), 103 deletions(-)
-
 diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
-index 5763bd9a825..b327b36641e 100644
+index 21db409287c..dc892427654 100644
 --- a/chrome/android/java/res/values/ids.xml
 +++ b/chrome/android/java/res/values/ids.xml
-@@ -165,6 +165,7 @@ found in the LICENSE file.
+@@ -168,6 +168,7 @@ found in the LICENSE file.
      <item type="id" name="contextmenu_download_video_frame" />
      <item type="id" name="contextmenu_picture_in_picture" />
      <item type="id" name="contextmenu_save_audio" />
@@ -127,12 +113,12 @@ index b20692d9531..df36b07240b 100644
      }
  }
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/contextmenu/ChromeContextMenuItem.java b/chrome/android/java/src/org/chromium/chrome/browser/contextmenu/ChromeContextMenuItem.java
-index 40184c49097..e77f18737cd 100644
+index 265cb0405ad..44661d728a6 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/contextmenu/ChromeContextMenuItem.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/contextmenu/ChromeContextMenuItem.java
-@@ -90,7 +90,8 @@ class ChromeContextMenuItem {
-         Item.ASK_GEMINI,
-         Item.ASK_GEMINI_IMAGE,
+@@ -92,7 +92,8 @@ class ChromeContextMenuItem {
+         Item.ASK_GOOGLE_ABOUT_PAGE,
+         Item.ASK_GOOGLE_ABOUT_IMAGE,
          Item.SAVE_AUDIO,
 -        Item.SAVE_DETECTED_VIDEO
 +        Item.SAVE_DETECTED_VIDEO,
@@ -140,27 +126,27 @@ index 40184c49097..e77f18737cd 100644
      })
      @Retention(RetentionPolicy.SOURCE)
      public @interface Item {
-@@ -164,8 +165,9 @@ class ChromeContextMenuItem {
+@@ -168,8 +169,9 @@ class ChromeContextMenuItem {
          // indexed by these values, so inserting in the middle renumbers the rest.
-         int SAVE_AUDIO = 55;
-         int SAVE_DETECTED_VIDEO = 56;
-+        int SAVE_DETECTED_AUDIO = 57;
+         int SAVE_AUDIO = 57;
+         int SAVE_DETECTED_VIDEO = 58;
++        int SAVE_DETECTED_AUDIO = 59;
          // ALWAYS UPDATE!
--        int NUM_ENTRIES = 57;
-+        int NUM_ENTRIES = 58;
+-        int NUM_ENTRIES = 59;
++        int NUM_ENTRIES = 60;
      }
  
      /** Mapping from {@link Item} to the ID found in the ids.xml. */
-@@ -227,6 +229,7 @@ class ChromeContextMenuItem {
-         R.id.contextmenu_ask_gemini_image, // Item.ASK_GEMINI_IMAGE
+@@ -233,6 +235,7 @@ class ChromeContextMenuItem {
+         R.id.contextmenu_ask_google_about_image, // Item.ASK_GOOGLE_ABOUT_IMAGE
          R.id.contextmenu_save_audio, // Item.SAVE_AUDIO
          R.id.contextmenu_save_detected_video, // Item.SAVE_DETECTED_VIDEO
 +        R.id.contextmenu_save_detected_audio, // Item.SAVE_DETECTED_AUDIO
      };
  
      /** Mapping from {@link Item} to the ID of the string that describes the action of the item. */
-@@ -288,6 +291,7 @@ class ChromeContextMenuItem {
-         R.string.glic_button_entrypoint_ask_gemini_label, // Item.ASK_GEMINI_IMAGE
+@@ -296,6 +299,7 @@ class ChromeContextMenuItem {
+         R.string.contextmenu_ask_google_about_image, // Item.ASK_GOOGLE_ABOUT_IMAGE
          R.string.contextmenu_save_audio, // Item.SAVE_AUDIO
          R.string.contextmenu_save_video, // Item.SAVE_DETECTED_VIDEO
 +        R.string.contextmenu_save_audio, // Item.SAVE_DETECTED_AUDIO
@@ -168,10 +154,10 @@ index 40184c49097..e77f18737cd 100644
  
      /**
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/contextmenu/ChromeContextMenuPopulator.java b/chrome/android/java/src/org/chromium/chrome/browser/contextmenu/ChromeContextMenuPopulator.java
-index cedcd6657d8..9dd7256c322 100644
+index 4c3866779f7..42dcdbf010f 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/contextmenu/ChromeContextMenuPopulator.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/contextmenu/ChromeContextMenuPopulator.java
-@@ -931,8 +931,8 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
+@@ -980,8 +980,8 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
          // the element points at a blob with no file behind it, and the real files were fetched
          // separately and never appear as anyone's src. Blink knows this and clears the save
          // flag, so upstream offers nothing at all here. BareMediaRegistry has been watching
@@ -182,7 +168,7 @@ index cedcd6657d8..9dd7256c322 100644
          //
          // The test is the ordinary item's own condition, negated, rather than a guess about
          // schemes: blob counts as downloadable, so checking the scheme would have matched
-@@ -942,15 +942,27 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
+@@ -991,15 +991,27 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
          if (mParams.isVideo()
                  && !upstreamOffersVideoDownload
                  && mMode != ContextMenuMode.THIN_WEB_VIEW
@@ -219,7 +205,7 @@ index cedcd6657d8..9dd7256c322 100644
          }
  
          if (mParams.getOpenedFromHighlight()) {
-@@ -1206,16 +1218,11 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
+@@ -1255,16 +1267,11 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
                  mNativeDelegate.startDownload(mParams.getSrcUrl(), /* isMedia= */ true);
              }
          } else if (itemId == R.id.contextmenu_save_detected_video) {
@@ -241,7 +227,7 @@ index cedcd6657d8..9dd7256c322 100644
          } else if (itemId == R.id.contextmenu_save_video) {
              recordContextMenuSelection(ContextMenuUma.Action.SAVE_VIDEO);
              if (mIsDownloadRestrictedByPolicy) {
-@@ -1919,9 +1926,26 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
+@@ -1991,9 +1998,26 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
                  && !LocaleManager.getInstance().needToCheckForSearchEnginePromo();
      }
  

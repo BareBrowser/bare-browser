@@ -1,36 +1,8 @@
-From 9971bf327aa4b4b6774cb98a5b9fb7578f1e25b7 Mon Sep 17 00:00:00 2001
-From: Bare <git@barebrowser.org>
-Date: Sun, 8 Nov 2026 07:13:07 +0000
-Subject: [PATCH] Patch 0000170
-
----
- chrome/android/chrome_java_resources.gni      |   1 +
- chrome/android/chrome_java_sources.gni        |   1 +
- .../res/xml/bare_extensions_preferences.xml   |  17 +++
- .../android/java/res/xml/main_preferences.xml |   5 +
- .../BareExtensionsSettingsFragment.java       |  66 ++++++++++
- chrome/browser/extensions/BUILD.gn            |   2 +
- .../bare_bundled_extension_recovery.cc        |  23 +++-
- .../extensions/bare_extension_importance.cc   | 114 ++++++++++++++++++
- .../extensions/bare_extension_importance.h    |  19 +++
- .../extensions/external_provider_impl.cc      |   2 +
- chrome/browser/prefs/browser_prefs.cc         |   1 +
- .../strings/android_chrome_strings.grd        |   9 ++
- chrome/common/pref_names.h                    |   7 ++
- .../recovery_policy.cc                        |   3 +-
- .../bare_bundled_extensions/recovery_policy.h |   4 +
- .../recovery_policy_unittest.cc               |  15 +++
- 16 files changed, 286 insertions(+), 3 deletions(-)
- create mode 100644 chrome/android/java/res/xml/bare_extensions_preferences.xml
- create mode 100644 chrome/android/java/src/org/chromium/chrome/browser/bare/settings/BareExtensionsSettingsFragment.java
- create mode 100644 chrome/browser/extensions/bare_extension_importance.cc
- create mode 100644 chrome/browser/extensions/bare_extension_importance.h
-
 diff --git a/chrome/android/chrome_java_resources.gni b/chrome/android/chrome_java_resources.gni
-index 155e3b37fa6..4621477abad 100644
+index 5d687ccddfa..593387caa75 100644
 --- a/chrome/android/chrome_java_resources.gni
 +++ b/chrome/android/chrome_java_resources.gni
-@@ -671,6 +671,7 @@ chrome_java_resources = [
+@@ -689,6 +689,7 @@ chrome_java_resources = [
    "java/res/xml/ad_services_config.xml",
    "java/res/xml/appearance_preferences.xml",
    "java/res/xml/bare_clear_on_exit_preferences.xml",
@@ -39,10 +11,10 @@ index 155e3b37fa6..4621477abad 100644
    "java/res/xml/bookmark_bar_preferences.xml",
    "java/res/xml/bookmark_widget_info.xml",
 diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
-index 6462f4abc5c..5a18604577f 100644
+index 33523ab3223..e584e95fb98 100644
 --- a/chrome/android/chrome_java_sources.gni
 +++ b/chrome/android/chrome_java_sources.gni
-@@ -242,6 +242,7 @@ chrome_java_sources = [
+@@ -241,6 +241,7 @@ chrome_java_sources = [
    "java/src/org/chromium/chrome/browser/bare/settings/BareToolbarActionUi.java",
    "java/src/org/chromium/chrome/browser/bare/settings/BareToolbarPreviewPreference.java",
    "java/src/org/chromium/chrome/browser/bare/settings/BareClearOnExitSettings.java",
@@ -74,10 +46,10 @@ index 00000000000..830c8280202
 +
 +</PreferenceScreen>
 diff --git a/chrome/android/java/res/xml/main_preferences.xml b/chrome/android/java/res/xml/main_preferences.xml
-index 7f8b9781d2f..5763b6762cb 100644
+index ad27ebf6024..9440981fe67 100644
 --- a/chrome/android/java/res/xml/main_preferences.xml
 +++ b/chrome/android/java/res/xml/main_preferences.xml
-@@ -96,6 +96,11 @@ found in the LICENSE file.
+@@ -73,6 +73,11 @@ found in the LICENSE file.
          android:key="appearance"
          android:order="23"
          android:title="@string/appearance_settings" />
@@ -162,10 +134,10 @@ index 00000000000..efaf9ed7b91
 +    }
 +}
 diff --git a/chrome/browser/extensions/BUILD.gn b/chrome/browser/extensions/BUILD.gn
-index 4fd9a608779..645bfdb668b 100644
+index b04b3cd6a2e..48487389d67 100644
 --- a/chrome/browser/extensions/BUILD.gn
 +++ b/chrome/browser/extensions/BUILD.gn
-@@ -362,6 +362,8 @@ source_set("extensions") {
+@@ -361,6 +361,8 @@ source_set("extensions") {
      "bare_bundled_extension_recovery.h",
      "bare_bundled_extensions_loader.cc",
      "bare_bundled_extensions_loader.h",
@@ -175,19 +147,69 @@ index 4fd9a608779..645bfdb668b 100644
      "external_provider_impl.h",
      "external_provider_manager.cc",
 diff --git a/chrome/browser/extensions/bare_bundled_extension_recovery.cc b/chrome/browser/extensions/bare_bundled_extension_recovery.cc
-index 07ef09b1813..0e7eb87c4f2 100644
+index 07ef09b1813..45aae91bddb 100644
 --- a/chrome/browser/extensions/bare_bundled_extension_recovery.cc
 +++ b/chrome/browser/extensions/bare_bundled_extension_recovery.cc
-@@ -17,6 +17,8 @@
+@@ -6,6 +6,7 @@
+ 
+ #include <map>
+ #include <memory>
++#include <array>
+ #include <set>
+ #include <utility>
+ 
+@@ -15,8 +16,20 @@
+ #include "base/memory/weak_ptr.h"
+ #include "base/scoped_observation.h"
  #include "base/task/single_thread_task_runner.h"
++#include "base/time/time.h"
  #include "chrome/browser/extensions/bare_bundled_extensions_loader.h"
++#include "chrome/browser/extensions/external_provider_manager.h"
++#include "chrome/browser/ui/android/tab_model/tab_model.h"
++#include "chrome/browser/ui/android/tab_model/tab_model_list.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/navigation_entry.h"
++#include "content/public/browser/reload_type.h"
++#include "content/public/browser/web_contents.h"
++#include "extensions/browser/extension_host.h"
++#include "extensions/browser/process_manager.h"
  #include "chrome/browser/profiles/profile.h"
 +#include "chrome/common/pref_names.h"
 +#include "components/prefs/pref_service.h"
  #include "components/bare_bundled_extensions/recovery_policy.h"
  #include "extensions/browser/extension_prefs.h"
  #include "extensions/browser/extension_registrar.h"
-@@ -50,7 +52,7 @@ class BundledExtensionRecovery : public ExtensionRegistryObserver {
+@@ -32,6 +45,20 @@ namespace extensions {
+ 
+ namespace {
+ 
++// uBlock Origin, the extension Bare ships. Same id as the loader's.
++constexpr char kWatchedExtensionId[] = "fkgkibajhfbepljeaefdnfnegdcjomkh";
++
++// Pages committed within this long of startup may have loaded before uBO's
++// listeners were in place.
++constexpr base::TimeDelta kEarlyPageWindow = base::Seconds(6);
++
++// When the startup watchdog looks at it. The first look is after the first page
++// has had a chance to load, so the check never delays startup; a slow phone gets
++// several more chances, further and further apart, and then it stops.
++constexpr std::array<base::TimeDelta, 6> kWatchdogDelays = {
++    base::Seconds(5), base::Seconds(15), base::Seconds(45),
++    base::Minutes(2), base::Minutes(5),  base::Minutes(10)};
++
+ // Lives as long as the profile's extension registry, then deletes itself.
+ class BundledExtensionRecovery : public ExtensionRegistryObserver {
+  public:
+@@ -39,6 +66,8 @@ class BundledExtensionRecovery : public ExtensionRegistryObserver {
+                            scoped_refptr<BareBundledExtensionsLoader> loader)
+       : profile_(profile), loader_(std::move(loader)) {
+     observation_.Observe(ExtensionRegistry::Get(profile_));
++    started_at_ = base::Time::Now();
++    ScheduleWatchdog(0);
+   }
+ 
+   BundledExtensionRecovery(const BundledExtensionRecovery&) = delete;
+@@ -50,7 +79,7 @@ class BundledExtensionRecovery : public ExtensionRegistryObserver {
    // ExtensionRegistryObserver:
    void OnExtensionLoaded(content::BrowserContext* browser_context,
                           const Extension* extension) override {
@@ -196,7 +218,7 @@ index 07ef09b1813..0e7eb87c4f2 100644
        BackoffFor(extension->id()).OnLoaded();
      }
    }
-@@ -61,7 +63,7 @@ class BundledExtensionRecovery : public ExtensionRegistryObserver {
+@@ -61,7 +90,7 @@ class BundledExtensionRecovery : public ExtensionRegistryObserver {
      // A disable, an update, a removal and a browser shutdown all arrive with
      // other reasons, or not at all.
      if (reason != UnloadedExtensionReason::TERMINATE ||
@@ -205,7 +227,7 @@ index 07ef09b1813..0e7eb87c4f2 100644
        return;
      }
      Schedule(extension->id());
-@@ -79,6 +81,21 @@ class BundledExtensionRecovery : public ExtensionRegistryObserver {
+@@ -79,6 +108,21 @@ class BundledExtensionRecovery : public ExtensionRegistryObserver {
             loader_->ClaimsExtension(extension.id());
    }
  
@@ -227,7 +249,106 @@ index 07ef09b1813..0e7eb87c4f2 100644
    bare_bundled_extensions::RecoveryBackoff& BackoffFor(const ExtensionId& id) {
      std::unique_ptr<bare_bundled_extensions::RecoveryBackoff>& backoff =
          backoff_[id];
-@@ -113,6 +130,8 @@ class BundledExtensionRecovery : public ExtensionRegistryObserver {
+@@ -104,6 +148,98 @@ class BundledExtensionRecovery : public ExtensionRegistryObserver {
+         delay);
+   }
+ 
++  void ScheduleWatchdog(size_t attempt) {
++    if (attempt >= kWatchdogDelays.size()) {
++      LOG(WARNING) << "Bare: " << kWatchedExtensionId
++                   << " is still not running; the startup watchdog gives up";
++      return;
++    }
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++        FROM_HERE,
++        base::BindOnce(&BundledExtensionRecovery::Watch,
++                       weak_factory_.GetWeakPtr(), attempt),
++        kWatchdogDelays[attempt]);
++  }
++
++  // Looks, in the background, for the bundled blocker running. Anything the
++  // user or Chromium decided -- disabled, removed, reloaded too often -- is left
++  // alone, as in Fire().
++  void Watch(size_t attempt) {
++    const ExtensionId id = kWatchedExtensionId;
++    if (!loader_->ClaimsExtension(id)) {
++      return;
++    }
++    ExtensionRegistry* registry = ExtensionRegistry::Get(profile_);
++    ExtensionPrefs* prefs = ExtensionPrefs::Get(profile_);
++    if (prefs->IsExternalExtensionUninstalled(id) ||
++        !prefs->GetDisableReasons(id).empty() ||
++        WarningService::Get(profile_)
++            ->GetWarningTypesAffectingExtension(id)
++            .contains(Warning::kReloadTooFrequent)) {
++      return;
++    }
++
++    if (registry->enabled_extensions().GetByID(id)) {
++      ExtensionHost* host =
++          ProcessManager::Get(profile_)->GetBackgroundHostForExtension(id);
++      if (host && host->has_loaded_once()) {
++        LOG(INFO) << "Bare: " << id << " is running (check " << attempt + 1
++                  << ")";
++        // A page that loaded in the first seconds can have beaten uBO's
++        // listeners even when uBO is up at this look; uBO then flags the page with
++        // a yellow badge until it is reloaded. Pages loaded later were filtered.
++        ReloadVisiblePage(watchdog_helped_ ? base::Time::Max()
++                                           : started_at_ + kEarlyPageWindow);
++        return;
++      }
++      watchdog_helped_ = true;
++      // A background page still starting is given time; one that is missing
++      // after the second look is started again.
++      if (!host && attempt >= 1) {
++        LOG(WARNING) << "Bare: " << id
++                     << " has no background page; reloading it (check "
++                     << attempt + 1 << ")";
++        ExtensionRegistrar::Get(profile_)->ReloadExtensionWithQuietFailure(id);
++      }
++    } else if (registry->terminated_extensions().GetByID(id)) {
++      watchdog_helped_ = true;
++      if (!pending_.contains(id)) {
++        LOG(WARNING) << "Bare: " << id << " is terminated; loading it (check "
++                     << attempt + 1 << ")";
++        Fire(id);
++      }
++    } else {
++      watchdog_helped_ = true;
++      LOG(WARNING) << "Bare: " << id
++                   << " is not loaded; asking the providers again (check "
++                   << attempt + 1 << ")";
++      ExternalProviderManager::Get(profile_)->CheckForExternalUpdates();
++    }
++    ScheduleWatchdog(attempt + 1);
++  }
++
++  // The page in front, once, so it is filtered from now on.
++  void ReloadVisiblePage(base::Time loaded_before) {
++    watchdog_helped_ = false;
++    TabModelList::ForEach(profile_, [loaded_before](TabModel* model) {
++      content::WebContents* contents = model->GetActiveWebContents();
++      if (!contents || !contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS()) {
++        return true;
++      }
++      content::NavigationEntry* entry =
++          contents->GetController().GetLastCommittedEntry();
++      // Never resubmit a form.
++      if (!entry || entry->GetHasPostData() ||
++          entry->GetTimestamp() >= loaded_before) {
++        return true;
++      }
++      LOG(INFO) << "Bare: reloading the page in front so uBO filters it";
++      contents->GetController().Reload(content::ReloadType::NORMAL,
++                                       /*check_for_repost=*/false);
++      return true;
++    });
++  }
++
+   void Fire(const ExtensionId& id) {
+     pending_.erase(id);
+     ExtensionRegistry* registry = ExtensionRegistry::Get(profile_);
+@@ -113,6 +249,8 @@ class BundledExtensionRecovery : public ExtensionRegistryObserver {
      bare_bundled_extensions::RecoveryFacts facts;
      facts.still_terminated = terminated != nullptr;
      facts.claimed_by_bare = terminated && IsClaimed(*terminated);
@@ -236,6 +357,16 @@ index 07ef09b1813..0e7eb87c4f2 100644
      facts.removed_by_user = prefs->IsExternalExtensionUninstalled(id);
      facts.has_disable_reasons = !prefs->GetDisableReasons(id).empty();
      facts.reload_too_frequent =
+@@ -131,6 +269,9 @@ class BundledExtensionRecovery : public ExtensionRegistryObserver {
+            std::unique_ptr<bare_bundled_extensions::RecoveryBackoff>>
+       backoff_;
+   std::set<ExtensionId> pending_;
++  // The watchdog found the extension not running at some look.
++  bool watchdog_helped_ = false;
++  base::Time started_at_;
+   base::ScopedObservation<ExtensionRegistry, ExtensionRegistryObserver>
+       observation_{this};
+   base::WeakPtrFactory<BundledExtensionRecovery> weak_factory_{this};
 diff --git a/chrome/browser/extensions/bare_extension_importance.cc b/chrome/browser/extensions/bare_extension_importance.cc
 new file mode 100644
 index 00000000000..96539af5a20
@@ -382,7 +513,7 @@ index 00000000000..20efe80c344
 +
 +#endif  // CHROME_BROWSER_EXTENSIONS_BARE_EXTENSION_IMPORTANCE_H_
 diff --git a/chrome/browser/extensions/external_provider_impl.cc b/chrome/browser/extensions/external_provider_impl.cc
-index 51e68bb369a..e526eddf26e 100644
+index f6ed1d54034..ec5a9443f66 100644
 --- a/chrome/browser/extensions/external_provider_impl.cc
 +++ b/chrome/browser/extensions/external_provider_impl.cc
 @@ -5,6 +5,7 @@
@@ -402,10 +533,10 @@ index 51e68bb369a..e526eddf26e 100644
  
  #if BUILDFLAG(ENABLE_EXTENSIONS)
 diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
-index ec2e8b962e8..ce848de2fab 100644
+index 7ea47de7485..37812c8979f 100644
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -2508,6 +2508,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+@@ -2633,6 +2633,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
    registry->RegisterBooleanPref(prefs::kViewSourceLineWrappingEnabled, false);
  #if BUILDFLAG(IS_ANDROID)
    registry->RegisterBooleanPref(prefs::kBackgroundMediaPlayback, false);
@@ -414,10 +545,10 @@ index ec2e8b962e8..ce848de2fab 100644
    registry->RegisterBooleanPref(prefs::kClearOnExitPending, false);
  #endif  // BUILDFLAG(IS_ANDROID)
 diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-index 3a32510ca00..cdc4d5d4fdd 100644
+index a5926a98dfe..ea1c246e022 100644
 --- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
 +++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-@@ -4405,6 +4405,15 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+@@ -4543,6 +4543,15 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
        <message name="IDS_BARE_TOOLBAR_SWIPE_VOLUME" desc="Option meaning dragging sideways along the toolbar changes media volume.">
          Volume
        </message>
@@ -434,10 +565,10 @@ index 3a32510ca00..cdc4d5d4fdd 100644
          Minimal address bar
        </message>
 diff --git a/chrome/common/pref_names.h b/chrome/common/pref_names.h
-index 603f6fd8616..0af38bba18f 100644
+index 69cbb4b65ce..1b5b63d0c40 100644
 --- a/chrome/common/pref_names.h
 +++ b/chrome/common/pref_names.h
-@@ -349,6 +349,13 @@ inline constexpr char kWebKitAmoledDarkBackgroundsEnabled[] =
+@@ -355,6 +355,13 @@ inline constexpr char kWebKitAmoledDarkBackgroundsEnabled[] =
  inline constexpr char kBackgroundMediaPlayback[] =
      "bare.background_media_playback";
  

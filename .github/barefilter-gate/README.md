@@ -32,7 +32,7 @@ The window starts at the **latest** of:
 - the moment the check first saw a commit that changes a rule line (including a commit that is later reverted);
 - any force-push, reopen or base-branch change.
 
-A rule line is a non-blank line of `BareFilter.txt` that doesn't start with `!`. Added, removed, edited, moved and whitespace-only changes to one all count. Comments, blank lines and other files don't.
+A rule line is a non-blank line of `BareFilter.txt` that doesn't start with `!`, or any line that starts with `!#`, because uBlock Origin reads lines such as `!#include` and `!#if` as preprocessor directives. A `!` line that holds a Unicode line or paragraph separator, or a carriage return anywhere but its very end, also counts, because uBlock Origin can start a new line there. Added, removed, edited, moved and whitespace-only changes to one all count. Comments, blank lines and other files don't.
 
 ## Times come from GitHub
 
@@ -41,7 +41,7 @@ The check never uses commit author or committer dates, which anyone can set. It 
 - GitHub's recorded event times for ready, draft, labels, force-pushes, reopening and base changes;
 - for commits, the time the check first saw them, taken from GitHub's own clock (the `Date` header of its API responses). A commit the check sees late is charged to the late sighting, so missing an event can only make the wait longer.
 
-The record of first sightings lives in the bot's comment. The gate uses the **oldest** comment written by `github-actions[bot]` that holds a record and ignores later ones; entries it can't read are dropped, so a commit then simply looks newer. If the record is missing, every commit is treated as first seen now. A record holding a time in the future makes the check fail closed, as does any event time in the future.
+The record of first sightings lives in the bot's comment. It holds only the commits the pull request had when the record was last saved, so it stays small however often the branch is force-pushed, and a commit the record has dropped counts as first seen again if it comes back. The gate uses the **oldest** comment written by `github-actions[bot]` that holds a record and ignores later ones; entries it can't read are dropped, so a commit then simply looks newer. If the record is missing, every commit is treated as first seen now. A record holding a time in the future makes the check fail closed, as does any event time in the future.
 
 As a second line of defence the check also reads the pull request's timeline, which lists commits in the order they arrived between events GitHub timestamps. A commit can't have arrived before the event listed just ahead of it, so that event's time is used as a floor for when the commit was seen. Floors only lengthen the wait.
 

@@ -15,10 +15,36 @@ index 1f2b73749c8..67a8c1f795a 100644
  
          @Override
 diff --git a/chrome/browser/language/android/java/src/org/chromium/chrome/browser/translate/TranslateSession.java b/chrome/browser/language/android/java/src/org/chromium/chrome/browser/translate/TranslateSession.java
-index 099552e844b..739d0b23521 100644
+index 099552e844b..1e4e9adc03d 100644
 --- a/chrome/browser/language/android/java/src/org/chromium/chrome/browser/translate/TranslateSession.java
 +++ b/chrome/browser/language/android/java/src/org/chromium/chrome/browser/translate/TranslateSession.java
-@@ -45,7 +45,9 @@ class TranslateSession implements TabObserver, UserData {
+@@ -4,6 +4,9 @@
+ 
+ package org.chromium.chrome.browser.translate;
+ 
++import android.os.Handler;
++import android.os.Looper;
++
+ import org.chromium.base.UserData;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.chrome.browser.tab.Tab;
+@@ -20,8 +23,15 @@ import org.chromium.url.GURL;
+ class TranslateSession implements TabObserver, UserData {
+     private static final Class<TranslateSession> USER_DATA_KEY = TranslateSession.class;
+ 
++    // After a page has loaded its language is detected within moments. The first request goes out
++    // a little after the load, and is repeated a few times if the page is still not translated.
++    private static final long[] RETRY_DELAYS_MS = {800, 2500, 5000};
++
+     private final Tab mTab;
+     private final String mSite;
++    private final Handler mHandler = new Handler(Looper.getMainLooper());
++    private int mAttempt;
++    private boolean mPageCommitted;
+ 
+     private TranslateSession(Tab tab) {
+         mTab = tab;
+@@ -45,10 +55,51 @@ class TranslateSession implements TabObserver, UserData {
              return;
          }
          if (!mSite.equals(siteOf(navigation.getUrl()))) {
@@ -27,4 +53,55 @@ index 099552e844b..739d0b23521 100644
 +            destroy();
              return;
          }
-         TranslateBridge.translateNow(tab);
+-        TranslateBridge.translateNow(tab);
++        // Not now: the language of this page is not known yet. After a reload the old one is
++        // still there, and a request sent at commit is lost and leaves the tab stuck on
++        // "translating". It is sent once the page has loaded instead.
++        cancelPending();
++        mPageCommitted = true;
++        mAttempt = 0;
++        if (tab.isLoading()) return;
++        scheduleAttempt();
++    }
++
++    @Override
++    public void onDidStartNavigationInPrimaryMainFrame(Tab tab, NavigationHandle navigation) {
++        if (!navigation.isSameDocument()) {
++            cancelPending();
++            mPageCommitted = false;
++        }
++    }
++
++    @Override
++    public void onPageLoadFinished(Tab tab, GURL url) {
++        if (!mPageCommitted || mAttempt > 0) return;
++        scheduleAttempt();
++    }
++
++    private void scheduleAttempt() {
++        if (mAttempt >= RETRY_DELAYS_MS.length) return;
++        cancelPending();
++        mHandler.postDelayed(this::attempt, RETRY_DELAYS_MS[mAttempt]);
++    }
++
++    private void attempt() {
++        if (mTab.isDestroyed() || mTab.getWebContents() == null) return;
++        mAttempt++;
++        if (TranslateBridge.isPageTranslated(mTab.getWebContents())) return;
++        TranslateBridge.translateNow(mTab);
++        scheduleAttempt();
++    }
++
++    private void cancelPending() {
++        mHandler.removeCallbacksAndMessages(null);
+     }
+ 
+     /** The site a page belongs to: its registrable domain, so subdomains are the same site. */
+@@ -65,6 +116,7 @@ class TranslateSession implements TabObserver, UserData {
+ 
+     @Override
+     public void destroy() {
++        cancelPending();
+         mTab.removeObserver(this);
+     }
+ }

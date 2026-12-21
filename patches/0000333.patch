@@ -293,18 +293,122 @@ index a9d5d0e968d..2300fc003fd 100644
              button(screen, R.string.bare_direct_decline, session::cancel);
              return;
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/backup/BareDirectSendFragment.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/backup/BareDirectSendFragment.java
-index 8b9a2bffcb2..95bfcf49f80 100644
+index 8b9a2bffcb2..c5bfbd30d1f 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/bare/backup/BareDirectSendFragment.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/backup/BareDirectSendFragment.java
-@@ -4,6 +4,7 @@
+@@ -4,6 +4,9 @@
  
  package org.chromium.chrome.browser.bare.backup;
  
++import android.app.Activity;
 +import android.app.ActivityManager;
++import android.app.AlertDialog;
  import android.content.Context;
  import android.os.Bundle;
  
-@@ -88,6 +89,18 @@ public class BareDirectSendFragment extends BareDirectFragment {
+@@ -12,6 +15,7 @@ import androidx.preference.PreferenceScreen;
+ 
+ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.R;
++import org.chromium.chrome.browser.bare.passwords.BareSecretOperations;
+ import org.chromium.components.browser_ui.settings.ChromeBasePreference;
+ 
+ import java.util.List;
+@@ -20,6 +24,8 @@ import java.util.List;
+ public class BareDirectSendFragment extends BareDirectFragment {
+     private BareScreenLock mScreenLock;
+     private BareDirectModePreference mModes;
++    private @Nullable AlertDialog mPasswordsDialog;
++    private boolean mAuthorizingPasswords;
+ 
+     @Override
+     public void onCreate(@Nullable Bundle savedInstanceState) {
+@@ -27,6 +33,84 @@ public class BareDirectSendFragment extends BareDirectFragment {
+         mScreenLock = new BareScreenLock(this);
+     }
+ 
++    @Override
++    public void onChanged() {
++        super.onChanged();
++        askAboutPasswords();
++    }
++
++    /**
++     * Both people confirmed the code: whether the passwords and 2FA codes go is asked now, and if
++     * they do, native code asks for the screen lock for this receiving phone only.
++     */
++    private void askAboutPasswords() {
++        BareDirectSession session = mSession;
++        Context context = getContext();
++        if (session == null
++                || context == null
++                || !session.isAwaitingPasswords()
++                || mPasswordsDialog != null
++                || mAuthorizingPasswords) {
++            return;
++        }
++        String other =
++                session.getPeerModel().isEmpty()
++                        ? context.getString(R.string.bare_direct_the_other_phone)
++                        : session.getPeerModel();
++        mPasswordsDialog =
++                BareBackupDialogs.builder(context)
++                        .setTitle(R.string.bare_direct_passwords_consent_title)
++                        .setMessage(
++                                context.getString(
++                                        R.string.bare_direct_passwords_consent_message, other))
++                        .setCancelable(false)
++                        .setNegativeButton(
++                                R.string.bare_backup_passwords_leave_out,
++                                (d, w) -> {
++                                    mPasswordsDialog = null;
++                                    session.leavePasswordsOut();
++                                })
++                        .setPositiveButton(
++                                R.string.bare_direct_passwords_send,
++                                (d, w) -> {
++                                    mPasswordsDialog = null;
++                                    authorizePasswords(session);
++                                })
++                        .show();
++    }
++
++    private void authorizePasswords(BareDirectSession session) {
++        byte[] certificate = session.getReceiverCertificate();
++        Activity activity = getActivity();
++        if (certificate == null || activity == null) {
++            session.passwordsNotConfirmed();
++            return;
++        }
++        mAuthorizingPasswords = true;
++        BareSecretOperations.authorize(
++                activity,
++                getProfile(),
++                BareSecretOperations.KIND_DIRECT_SEND,
++                BareSecretOperations.directBinding(certificate),
++                operation -> {
++                    mAuthorizingPasswords = false;
++                    if (operation == 0) {
++                        session.passwordsNotConfirmed();
++                    } else {
++                        session.sendPasswords(operation);
++                    }
++                });
++    }
++
++    @Override
++    public void onDestroy() {
++        if (mPasswordsDialog != null) {
++            mPasswordsDialog.dismiss();
++            mPasswordsDialog = null;
++        }
++        super.onDestroy();
++    }
++
+     @Override
+     protected int title() {
+         return R.string.bare_direct_send;
+@@ -88,6 +172,18 @@ public class BareDirectSendFragment extends BareDirectFragment {
                      null);
              return;
          }
@@ -323,7 +427,7 @@ index 8b9a2bffcb2..95bfcf49f80 100644
          if (session != null && session.getState() == BareDirectSession.State.SENT) {
              heading(
                      screen,
-@@ -124,6 +137,53 @@ public class BareDirectSendFragment extends BareDirectFragment {
+@@ -124,6 +220,71 @@ public class BareDirectSendFragment extends BareDirectFragment {
          }
      }
  
@@ -359,8 +463,26 @@ index 8b9a2bffcb2..95bfcf49f80 100644
 +                .setTitle(R.string.bare_direct_erase_confirm_title)
 +                .setMessage(R.string.bare_direct_erase_confirm)
 +                .setNegativeButton(android.R.string.cancel, null)
-+                .setPositiveButton(R.string.bare_direct_erase_button, (d, w) -> erase())
++                .setPositiveButton(R.string.bare_direct_erase_button, (d, w) -> checkErase())
 +                .show();
++    }
++
++    // Erasing takes the vault with it, so it needs its own screen lock check, made by native code.
++    private void checkErase() {
++        Activity activity = getActivity();
++        if (activity == null) return;
++        BareSecretOperations.authorize(
++                activity,
++                getProfile(),
++                BareSecretOperations.KIND_MOVE_ERASE,
++                BareSecretOperations.VAULT,
++                operation -> {
++                    if (operation != 0
++                            && getContext() != null
++                            && BareSecretOperations.spendErase(operation, getProfile())) {
++                        erase();
++                    }
++                });
 +    }
 +
 +    // Android removes all of Bare's data and stops it. The next launch is a fresh install.

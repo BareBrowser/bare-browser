@@ -1,0 +1,494 @@
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index bae710704b8..12415298bba 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -1315,6 +1315,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/suggestions/tile/TileGroupDelegateImpl.java",
+   "java/src/org/chromium/chrome/browser/suggestions/tile/TileInteractionDelegateImpl.java",
+   "java/src/org/chromium/chrome/browser/suggestions/tile/TileMovement.java",
++  "java/src/org/chromium/chrome/browser/suggestions/tile/BareTileIcons.java",
+   "java/src/org/chromium/chrome/browser/suggestions/tile/TileRenderer.java",
+   "java/src/org/chromium/chrome/browser/suggestions/tile/TileUtils.java",
+   "java/src/org/chromium/chrome/browser/suggestions/tile/TilesLinearLayout.java",
+diff --git a/chrome/android/java/res/layout/custom_tile_edit_layout.xml b/chrome/android/java/res/layout/custom_tile_edit_layout.xml
+index e56cfcbd37c..191f0e558fc 100644
+--- a/chrome/android/java/res/layout/custom_tile_edit_layout.xml
++++ b/chrome/android/java/res/layout/custom_tile_edit_layout.xml
+@@ -24,6 +24,51 @@ found in the LICENSE file.
+             android:layout_gravity="center_horizontal"
+             android:orientation="vertical">
+ 
++            <LinearLayout
++                android:id="@+id/icon_row"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:layout_marginBottom="12dp"
++                android:gravity="center_vertical"
++                android:orientation="horizontal"
++                android:visibility="gone">
++
++                <ImageView
++                    android:id="@+id/icon_preview"
++                    android:layout_width="64dp"
++                    android:layout_height="64dp"
++                    android:scaleType="fitCenter"
++                    android:importantForAccessibility="no" />
++
++                <LinearLayout
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:layout_marginStart="16dp"
++                    android:orientation="vertical">
++
++                    <TextView
++                        android:id="@+id/icon_change"
++                        android:layout_width="wrap_content"
++                        android:layout_height="48dp"
++                        android:gravity="center_vertical"
++                        android:text="@string/bare_tile_icon_change"
++                        android:textAppearance="@style/TextAppearance.TextMedium.Accent1"
++                        android:clickable="true"
++                        android:focusable="true" />
++
++                    <TextView
++                        android:id="@+id/icon_reset"
++                        android:layout_width="wrap_content"
++                        android:layout_height="48dp"
++                        android:gravity="center_vertical"
++                        android:text="@string/bare_tile_icon_reset"
++                        android:textAppearance="@style/TextAppearance.TextMedium.Accent1"
++                        android:clickable="true"
++                        android:focusable="true"
++                        android:visibility="gone" />
++                </LinearLayout>
++            </LinearLayout>
++
+             <com.google.android.material.textfield.TextInputLayout
+                 android:labelFor="@+id/name_field"
+                 android:layout_height="wrap_content"
+diff --git a/chrome/android/java/res_chromium_base/values/channel_constants.xml b/chrome/android/java/res_chromium_base/values/channel_constants.xml
+index 2aacced04d3..6eb5887a732 100644
+--- a/chrome/android/java/res_chromium_base/values/channel_constants.xml
++++ b/chrome/android/java/res_chromium_base/values/channel_constants.xml
+@@ -203,6 +203,10 @@ found in the LICENSE file.
+     <string name="bare_startup_page">Opening your page</string>
+     <string name="bare_tab_style_title">Tab style</string>
+     <string name="bare_tab_style_summary">Applies on wide screens. Phones always use vertical tabs.</string>
++    <string name="bare_tile_icon_change">Change icon</string>
++    <string name="bare_tile_icon_reset">Use the site\'s icon</string>
++    <string name="bare_tile_icon_too_big">That picture is too big. Choose one under 5 MB.</string>
++    <string name="bare_tile_icon_bad">That picture couldn\'t be used.</string>
+     <string name="bare_tab_style_unfold">Unfold your phone to use this.</string>
+     <string name="bare_tab_style_strip">Tab strip</string>
+     <string name="bare_tab_style_vertical">Vertical tabs</string>
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/BareTileIcons.java b/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/BareTileIcons.java
+new file mode 100644
+index 00000000000..3ccc81aa769
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/BareTileIcons.java
+@@ -0,0 +1,182 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.suggestions.tile;
++
++import android.content.ContentResolver;
++import android.content.Context;
++import android.database.Cursor;
++import android.graphics.Bitmap;
++import android.graphics.BitmapFactory;
++import android.net.Uri;
++import android.provider.OpenableColumns;
++
++import org.chromium.base.Log;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.url.GURL;
++
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.IOException;
++import java.io.InputStream;
++import java.security.MessageDigest;
++import java.util.HashMap;
++import java.util.Map;
++
++/**
++ * Icons people picked for their own shortcuts. One small square PNG per site, kept in the app's
++ * private files and never uploaded anywhere.
++ *
++ * <p>A picture is limited twice. The file may not be over {@link #MAX_SOURCE_BYTES}, and it may not
++ * hold more than {@link #MAX_SOURCE_PIXELS} pixels, which keeps a small but huge-dimension file
++ * from filling memory. What is stored is always {@link #OUT_SIZE} pixels square, a few tens of
++ * kilobytes.
++ */
++@NullMarked
++public final class BareTileIcons {
++    private static final String TAG = "BareTileIcons";
++    private static final String DIR = "bare_tile_icons";
++
++    public static final long MAX_SOURCE_BYTES = 5L * 1024 * 1024;
++    static final long MAX_SOURCE_PIXELS = 40_000_000L;
++    static final int OUT_SIZE = 192;
++
++    /** What happened to a picture the person chose. */
++    public enum Result {
++        OK,
++        TOO_BIG,
++        UNREADABLE
++    }
++
++    private static final Map<String, Bitmap> sCache = new HashMap<>();
++    private static @Nullable Runnable sListener;
++
++    private BareTileIcons() {}
++
++    /** Called after an icon is saved or reset, so open tiles can redraw. */
++    public static void setChangeListener(@Nullable Runnable listener) {
++        sListener = listener;
++    }
++
++    /** The icon the person chose for this site, or null. */
++    public static @Nullable Bitmap get(Context context, GURL url) {
++        String key = keyFor(url);
++        if (key == null) return null;
++        synchronized (sCache) {
++            Bitmap cached = sCache.get(key);
++            if (cached != null) return cached;
++        }
++        File file = new File(new File(context.getFilesDir(), DIR), key + ".png");
++        if (!file.isFile()) return null;
++        Bitmap bitmap = BitmapFactory.decodeFile(file.getPath());
++        if (bitmap != null) {
++            synchronized (sCache) {
++                sCache.put(key, bitmap);
++            }
++        }
++        return bitmap;
++    }
++
++    public static boolean has(Context context, GURL url) {
++        return get(context, url) != null;
++    }
++
++    /** Reads, checks, shrinks and stores a picture. Blocks: call off the UI thread. */
++    public static Result save(Context context, GURL url, Uri source) {
++        String key = keyFor(url);
++        if (key == null) return Result.UNREADABLE;
++        ContentResolver resolver = context.getContentResolver();
++        try {
++            long size = -1;
++            try (Cursor cursor =
++                    resolver.query(source, new String[] {OpenableColumns.SIZE}, null, null, null)) {
++                if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
++                    size = cursor.getLong(0);
++                }
++            }
++            if (size > MAX_SOURCE_BYTES) return Result.TOO_BIG;
++
++            BitmapFactory.Options bounds = new BitmapFactory.Options();
++            bounds.inJustDecodeBounds = true;
++            try (InputStream in = resolver.openInputStream(source)) {
++                if (in == null) return Result.UNREADABLE;
++                BitmapFactory.decodeStream(in, null, bounds);
++            }
++            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return Result.UNREADABLE;
++            if ((long) bounds.outWidth * bounds.outHeight > MAX_SOURCE_PIXELS) {
++                return Result.TOO_BIG;
++            }
++
++            int sample = 1;
++            while (Math.min(bounds.outWidth, bounds.outHeight) / (sample * 2) >= OUT_SIZE) {
++                sample *= 2;
++            }
++            BitmapFactory.Options options = new BitmapFactory.Options();
++            options.inSampleSize = sample;
++            Bitmap decoded;
++            try (InputStream in = resolver.openInputStream(source)) {
++                if (in == null) return Result.UNREADABLE;
++                decoded = BitmapFactory.decodeStream(in, null, options);
++            }
++            if (decoded == null) return Result.UNREADABLE;
++
++            int side = Math.min(decoded.getWidth(), decoded.getHeight());
++            Bitmap square =
++                    Bitmap.createBitmap(
++                            decoded,
++                            (decoded.getWidth() - side) / 2,
++                            (decoded.getHeight() - side) / 2,
++                            side,
++                            side);
++            Bitmap out = Bitmap.createScaledBitmap(square, OUT_SIZE, OUT_SIZE, true);
++
++            File dir = new File(context.getFilesDir(), DIR);
++            if (!dir.isDirectory() && !dir.mkdirs()) return Result.UNREADABLE;
++            File temp = new File(dir, key + ".tmp");
++            try (FileOutputStream stream = new FileOutputStream(temp)) {
++                if (!out.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
++                    return Result.UNREADABLE;
++                }
++            }
++            if (!temp.renameTo(new File(dir, key + ".png"))) return Result.UNREADABLE;
++            synchronized (sCache) {
++                sCache.put(key, out);
++            }
++            return Result.OK;
++        } catch (IOException | RuntimeException | OutOfMemoryError e) {
++            Log.w(TAG, "Could not use the picture: %s", e.toString());
++            return Result.UNREADABLE;
++        }
++    }
++
++    public static void remove(Context context, GURL url) {
++        String key = keyFor(url);
++        if (key == null) return;
++        synchronized (sCache) {
++            sCache.remove(key);
++        }
++        new File(new File(context.getFilesDir(), DIR), key + ".png").delete();
++    }
++
++    /** Tells whoever is showing tiles that an icon changed. */
++    public static void notifyChanged() {
++        Runnable listener = sListener;
++        if (listener != null) listener.run();
++    }
++
++    private static @Nullable String keyFor(GURL url) {
++        String host = url.getHost();
++        if (host.isEmpty()) return null;
++        if (host.startsWith("www.")) host = host.substring(4);
++        try {
++            byte[] digest = MessageDigest.getInstance("SHA-256").digest(host.getBytes("UTF-8"));
++            StringBuilder hex = new StringBuilder();
++            for (int i = 0; i < 8; i++) hex.append(String.format("%02x", digest[i]));
++            return hex.toString();
++        } catch (Exception e) {
++            return null;
++        }
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/TileGroup.java b/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/TileGroup.java
+index b37fd675039..02f19c67197 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/TileGroup.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/TileGroup.java
+@@ -869,6 +869,8 @@ public class TileGroup implements MostVisitedSites.Observer {
+ 
+             CustomTileEditCoordinator customTileEditCoordinator =
+                     mTileGroupDelegate.createCustomTileEditCoordinator(tile);
++            // A picture picked in the dialog redraws this tile at once.
++            BareTileIcons.setChangeListener(() -> onIconMadeAvailable(tile.getUrl()));
+             customTileEditCoordinator.show(
+                     (String name, GURL url) -> {
+                         return assignCustomLinkAndUpdateOnSuccess(tile.getUrl(), name, url);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/TileRenderer.java b/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/TileRenderer.java
+index 2d0a31ea84a..f7a1f03817a 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/TileRenderer.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/TileRenderer.java
+@@ -465,6 +465,14 @@ public class TileRenderer {
+         } else if (tile.isAiMode()) {
+             setTileIconFromDrawableAsync(
+                     tile, setupDelegate, setupDelegate.getAiModeTileIconDrawable());
++        } else if (BareTileIcons.has(mContext, tile.getUrl())) {
++            // The picture the person chose for this shortcut wins over the site's own icon.
++            new LargeIconCallbackImpl(tile, setupDelegate.createIconLoadCallback(tile))
++                    .onLargeIconAvailable(
++                            BareTileIcons.get(mContext, tile.getUrl()),
++                            /* fallbackColor= */ 0,
++                            /* isFallbackColorDefault= */ false,
++                            IconType.INVALID);
+         } else if (mImageFetcher != null) {
+             mImageFetcher.makeLargeIconRequest(
+                     tile.getUrl(),
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/tile_edit_dialog/CustomTileEditDelegates.java b/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/tile_edit_dialog/CustomTileEditDelegates.java
+index 3af3c5219a5..951d7b10f41 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/tile_edit_dialog/CustomTileEditDelegates.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/tile_edit_dialog/CustomTileEditDelegates.java
+@@ -4,9 +4,12 @@
+ 
+ package org.chromium.chrome.browser.suggestions.tile.tile_edit_dialog;
+ 
++import android.graphics.drawable.Drawable;
++
+ import androidx.annotation.IntDef;
+ 
+ import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
+ import org.chromium.url.GURL;
+ 
+ import java.lang.annotation.ElementType;
+@@ -80,6 +83,12 @@ class CustomTileEditDelegates {
+      * readily updated by user action. Thus the semantics of Model state assignment is tenuous.
+      */
+     interface MediatorToView {
++        /**
++         * Bare: shows the icon of the shortcut being edited, with buttons to change it to a
++         * picture of the person's own or to put the site's own icon back.
++         */
++        void setIconTarget(GURL url, @Nullable Drawable icon);
++
+         /** Adds a {@code task} to run once the window gains focus. */
+         void addOnWindowFocusGainedTask(Runnable task);
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/tile_edit_dialog/CustomTileEditMediator.java b/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/tile_edit_dialog/CustomTileEditMediator.java
+index 56fbd27372b..887c6c594c1 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/tile_edit_dialog/CustomTileEditMediator.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/tile_edit_dialog/CustomTileEditMediator.java
+@@ -103,6 +103,7 @@ class CustomTileEditMediator implements ViewToMediator {
+             // Edit shortcut: Populate with specified value.
+             name = mOriginalTile.getTitle();
+             urlText = mOriginalTile.getUrl().getPossiblyInvalidSpec();
++            mViewDelegate.setIconTarget(mOriginalTile.getUrl(), mOriginalTile.getIcon());
+         } else {
+             // Add shortcut: Set default valid URL so no error is shown.
+             urlText = DEFAULT_URL_TEXT;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/tile_edit_dialog/CustomTileEditView.java b/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/tile_edit_dialog/CustomTileEditView.java
+index d91de45ccc5..f104e391445 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/tile_edit_dialog/CustomTileEditView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/tile_edit_dialog/CustomTileEditView.java
+@@ -4,17 +4,34 @@
+ 
+ package org.chromium.chrome.browser.suggestions.tile.tile_edit_dialog;
+ 
++import android.app.Activity;
+ import android.content.Context;
+ import android.content.res.Resources;
+ import android.text.Editable;
+ import android.text.InputFilter;
+ import android.util.AttributeSet;
++import android.graphics.drawable.BitmapDrawable;
++import android.graphics.drawable.Drawable;
++import android.net.Uri;
+ import android.view.View;
+ import android.widget.FrameLayout;
++import android.widget.ImageView;
++import android.widget.Toast;
+ import android.widget.TextView.BufferType;
+ 
++import androidx.activity.ComponentActivity;
++import androidx.activity.result.ActivityResultLauncher;
++import androidx.activity.result.PickVisualMediaRequest;
++import androidx.activity.result.contract.ActivityResultContracts;
++
+ import com.google.android.material.textfield.TextInputEditText;
+ 
++import org.chromium.base.ContextUtils;
++import org.chromium.base.task.PostTask;
++import org.chromium.base.task.TaskTraits;
++import org.chromium.chrome.browser.suggestions.tile.BareTileIcons;
++import org.chromium.url.GURL;
++
+ import org.chromium.base.ui.KeyboardUtils;
+ import org.chromium.build.annotations.Initializer;
+ import org.chromium.build.annotations.NullMarked;
+@@ -30,6 +47,7 @@ import org.chromium.ui.modelutil.PropertyModel;
+ import org.chromium.ui.text.EmptyTextWatcher;
+ 
+ import java.util.ArrayList;
++import java.util.concurrent.atomic.AtomicReference;
+ import java.util.List;
+ 
+ /** The View of the Custom Tile Edit Dialog. */
+@@ -42,6 +60,11 @@ class CustomTileEditView extends FrameLayout
+     private TextInputEditText mNameField;
+     private TextInputEditText mUrlField;
+     private ViewToMediator mMediatorDelegate;
++    private @Nullable View mIconRow;
++    private @Nullable ImageView mIconPreview;
++    private @Nullable View mIconReset;
++    private @Nullable GURL mIconUrl;
++    private @Nullable Drawable mSiteIcon;
+ 
+     /**
+      * Constructor for inflation from XML.
+@@ -118,6 +141,89 @@ class CustomTileEditView extends FrameLayout
+     public void onDismiss(PropertyModel modelDialogModel, int dismissalCause) {}
+ 
+     // MediatorToView implementation.
++    @Override
++    public void setIconTarget(GURL url, @Nullable Drawable icon) {
++        mIconUrl = url;
++        mIconRow = findViewById(R.id.icon_row);
++        mIconPreview = findViewById(R.id.icon_preview);
++        mIconReset = findViewById(R.id.icon_reset);
++        boolean custom = BareTileIcons.has(getContext(), url);
++        // Without a picture of their own, the icon shown is the site's.
++        mSiteIcon = custom ? null : icon;
++        findViewById(R.id.icon_change).setOnClickListener(v -> pickIcon());
++        mIconReset.setOnClickListener(v -> resetIcon());
++        mIconRow.setVisibility(View.VISIBLE);
++        showIcon(custom ? null : icon, custom);
++    }
++
++    private void showIcon(@Nullable Drawable icon, boolean custom) {
++        if (mIconPreview == null || mIconReset == null || mIconUrl == null) return;
++        Drawable shown = icon;
++        if (custom) {
++            android.graphics.Bitmap own = BareTileIcons.get(getContext(), mIconUrl);
++            if (own != null) shown = new BitmapDrawable(getResources(), own);
++        }
++        mIconPreview.setImageDrawable(shown);
++        mIconReset.setVisibility(custom ? View.VISIBLE : View.GONE);
++    }
++
++    private void pickIcon() {
++        Activity activity = ContextUtils.activityFromContext(getContext());
++        GURL url = mIconUrl;
++        if (!(activity instanceof ComponentActivity) || url == null) return;
++        ComponentActivity componentActivity = (ComponentActivity) activity;
++        AtomicReference<ActivityResultLauncher<PickVisualMediaRequest>> launcher =
++                new AtomicReference<>();
++        launcher.set(
++                componentActivity
++                        .getActivityResultRegistry()
++                        .register(
++                                "bare_tile_icon_" + System.nanoTime(),
++                                new ActivityResultContracts.PickVisualMedia(),
++                                (Uri uri) -> {
++                                    launcher.get().unregister();
++                                    if (uri != null) saveIcon(url, uri);
++                                }));
++        launcher.get()
++                .launch(
++                        new PickVisualMediaRequest.Builder()
++                                .setMediaType(
++                                        ActivityResultContracts.PickVisualMedia.ImageOnly.INSTANCE)
++                                .build());
++    }
++
++    private void saveIcon(GURL url, Uri uri) {
++        Context context = getContext().getApplicationContext();
++        PostTask.postTask(
++                TaskTraits.BEST_EFFORT_MAY_BLOCK,
++                () -> {
++                    BareTileIcons.Result result = BareTileIcons.save(context, url, uri);
++                    PostTask.postTask(
++                            TaskTraits.UI_DEFAULT,
++                            () -> {
++                                if (result == BareTileIcons.Result.OK) {
++                                    showIcon(null, true);
++                                    BareTileIcons.notifyChanged();
++                                } else {
++                                    Toast.makeText(
++                                                    context,
++                                                    result == BareTileIcons.Result.TOO_BIG
++                                                            ? R.string.bare_tile_icon_too_big
++                                                            : R.string.bare_tile_icon_bad,
++                                                    Toast.LENGTH_LONG)
++                                            .show();
++                                }
++                            });
++                });
++    }
++
++    private void resetIcon() {
++        if (mIconUrl == null) return;
++        BareTileIcons.remove(getContext(), mIconUrl);
++        showIcon(mSiteIcon, false);
++        BareTileIcons.notifyChanged();
++    }
++
+     @Override
+     public void addOnWindowFocusGainedTask(Runnable task) {
+         mOnWindowFocusTasks.add(task);

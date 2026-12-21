@@ -9,11 +9,11 @@
 Bare removes Google sign-in, browser telemetry and AI features from Chromium. Desktop extensions
 work, and uBlock Origin comes installed.
 
-- Version: `2.0.4`. versionCode `802000415` (arm64) and `802000410`
+- Version: `2.2.0`. versionCode `802020005` (arm64) and `802020000`
   (32-bit arm).
-- Base: Chromium `157.0.8103.46` (commit `800628ad`).
+- Base: Chromium `159.0.8154.112` (commit `320e043c`).
 - Runs on: Android 10 or newer, on arm64 or 32-bit ARM. There is no x86 build.
-- Size: 314 patches, 66,232 insertions and 3,259 deletions across 967 files.
+- Size: 439 patches, 144,345 insertions and 4,780 deletions across 1,786 files.
 
 ## What you can do
 

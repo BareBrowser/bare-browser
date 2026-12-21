@@ -1,0 +1,239 @@
+diff --git a/chrome/browser/bare/passwords_core/code_fill_policy_unittest.cc b/chrome/browser/bare/passwords_core/code_fill_policy_unittest.cc
+index eb47f1f93cb..66efdec05fb 100644
+--- a/chrome/browser/bare/passwords_core/code_fill_policy_unittest.cc
++++ b/chrome/browser/bare/passwords_core/code_fill_policy_unittest.cc
+@@ -33,6 +33,18 @@ TEST(CodeFillPolicyTest, SplitKeepsTheSiteAndItsWwwTwin) {
+   EXPECT_EQ(2, split.other[0].id);
+ }
+ 
++TEST(CodeFillPolicyTest, SplitKeepsEverySubdomainOfTheRegistrableDomain) {
++  SplitCodes split = SplitCodesForPage(
++      {Ref(1, "https://login.example.com/", u"a"),
++       Ref(2, "https://evil-example.com/", u"b"),
++       Ref(3, "https://example.com.evil.net/", u"c"),
++       Ref(4, "http://example.com/", u"d")},
++      "https://www.example.com/", "https://example.com/");
++  ASSERT_EQ(1u, split.site.size());
++  EXPECT_EQ(1, split.site[0].id);
++  EXPECT_EQ(3u, split.other.size());
++}
++
+ TEST(CodeFillPolicyTest, AnEmptyRealmMatchesNoSite) {
+   SplitCodes split =
+       SplitCodesForPage({Ref(1, "", u"a")}, "", "");
+diff --git a/chrome/browser/touch_to_fill/password_manager/touch_to_fill_password_manager_credential_delegate.cc b/chrome/browser/touch_to_fill/password_manager/touch_to_fill_password_manager_credential_delegate.cc
+index 1c2df6f67a5..de36e77bbf1 100644
+--- a/chrome/browser/touch_to_fill/password_manager/touch_to_fill_password_manager_credential_delegate.cc
++++ b/chrome/browser/touch_to_fill/password_manager/touch_to_fill_password_manager_credential_delegate.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/bare/passwords_core/auth_session.h"
+ #include "chrome/browser/bare/passwords_core/delivery_gate.h"
+ #include "chrome/browser/bare/passwords_core/fill_policy.h"
++#include "chrome/browser/bare/passwords_core/same_site.h"
+ #include "chrome/browser/touch_to_fill/password_manager/touch_to_fill_password_manager_credential_delegate.h"
+ 
+ #include <algorithm>
+@@ -93,7 +94,8 @@ class TouchToFillPasswordManagerCredentialDelegate::AllLogins
+           continue;
+         }
+         GURL url = login.url.is_valid() ? login.url : GURL(login.signon_realm);
+-        bool same_site = login.signon_realm == frame_realm_;
++        bool same_site =
++            bare_passwords::IsSameSite(login.signon_realm, frame_realm_);
+         rows.emplace_back(
+             login.username_value, login.password_value.value(),
+             url::Origin::Create(url), std::string(url.host()),
+diff --git a/chrome/browser/ui/android/bare_codes_bridge.cc b/chrome/browser/ui/android/bare_codes_bridge.cc
+index b9fb3556092..13848f1cd37 100644
+--- a/chrome/browser/ui/android/bare_codes_bridge.cc
++++ b/chrome/browser/ui/android/bare_codes_bridge.cc
+@@ -34,9 +34,11 @@
+ #include "chrome/browser/bare/passwords/codes_store.h"
+ #include "chrome/browser/bare/passwords_core/fill_policy.h"
+ #include "chrome/browser/bare/passwords_core/login_fields.h"
++#include "chrome/browser/bare/passwords_core/same_site.h"
+ #include "chrome/browser/bare/passwords/device_lock.h"
+ #include "chrome/browser/bare/passwords/totp.h"
+ #include "chrome/browser/password_manager/chrome_password_manager_client.h"
++#include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/android/bare_code_fill.h"
+ #include "chrome/browser/ui/android/bare_filling_watch.h"
+@@ -44,8 +46,12 @@
+ #include "components/autofill/content/browser/content_autofill_driver.h"
+ #include "components/autofill/core/browser/form_structure.h"
+ #include "components/autofill/core/browser/integrators/one_time_tokens/otp_field_detector.h"
++#include "components/keyed_service/core/service_access_type.h"
+ #include "components/password_manager/content/browser/content_password_manager_driver.h"
+ #include "components/password_manager/core/browser/password_manager_util.h"
++#include "components/password_manager/core/browser/password_store/password_store_consumer.h"
++#include "components/password_manager/core/browser/password_store/password_store_interface.h"
++#include "components/password_manager/core/browser/password_store/stored_credential.h"
+ #include "components/password_manager/core/common/bare_passwords_pref.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/viz/common/frame_sinks/copy_output_result.h"
+@@ -197,6 +203,12 @@ class BareCodeFill : public content::WebContentsUserData<BareCodeFill>,
+   // for, active, and of the page's own origin.
+   bool CanFillPasswordInto(content::RenderFrameHost* frame) const;
+   void ClosePasswordCard();
++  // The card has been asked for and is waiting for how many saved logins
++  // belong to the page's site.
++  void OnSameSiteCount(content::WeakDocumentPtr document,
++                       bool can_fill,
++                       std::string origin,
++                       int count);
+ 
+   void OnOtpFieldsDetected();
+   // The lists hold no keys: only which logins have a code.
+@@ -232,6 +244,8 @@ class BareCodeFill : public content::WebContentsUserData<BareCodeFill>,
+   content::FrameTreeNodeId password_frame_tree_node_id_;
+   // The field the key icon was tapped in: where the chosen login is filled.
+   autofill::FieldRendererId password_field_id_;
++  class SameSiteCounter;
++  std::unique_ptr<SameSiteCounter> site_counter_;
+   // The receiving frame's origin and document, and the page's main document,
+   // as they were when the card was shown.
+   url::Origin password_origin_;
+@@ -250,6 +264,42 @@ WEB_CONTENTS_USER_DATA_KEY_IMPL(BareCodeFill);
+ #include "chrome/android/chrome_jni_headers/BareCodesBridge_jni.h"
+ #include "chrome/android/chrome_jni_headers/BareNoPasswordCard_jni.h"
+ 
++// Counts the saved logins that belong to the page's site. Only the count
++// leaves this class: no user name, no password.
++class BareCodeFill::SameSiteCounter
++    : public password_manager::PasswordStoreConsumer {
++ public:
++  SameSiteCounter(std::string page_realm,
++                  base::OnceCallback<void(int)> done)
++      : page_realm_(std::move(page_realm)), done_(std::move(done)) {}
++
++  void Start(password_manager::PasswordStoreInterface* store) {
++    store->GetAllLogins(weak_factory_.GetWeakPtr());
++  }
++
++ private:
++  void OnGetPasswordStoreResultsOrErrorFrom(
++      password_manager::PasswordStoreInterface* store,
++      base::expected<std::vector<password_manager::StoredCredential>,
++                     password_manager::PasswordStoreBackendError> results)
++      override {
++    int count = 0;
++    if (results.has_value()) {
++      for (const password_manager::StoredCredential& login : *results) {
++        if (!login.blocked_by_user &&
++            bare_passwords::IsSameSite(login.signon_realm, page_realm_)) {
++          ++count;
++        }
++      }
++    }
++    std::move(done_).Run(count);
++  }
++
++  std::string page_realm_;
++  base::OnceCallback<void(int)> done_;
++  base::WeakPtrFactory<SameSiteCounter> weak_factory_{this};
++};
++
+ BareCodeFill::BareCodeFill(content::WebContents* web_contents)
+     : content::WebContentsUserData<BareCodeFill>(*web_contents),
+       content::WebContentsObserver(web_contents) {
+@@ -308,6 +358,7 @@ void BareCodeFill::ForgetKey() {
+ 
+ void BareCodeFill::PrimaryPageChanged(content::Page& page) {
+   ForgetKey();
++  site_counter_.reset();
+   offered_on_this_page_ = false;
+   ClosePasswordCard();
+   codes_.clear();
+@@ -573,7 +624,7 @@ bool BareCodeFill::CanFillPasswordInto(content::RenderFrameHost* frame) const {
+ 
+ void BareCodeFill::ShowNoPasswordCard(content::RenderFrameHost* frame,
+                                       autofill::FieldRendererId field_id) {
+-  if (password_card_ || sheet_) {
++  if (password_card_ || sheet_ || site_counter_) {
+     return;
+   }
+   // A frame that is prerendered, cached or on its way out gets nothing.
+@@ -592,11 +643,42 @@ void BareCodeFill::ShowNoPasswordCard(content::RenderFrameHost* frame,
+   password_document_ = frame->GetWeakDocumentPtr();
+   password_main_document_ =
+       web_contents()->GetPrimaryMainFrame()->GetWeakDocumentPtr();
++  std::string origin = bare_passwords::OriginForConfirmation(password_origin_);
++  password_manager::PasswordStoreInterface* store =
++      ProfilePasswordStoreFactory::GetForProfile(
++          Profile::FromBrowserContext(web_contents()->GetBrowserContext()),
++          ServiceAccessType::EXPLICIT_ACCESS)
++          .get();
++  if (!store || !can_fill) {
++    OnSameSiteCount(password_document_, can_fill, origin, 0);
++    return;
++  }
++  // How many saved logins belong to this site decides what the card offers, so
++  // the card waits for the store's answer.
++  site_counter_ = std::make_unique<SameSiteCounter>(
++      password_manager_util::GetSignonRealm(
++          frame->GetLastCommittedURL()),
++      base::BindOnce(&BareCodeFill::OnSameSiteCount,
++                     weak_factory_.GetWeakPtr(), password_document_, can_fill,
++                     origin));
++  site_counter_->Start(store);
++}
++
++void BareCodeFill::OnSameSiteCount(content::WeakDocumentPtr document,
++                                   bool can_fill,
++                                   std::string origin,
++                                   int count) {
++  site_counter_.reset();
++  // The frame moved on, or another card came up, while the store answered.
++  if (!document.AsRenderFrameHostIfValid() || password_card_ || sheet_) {
++    return;
++  }
++  LOG(WARNING) << "Bare Passwords: the key icon, " << count
++               << " saved login(s) for this site";
+   password_card_.Reset(Java_BareNoPasswordCard_show(
+       AttachCurrentThread(), web_contents()->GetJavaWebContents(),
+-      reinterpret_cast<intptr_t>(this),
+-      base::UTF8ToUTF16(bare_passwords::OriginForConfirmation(password_origin_)),
+-      !can_fill));
++      reinterpret_cast<intptr_t>(this), base::UTF8ToUTF16(origin), !can_fill,
++      count));
+ }
+ 
+ void BareCodeFill::FillPassword(JNIEnv* env,
+@@ -890,6 +972,14 @@ static void JNI_BareCodesBridge_CapturePage(
+           std::move(java_callback)));
+ }
+ 
++// Whether two addresses are the same site: the page's own, and where a saved
++// login belongs. For the card's lists.
++static bool JNI_BareNoPasswordCard_IsSameSite(JNIEnv* env,
++                                              const std::string& a,
++                                              const std::string& b) {
++  return bare_passwords::IsSameSite(a, b);
++}
++
+ DEFINE_JNI(BareCodesBridge)
+ DEFINE_JNI(BareCodeFillSheet)
+ DEFINE_JNI(BareNoPasswordCard)
+diff --git a/chrome/browser/ui/android/bare_filling_watch.cc b/chrome/browser/ui/android/bare_filling_watch.cc
+index b54da435e8a..a4c64d9a5d5 100644
+--- a/chrome/browser/ui/android/bare_filling_watch.cc
++++ b/chrome/browser/ui/android/bare_filling_watch.cc
+@@ -9,6 +9,7 @@
+ 
+ #include "base/functional/bind.h"
+ #include "chrome/browser/bare/passwords/device_lock.h"
++#include "chrome/browser/bare/passwords_core/same_site.h"
+ #include "chrome/browser/password_manager/chrome_password_manager_client.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/android/bare_message_card.h"
+@@ -193,7 +194,8 @@ void BareFillingWatch::OnGetPasswordStoreResultsOrErrorFrom(
+                    std::ranges::any_of(
+                        *results_or_error,
+                        [&realm](const password_manager::StoredCredential& c) {
+-                         return !c.blocked_by_user && c.signon_realm == realm;
++                         return !c.blocked_by_user &&
++                                bare_passwords::IsSameSite(c.signon_realm, realm);
+                        });
+   if (!has_login || reason == FillingOffReason::kNone || shown_on_page_) {
+     return;
