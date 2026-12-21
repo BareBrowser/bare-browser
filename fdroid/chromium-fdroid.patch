@@ -1,0 +1,81 @@
+diff --git a/.github/scripts/gms_variant.py b/.github/scripts/gms_variant.py
+index b78e686..6d6054a 100644
+--- a/.github/scripts/gms_variant.py
++++ b/.github/scripts/gms_variant.py
+@@ -762,6 +762,11 @@ def drop_xr_module(src):
+     path = os.path.join(src, 'chrome/android/modules/chrome_feature_modules.gni')
+     s = open(path).read()
+     new = re.sub(r'^\s*xr_module_desc,\n', '', s, count=1, flags=re.M)
++    if new == s and re.search(r'^if \(enable_vr \|\| enable_arcore\) \{\n\s*chrome_module_descs \+= \[ xr_module_desc \]', s, re.M):
++        # Bare (fdroid/bare.sh) adds the XR module only with enable_vr or
++        # enable_arcore, and builds with both off: nothing to remove.
++        print('chrome_feature_modules.gni: XR module already conditional (Bare)', file=sys.stderr)
++        return
+     if new == s:
+         sys.exit(f'{path}: xr_module_desc not found in chrome_module_descs')
+     with open(path, 'w') as f:
+diff --git a/fdroid/build.sh b/fdroid/build.sh
+index 0f2d196..c808ab9 100755
+--- a/fdroid/build.sh
++++ b/fdroid/build.sh
+@@ -22,6 +22,9 @@
+ #                 RAM: a C++ job can take over 1 GB, and build VMs have no swap)
+ #   JAVA_HOME     JDK when /usr/lib/jvm has none at the major version DEPS
+ #                 names (default: the one javac on PATH belongs to)
++#   EXTRA_GN_ARGS file of GN args for a browser built on this script (see
++#                 fdroid/bare.sh); each one replaces an earlier line that sets
++#                 the same name, the variant's included
+ # For testing the script on GitHub Actions (6-hour jobs) only:
+ #   TOOLCHAIN_PKG directory with toolchain artifacts (*.tar.zst) of earlier
+ #                 toolchain builds, used instead of building the toolchain here
+@@ -280,6 +283,10 @@ debuggable_apks = false
+ use_dummy_lastchange = false
+ ARGS
+   cat variant.gn >> src/out/Default/args.gn
++  if [ -n "${EXTRA_GN_ARGS:-}" ]; then
++    echo "== extra GN args ($EXTRA_GN_ARGS)"
++    python3 -I fdroid/merge_gn_args.py src/out/Default/args.gn "$EXTRA_GN_ARGS"
++  fi
+   # chrome://version's Revision: non-official builds default to
+   # LASTCHANGE.dummy (all zeros). The real LASTCHANGE comes from the tag's
+   # commit (gclient's lastchange hook), so it does not depend on the machine.
+diff --git a/fdroid/merge_gn_args.py b/fdroid/merge_gn_args.py
+new file mode 100755
+index 0000000..5f5c46e
+--- /dev/null
++++ b/fdroid/merge_gn_args.py
+@@ -0,0 +1,34 @@
++#!/usr/bin/env python3
++"""Append GN args to args.gn; a name set again replaces the earlier line.
++
++Usage: merge_gn_args.py <args.gn> <extra args file>
++
++GN refuses a second assignment to the same name in args.gn, and the F-Droid
++variant (gms_variant.py) already sets some names a browser built on this
++script may want otherwise (Bare: enable_vr = false). Comments and blank lines
++in the extra file are dropped; each other line must be one `name = value`.
++"""
++import re
++import sys
++
++ASSIGN = re.compile(r'^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=')
++
++args_path, extra_path = sys.argv[1], sys.argv[2]
++extra = []
++for line in open(extra_path).read().splitlines():
++    if not line.strip() or line.lstrip().startswith('#'):
++        continue
++    if not ASSIGN.match(line):
++        sys.exit(f'{extra_path}: not a GN assignment: {line}')
++    extra.append(line.strip())
++names = {ASSIGN.match(line).group(1) for line in extra}
++kept = []
++for line in open(args_path).read().splitlines():
++    m = ASSIGN.match(line)
++    if m and m.group(1) in names:
++        print(f'replaced: {line.strip()}', file=sys.stderr)
++        continue
++    kept.append(line)
++with open(args_path, 'w') as f:
++    f.write('\n'.join(kept + extra) + '\n')
++print(f'{len(extra)} extra GN args', file=sys.stderr)
