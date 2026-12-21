@@ -204,6 +204,17 @@ class PatchParsing(unittest.TestCase):
         self.assertEqual(gate.patch_rule_lines("+  \r\n+\t\n-\n"), (0, 0))
         self.assertEqual(gate.patch_rule_lines("@@ -1 +1 @@\n-! a\n\\ No newline at end of file\n+! b\n"), (0, 0))
 
+    def test_update_headers_count_as_rule_lines(self):
+        # uBlock Origin acts on these: they change when and where the list is fetched
+        for header in ("! Diff-Path: patches/x.patch", "! Expires: 1 hour", "! Last-Modified: now",
+                       "! Last modified: now", "! Redirect: https://example.org/l.txt", "!Expires:1d",
+                       "! diff-name: a"):
+            self.assertEqual(gate.patch_rule_lines("+" + header + "\n"), (1, 0), header)
+        # Title, Version and Homepage only label the list
+        for header in ("! Title: x", "! Version: 2", "! Homepage: https://example.org", "! Expires soon"):
+            self.assertEqual(gate.patch_rule_lines("+" + header + "\n"), (0, 0), header)
+        self.assertEqual(gate.patch_rule_lines("-! Expires: 1 day\n+! Expires: 1 hour\n"), (1, 1))
+
     def test_tricky_content_counts_as_rule(self):
         # an indented "!" is not a comment; "+++"/"---" are ordinary content here
         self.assertEqual(gate.patch_rule_lines("+ ! x\n"), (1, 0))

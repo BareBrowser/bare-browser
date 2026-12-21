@@ -8,7 +8,7 @@ On the pull request's current head commit:
 
 | Result | Meaning |
 |---|---|
-| Success, "Not applicable" | No commit in the pull request has changed a rule line of `BareFilter.txt` (comments, blank lines and other files don't count). No rule waiting period. |
+| Success, "Not applicable" | No commit in the pull request has changed a rule line of `BareFilter.txt` (comments, blank lines and other files don't count; header lines such as `! Expires:` do). No rule waiting period. |
 | Pending, "Draft" | Drafts don't start a clock. |
 | Pending, "Waiting for evidence" | The maintainer hasn't applied the `evidence-complete` label yet. |
 | Pending, "Waiting" | The window is running. The check shows when it started, why, and the earliest pass time. |
@@ -32,7 +32,7 @@ The window starts at the **latest** of:
 - the moment the check first saw a commit that changes a rule line (including a commit that is later reverted);
 - any force-push, reopen or base-branch change.
 
-A rule line is a non-blank line of `BareFilter.txt` that doesn't start with `!`, or any line that starts with `!#`, because uBlock Origin reads lines such as `!#include` and `!#if` as preprocessor directives. A `!` line that holds a Unicode line or paragraph separator, or a carriage return anywhere but its very end, also counts, because uBlock Origin can start a new line there. Added, removed, edited, moved and whitespace-only changes to one all count. Comments, blank lines and other files don't.
+A rule line is a non-blank line of `BareFilter.txt` that doesn't start with `!`, or any line that starts with `!#`, because uBlock Origin reads lines such as `!#include` and `!#if` as preprocessor directives. A `!` header line that uBlock Origin acts on counts too: `Expires`, `Diff-Path`, `Diff-Name`, `Diff-Expires`, `Last-Modified` (or `Last modified`) and `Redirect`, which change when and where the list is fetched. `Title`, `Version` and `Homepage` stay comments. A `!` line that holds a Unicode line or paragraph separator, or a carriage return anywhere but its very end, also counts, because uBlock Origin can start a new line there. Added, removed, edited, moved and whitespace-only changes to one all count. Comments, blank lines and other files don't.
 
 ## Times come from GitHub
 
