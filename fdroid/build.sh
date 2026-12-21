@@ -11,6 +11,8 @@
 # Run from the root of this repository (fdroidserver's build directory):
 #   CHROMIUM_FDROID=$$ChromiumFdroid$$ fdroid/build.sh prebuild <cpu>
 #   CHROMIUM_FDROID=$$ChromiumFdroid$$ fdroid/build.sh build    <cpu>
+#   fdroid/build.sh args <cpu>   (prints Bare's GN args, for the reports
+#                                 workflow; needs no CHROMIUM_FDROID)
 # <cpu> is arm or arm64 (Bare ships no x86 build). Writes
 # cfd/fdroid-out/ChromePublic-unsigned.apk in the Bare checkout.
 #
@@ -29,19 +31,22 @@
 #                    built (ThinLTO: more RAM and time; untested here)
 set -euo pipefail
 
-cmd=${1:?prebuild or build} cpu=${2:?arm or arm64}
+cmd=${1:?prebuild, build or args} cpu=${2:?arm or arm64}
 case "$cpu" in arm|arm64) ;; *) echo "bad cpu: $cpu (Bare: arm or arm64)"; exit 1 ;; esac
 
 bare=$(cd "$(dirname "$0")/.." && pwd)
 cd "$bare"
-tools=${CHROMIUM_FDROID:?set CHROMIUM_FDROID to the chromium-fdroid srclib}
-[ -x "$tools/fdroid/build.sh" ] || { echo "$tools: not a chromium-fdroid checkout"; exit 1; }
+case "$cmd" in prebuild|build|args) ;; *) echo "bad command: $cmd"; exit 1 ;; esac
+if [ "$cmd" != args ]; then
+  tools=${CHROMIUM_FDROID:?set CHROMIUM_FDROID to the chromium-fdroid srclib}
+  [ -x "$tools/fdroid/build.sh" ] || { echo "$tools: not a chromium-fdroid checkout"; exit 1; }
+fi
 for f in VERSION BUILDING.md tools/version.py patches; do
   [ -e "$bare/$f" ] || { echo "not a Bare checkout: no $f in $bare"; exit 1; }
 done
 cr_version=$(grep -oP '^- Chromium version: `\K[0-9.]+(?=`)' BUILDING.md)
 cr_commit=$(grep -oP '^- Chromium commit: `\K[0-9a-f]{40}(?=`)' BUILDING.md)
-echo "== Bare $(grep -oP '^versionName \K\S+' <(python3 -I tools/version.py)) on Chromium $cr_version ($cr_commit)"
+echo >&2 "== Bare $(grep -oP '^versionName \K\S+' <(python3 -I tools/version.py)) on Chromium $cr_version ($cr_commit)"
 work=$bare/cfd
 export PACKAGE_NAME=org.barebrowser
 
@@ -83,12 +88,12 @@ prebuild() {
   cp "${sums%.sha256}" "$work/src/chrome/browser/resources/bare/ublock_origin.crx"
 }
 
-build() {
+args() {
   # Bare's release configuration (docs/build-from-source.md) minus what
-  # fdroid/build.sh sets itself; enable_vr goes off again (the variant turns
-  # it on for vanilla Chromium; Bare's 0000008 makes the build work without).
-  args=$work/bare-args.gn
-  cat > "$args" <<ARGS
+  # chromium-fdroid's build.sh sets itself; enable_vr goes off again (its
+  # variant turns it on for vanilla Chromium; Bare's 0000008 makes the build
+  # work without).
+  cat <<ARGS
 is_desktop_android = true
 is_java_debug = false
 proprietary_codecs = true
@@ -106,11 +111,15 @@ disable_fieldtrial_testing_config = true
 clang_use_default_sample_profile = false
 ARGS
   if [ "${BARE_OFFICIAL:-}" = 1 ]; then
-    printf '%s\n' 'is_official_build = true' 'chrome_pgo_phase = 0' >> "$args"
+    printf '%s\n' 'is_official_build = true' 'chrome_pgo_phase = 0'
   fi
-  python3 -I "$bare/tools/version.py" gn "$cpu" >> "$args"
-  cat "$args"
-  EXTRA_GN_ARGS=$args "$work/fdroid/build.sh" build "$cr_version" "$cpu"
+  python3 -I "$bare/tools/version.py" gn "$cpu"
+}
+
+build() {
+  args > "$work/bare-args.gn"
+  cat "$work/bare-args.gn"
+  EXTRA_GN_ARGS=$work/bare-args.gn "$work/fdroid/build.sh" build "$cr_version" "$cpu"
 }
 
 "$cmd"
