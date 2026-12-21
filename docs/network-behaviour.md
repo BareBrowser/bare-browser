@@ -233,9 +233,15 @@ lookups through a handler that Google injects in its own build and that no publi
 settings, the Safety Hub module and the promotional cards all described protection that never
 ran, so patch 0000077 removed them. Bare shows no phishing or malware interstitial of its own. Instead, uBlock Origin blocks
 addresses on three lists it keeps: uBlock filters - Badware risks, the URLhaus malware list and the
-Phishing URL Blocklist (turned on once by Bare, from 2.0.4). These lists are smaller than Google's,
-so some dangerous sites still get through. Untick a list in uBlock Origin, Filter lists, to turn it
-off; Bare does not turn it on again. Treat unknown links with care.
+Phishing URL Blocklist. From 2.2 the last two are files Bare points uBlock Origin at
+(`urlhaus-filter-agh-online.txt` and `phishing-filter.txt`, both from `curbengh.github.io`), not the
+entries in uBlock Origin's own catalogue, so they appear under Filter lists, Imported, and not in
+the Malware domains group. Bare sets this up once per profile and leaves a list you turn off turned
+off. These lists are smaller than Google's, so some dangerous sites still get through. Untick a
+list in uBlock Origin, Filter lists, to turn it off; Bare does not turn it on again. The one thing
+Bare does on every start is a check that a profile moved to these files still has a list: if
+uBlock Origin's own bad-lists file ever names one of the two files, which makes it ignore that
+file, Bare turns the catalogue list it replaced back on. Treat unknown links with care.
 
 **Downloads and the external download manager.** With the external download manager on, a download goes to the app you chose only when you started it. Cookies go along only if you allowed it and the download goes to one named app, either the app you chose in Settings or the app you tap on the download card, and only those the browser would send on that request. They never go through Android's chooser. Incognito downloads stay in Bare.
 
