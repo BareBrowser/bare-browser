@@ -49,6 +49,9 @@ cr_commit=$(grep -oP '^- Chromium commit: `\K[0-9a-f]{40}(?=`)' BUILDING.md)
 echo >&2 "== Bare $(grep -oP '^versionName \K\S+' <(python3 -I tools/version.py)) on Chromium $cr_version ($cr_commit)"
 work=$bare/cfd
 export PACKAGE_NAME=org.barebrowser
+# chromium-fdroid's lists follow its newest Chromium: DEPS entries that Bare's
+# older Chromium does not have yet are skipped, not an error.
+export SKIP_DEPS_ALLOW_MISSING=1
 
 prebuild() {
   # chromium-fdroid's scripts go into the build directory, so that the
