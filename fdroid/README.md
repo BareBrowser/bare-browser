@@ -28,7 +28,8 @@ series on top, so the F-Droid recipe needs no build logic of Bare's own:
 - chromium-fdroid's source changes (Cast, FIDO, Play services checks, first
   run, Credential Manager, language splits) still apply on top of them. Its
   XR module removal clashed with 0000092. `fdroid/chromium-fdroid.patch`
-  fixes that and adds `EXTRA_GN_ARGS` for Bare's GN args; it is applied to
+  fixes that, adds `EXTRA_GN_ARGS` for Bare's GN args, and lets DEPS entries
+  that only newer Chromium versions have be skipped; it is applied to
   the build's own copy of chromium-fdroid, which stays unchanged upstream.
 - A full build has not run yet: about 20 hours per ABI on 4 cores.
 
