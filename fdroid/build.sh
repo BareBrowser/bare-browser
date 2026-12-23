@@ -115,6 +115,13 @@ enable_vr = false
 disable_fieldtrial_testing_config = true
 clang_use_default_sample_profile = false
 ARGS
+  # Bare's releases are official builds, where Chromium's clang plugin does not
+  # check raw_ptr/raw_span fields; this build is not, so turn the checks off
+  # as an official build does (Bare's own code is written for that).
+  if [ "${BARE_OFFICIAL:-}" != 1 ]; then
+    printf '%s\n' 'enable_check_raw_ptr_fields = false' 'enable_check_raw_ref_fields = false' \
+      'enable_check_container_fields = false'
+  fi
   if [ "${BARE_OFFICIAL:-}" = 1 ]; then
     printf '%s\n' 'is_official_build = true' 'chrome_pgo_phase = 0'
   fi
