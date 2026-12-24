@@ -1,0 +1,433 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+index 2355ae53c2b..214c0f61a50 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+@@ -56,6 +56,7 @@ import org.chromium.chrome.browser.toolbar.top.BareBarColor;
+ import org.chromium.chrome.browser.toolbar.top.ToolbarControlContainer;
+ import org.chromium.chrome.browser.toolbar.top.ToolbarPhone;
+ import org.chromium.chrome.browser.ui.actions.ActionHaptics;
++import org.chromium.components.browser_ui.styles.SemanticColorUtils;
+ import org.chromium.components.browser_ui.widget.RiseSheet;
+ import org.chromium.components.browser_ui.widget.gesture.SwipeGestureListener.ScrollDirection;
+ import org.chromium.components.browser_ui.widget.gesture.SwipeGestureListener.SwipeHandler;
+@@ -634,7 +635,9 @@ public final class AdaptiveBarController
+         if (tab == null) return "";
+         GURL url = tab.getUrl();
+         if (url != null && url.isValid() && url.getScheme().startsWith("http")) {
+-            return UrlFormatter.formatUrlForDisplayOmitSchemePathAndTrivialSubdomains(url);
++            // Trimmed as the resting pill trims it, so the two never differ.
++            return BareAdaptiveHostname.hostOf(
++                    UrlFormatter.formatUrlForDisplayOmitSchemePathAndTrivialSubdomains(url), 0);
+         }
+         return "";
+     }
+@@ -717,6 +720,8 @@ public final class AdaptiveBarController
+         mScrolledTo = -1;
+         mList = null;
+         mStage.setPageCopy(null);
++        mStage.setBar(null, 0, 0, null);
++        mRail.setResting(0, false);
+         mCopyFailed = false;
+         mWaitingFor = 0;
+         mStage.setLayoutOf(
+@@ -754,7 +759,6 @@ public final class AdaptiveBarController
+         mRail.setAlpha(1f);
+         mRail.setPosition(model.index());
+         mRail.setExpansion(0.001f);
+-        setToolbarCovered(true);
+         mBackCallback.setEnabled(true);
+         copyPage(activity, content, page);
+         return true;
+@@ -803,7 +807,7 @@ public final class AdaptiveBarController
+         final int fill = background;
+         Bitmap[] under = {null};
+         boolean[] overGood = {false};
+-        int[] pending = {2};
++        int[] pending = {3};
+         Runnable done =
+                 () -> {
+                     if (--pending[0] > 0 || !stillCopying(token)) return;
+@@ -816,6 +820,7 @@ public final class AdaptiveBarController
+                         useThumbnail(token, tab, fill, over, overGood[0]);
+                     }
+                 };
++        copyBar(activity, content, token, done);
+         if (web == null) {
+             done.run();
+         } else {
+@@ -841,6 +846,66 @@ public final class AdaptiveBarController
+         }
+     }
+ 
++    /** A picture of the toolbar, for the stage to bring back in as the card grows into the page. */
++    private void copyBar(Activity activity, View content, int token, Runnable done) {
++        View toolbar = mContainer.findViewById(R.id.toolbar);
++        View locationBar = mContainer.findViewById(R.id.location_bar);
++        if (toolbar == null || locationBar == null || toolbar.getWidth() <= 0) {
++            done.run();
++            return;
++        }
++        int[] at = new int[2];
++        toolbar.getLocationInWindow(at);
++        Rect bar =
++                new Rect(at[0], at[1], at[0] + toolbar.getWidth(), at[1] + toolbar.getHeight());
++        content.getLocationInWindow(at);
++        float left = bar.left - at[0];
++        float top = bar.top - at[1];
++        locationBar.getLocationInWindow(at);
++        RectF pill =
++                new RectF(
++                        at[0] - bar.left,
++                        at[1] - bar.top,
++                        at[0] - bar.left + locationBar.getWidth(),
++                        at[1] - bar.top + locationBar.getHeight());
++        Bitmap copy = Bitmap.createBitmap(bar.width(), bar.height(), Bitmap.Config.ARGB_8888);
++        try {
++            PixelCopy.request(
++                    activity.getWindow(),
++                    bar,
++                    copy,
++                    result -> {
++                        if (result == PixelCopy.SUCCESS && token == mCopyToken) {
++                            // The toolbar is a little see-through; lay it on the bar's colour.
++                            Bitmap flat =
++                                    Bitmap.createBitmap(
++                                            copy.getWidth(),
++                                            copy.getHeight(),
++                                            Bitmap.Config.ARGB_8888);
++                            Canvas canvas = new Canvas(flat);
++                            canvas.drawColor(
++                                    0xFF000000
++                                            | (BareBarColor.isSet()
++                                                    ? BareBarColor.get()
++                                                    : 0xFF888888));
++                            canvas.drawBitmap(copy, 0, 0, null);
++                            mStage.setBar(flat, left, top, pill);
++                            // The address's own fill, sampled just inside its start edge.
++                            float dp = mContext.getResources().getDisplayMetrics().density;
++                            int x = Math.round(pill.left + 6 * dp);
++                            int y = Math.round(pill.centerY());
++                            if (x >= 0 && y >= 0 && x < flat.getWidth() && y < flat.getHeight()) {
++                                mRail.setResting(flat.getPixel(x, y), true);
++                            }
++                        }
++                        done.run();
++                    },
++                    mHandler);
++        } catch (IllegalArgumentException e) {
++            done.run();
++        }
++    }
++
+     /** The page could not be copied: the tab's last thumbnail stands in. */
+     private void useThumbnail(int token, @Nullable Tab tab, int fill, Bitmap over, boolean overGood) {
+         if (tab == null) {
+@@ -895,6 +960,7 @@ public final class AdaptiveBarController
+ 
+     private void pageCopied(Bitmap copy) {
+         mStage.setPageCopy(copy);
++        setToolbarCovered(true);
+         if (mWaitingFor == 2) {
+             mWaitingFor = 0;
+             mHandler.post(this::handOver);
+@@ -1079,7 +1145,7 @@ public final class AdaptiveBarController
+         if (progress >= 0.999f && !mSwitcherShown) mHandler.post(this::showSwitcher);
+         TabModel model = mSelector.getCurrentModel();
+         int count = model == null ? 0 : model.getCount();
+-        mRail.setExpansion(Math.max(0.001f, Math.min(1f, progress * 3f)));
++        mRail.setExpansion(Math.max(0.001f, Math.min(1f, progress)));
+         mRail.setLabel(
+                 progress > 1.15f
+                         ? mContext.getResources()
+@@ -1093,19 +1159,47 @@ public final class AdaptiveBarController
+         List<AdaptiveStageView.Card> cards = cards();
+         if (index < 0 || index >= cards.size()) return;
+         AdaptiveStageView.Card card = cards.get(index);
+-        if (index != currentCard(cards) && card.mView != null) {
+-            View picture = card.mView.findViewById(org.chromium.chrome.tab_ui.R.id.tab_thumbnail);
+-            if (picture != null && picture.getWidth() > 0 && picture.getHeight() > 0) {
+-                Bitmap copy =
+-                        Bitmap.createBitmap(
+-                                picture.getWidth(), picture.getHeight(), Bitmap.Config.ARGB_8888);
+-                picture.draw(new Canvas(copy));
+-                if (opaque(copy)) mStage.setPageCopy(copy);
+-            }
+-        }
++        if (index != currentCard(cards)) showCardPicture(card);
+         mStage.setPageCard(index);
+-        slideTo(index);
++        boolean same = index == currentCard(cards);
++        mStage.setBarPillShown(same);
++        mRail.setRevealsAddress(same);
+         settle(0f, card.mTabId);
++        // After settle, which stops any slide still running.
++        slideTo(index);
++    }
++
++    /**
++     * Puts the tapped tab's picture where the old page's copy was: the card's own thumbnail at
++     * once, then the stored full-size one if there is one. The old page never stays.
++     */
++    private void showCardPicture(AdaptiveStageView.Card card) {
++        Bitmap old = mStage.getPageCopy();
++        if (old == null) return;
++        int fill = SemanticColorUtils.getDefaultBgColor(mContext) | 0xFF000000;
++        Bitmap page =
++                Bitmap.createBitmap(old.getWidth(), old.getHeight(), Bitmap.Config.ARGB_8888);
++        Canvas canvas = new Canvas(page);
++        canvas.drawColor(fill);
++        View picture =
++                card.mView == null
++                        ? null
++                        : card.mView.findViewById(org.chromium.chrome.tab_ui.R.id.tab_thumbnail);
++        if (picture != null && picture.getWidth() > 0) {
++            float scale = page.getWidth() / (float) picture.getWidth();
++            canvas.scale(scale, scale);
++            picture.draw(canvas);
++        }
++        mStage.setPageCopy(page);
++        final int token = mCopyToken;
++        mTabContentManager.getEtc1TabThumbnailWithCallback(
++                card.mTabId,
++                thumbnail -> {
++                    if (thumbnail == null || token != mCopyToken || mStage.getPageCopy() != page) {
++                        return;
++                    }
++                    mStage.setPageCopy(composed(thumbnail, fill, page, false));
++                });
+     }
+ 
+     // AdaptiveGestureMachine.Listener
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java
+index 056cb6e7f8f..948c1321c11 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java
+@@ -12,6 +12,8 @@ import android.graphics.Paint;
+ import android.graphics.RectF;
+ import android.view.View;
+ 
++import androidx.core.graphics.ColorUtils;
++
+ import androidx.annotation.Nullable;
+ 
+ import java.util.ArrayList;
+@@ -43,6 +45,8 @@ final class AdaptiveRailView extends View {
+     private final boolean mNight;
+     private float mPosition;
+     private float mExpansion;
++    private int mRestingFill;
++    private boolean mRevealsAddress;
+     private float mCardWidth;
+     // Where the middle chip sits; 0 for the middle of the row.
+     private float mCentre;
+@@ -107,6 +111,21 @@ final class AdaptiveRailView extends View {
+         return mPosition;
+     }
+ 
++    /**
++     * {@code fill} is the address's own colour, 0 if unknown; with {@code reveals} the middle chip
++     * gives way to the real address under it at rest.
++     */
++    void setResting(int fill, boolean reveals) {
++        mRestingFill = fill;
++        mRevealsAddress = reveals;
++        invalidate();
++    }
++
++    void setRevealsAddress(boolean reveals) {
++        mRevealsAddress = reveals && mRestingFill != 0;
++        invalidate();
++    }
++
+     void setExpansion(float expansion) {
+         mExpansion = expansion;
+         setVisibility(expansion > 0f ? VISIBLE : GONE);
+@@ -157,6 +176,7 @@ final class AdaptiveRailView extends View {
+             float alpha = 1f - ad * (1f - mExpansion);
+             float scale = 1f - 0.06f * ad;
+             boolean candidate = Math.abs(d) < 0.5f;
++            if (candidate && mRevealsAddress) alpha *= Math.min(1f, mExpansion * 3f);
+             drawChip(canvas, mChips.get(i), centre, h, scale, alpha, candidate);
+         }
+     }
+@@ -178,6 +198,9 @@ final class AdaptiveRailView extends View {
+         mRect.set(-half, -chipH / 2f, half, chipH / 2f);
+         int fill =
+                 candidate ? (mNight ? 0xFF3A3B42 : 0xFFFFFFFF) : (mNight ? 0xFF2A2B30 : 0xFFE7E8EE);
++        if (candidate && mRestingFill != 0) {
++            fill = ColorUtils.blendARGB(mRestingFill, fill, Math.min(1f, mExpansion));
++        }
+         mFill.setColor(fill);
+         mFill.setAlpha(a);
+         canvas.drawRoundRect(mRect, chipH / 2f, chipH / 2f, mFill);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java
+index 4756bee73ed..f40d74bb547 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java
+@@ -66,6 +66,10 @@ final class AdaptiveStageView extends View {
+     private final float mDp;
+     private @Nullable Host mHost;
+     private @Nullable Bitmap mPageCopy;
++    private @Nullable Bitmap mBar;
++    private final RectF mBarRect = new RectF();
++    private final RectF mBarPill = new RectF();
++    private boolean mBarPillShown;
+     private float mProgress;
+     private float mPosition;
+     private int mBrowsedPage;
+@@ -105,6 +109,39 @@ final class AdaptiveStageView extends View {
+         keepLive();
+     }
+ 
++    @Nullable Bitmap getPageCopy() {
++        return mPageCopy;
++    }
++
++    /** The toolbar as it was, at {@code left}, {@code top}; {@code pill} is the address in it. */
++    void setBar(@Nullable Bitmap bar, float left, float top, @Nullable RectF pill) {
++        mBar = bar;
++        mBarPillShown = true;
++        if (bar != null && pill != null) {
++            mBarRect.set(left, top, left + bar.getWidth(), top + bar.getHeight());
++            mBarPill.set(pill);
++            mBarPill.offset(left, top);
++        }
++        invalidate();
++    }
++
++    /** Whether the picture's address belongs to the card that is growing. */
++    void setBarPillShown(boolean shown) {
++        mBarPillShown = shown;
++        invalidate();
++    }
++
++    /** The icons come in as the card grows into the page, and leave as it shrinks. */
++    private void drawBar(Canvas canvas, float p) {
++        Bitmap bar = mBar;
++        if (bar == null || p >= 1f) return;
++        int save = canvas.save();
++        if (!mBarPillShown) canvas.clipOutRect(mBarPill);
++        mBitmap.setAlpha(Math.round(255 * (1f - Math.max(0f, p))));
++        canvas.drawBitmap(bar, null, mBarRect, mBitmap);
++        canvas.restoreToCount(save);
++    }
++
+     boolean hasPageCopy() {
+         return mPageCopy != null;
+     }
+@@ -215,6 +252,7 @@ final class AdaptiveStageView extends View {
+         mFill.setColor(mBackdrop);
+         mFill.setAlpha(Math.round(255 * (1f - reveal)));
+         canvas.drawRect(0, 0, getWidth(), getHeight(), mFill);
++        drawBar(canvas, p);
+ 
+         // The list cuts its cards off at its edges; the clip closes to them as the cards land.
+         int unclipped = canvas.save();
+@@ -292,6 +330,16 @@ final class AdaptiveStageView extends View {
+         canvas.scale(scale, mRect.height() / view.getHeight());
+         view.draw(canvas);
+         canvas.restoreToCount(save);
++        if (isPage && !card.mPicture.isEmpty()) {
++            float wide = mRect.width() / view.getWidth();
++            float tall = mRect.height() / view.getHeight();
++            mPictureRect.set(
++                    mRect.left + card.mPicture.left * wide,
++                    mRect.top + card.mPicture.top * tall,
++                    mRect.left + card.mPicture.right * wide,
++                    mRect.top + card.mPicture.bottom * tall);
++            drawPage(canvas, mPictureRect, 16f * mDp, alpha * (1f - smooth((p - 1.6f) / 0.4f)));
++        }
+     }
+ 
+     private void drawOver(Canvas canvas, List<View> views, float alpha) {
+@@ -330,7 +378,6 @@ final class AdaptiveStageView extends View {
+                 mix(mPage.bottom, toBottom, t));
+         float radius = 16f * mDp * t;
+         View view = card == null ? null : card.mView;
+-        float picture = 0f;
+         mPictureRect.set(mRect);
+         if (view != null && view.getWidth() > 0 && !card.mPicture.isEmpty()) {
+             float scale = mRect.width() / view.getWidth();
+@@ -348,9 +395,8 @@ final class AdaptiveStageView extends View {
+                     mRect.top + card.mPicture.top * scale * t,
+                     mix(mRect.right, mRect.left + card.mPicture.right * scale, t),
+                     mix(mRect.bottom, mRect.top + card.mPicture.bottom * scale, t));
+-            picture = smooth((t - 0.85f) / 0.15f);
+         }
+-        drawPage(canvas, mPictureRect, radius, 1f - picture);
++        drawPage(canvas, mPictureRect, radius, 1f);
+     }
+ 
+     private void drawPage(Canvas canvas, RectF into, float radius, float alpha) {
+diff --git a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/LocationBarMediator.java b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/LocationBarMediator.java
+index 5651d9e0346..6d5ed544933 100644
+--- a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/LocationBarMediator.java
++++ b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/LocationBarMediator.java
+@@ -2817,6 +2817,13 @@ public class LocationBarMediator
+         return !(mUrlHasFocus || mIsUrlFocusChangeInProgress);
+     }
+ 
++    @Override
++    public @Nullable UrlBarData getRestingUrlBarData(GURL pageUrl) {
++        return pageUrl != null && pageUrl.equals(mLocationBarDataProvider.getCurrentGurl())
++                ? mLocationBarDataProvider.getUrlBarData()
++                : null;
++    }
++
+     private void updateUrl() {
+         setUrl(mLocationBarDataProvider.getCurrentGurl(), mLocationBarDataProvider.getUrlBarData());
+     }
+@@ -3134,6 +3141,14 @@ public class LocationBarMediator
+         updateInstallButtonVisibility(/* notifyEmbedder= */ true);
+         if (isTabChanging) {
+             var currentSession = FuseboxSessionState.from(mLocationBarDataProvider);
++            // Bare: on a phone a bar without focus isn't being edited. An edit left open on the
++            // tab we land on would leave its whole address where the short name belongs.
++            if (!mIsTablet
++                    && !mUrlHasFocus
++                    && currentSession != null
++                    && currentSession.isSessionActive()) {
++                currentSession.deactivate();
++            }
+             if (currentSession == null || !currentSession.isSessionActive()) {
+                 updateUrl();
+ 
+diff --git a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java
+index 1c16088a1d0..3dd9b72002f 100644
+--- a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java
++++ b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java
+@@ -68,6 +68,7 @@ import org.chromium.ui.base.Clipboard;
+ import org.chromium.ui.base.KeyNavigationUtil;
+ import org.chromium.ui.display.DisplayAndroid;
+ import org.chromium.ui.display.DisplayUtil;
++import org.chromium.url.GURL;
+ 
+ import java.lang.annotation.Retention;
+ import java.lang.annotation.RetentionPolicy;
+@@ -266,6 +267,11 @@ public class UrlBar extends AutocompleteEditText {
+         default void shareText(String text) {}
+ 
+         /** Returns the UrlBarData representing the current input session. */
++        /** Bare: what the unfocused bar shows for {@code pageUrl}, or null if it can't say. */
++        default @Nullable UrlBarData getRestingUrlBarData(GURL pageUrl) {
++            return null;
++        }
++
+         default UrlBarData getUrlBarDataForCurrentInput() {
+             return UrlBarData.EMPTY;
+         }
+diff --git a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBarMediator.java b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBarMediator.java
+index fd29d92a59b..0d7175985db 100644
+--- a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBarMediator.java
++++ b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBarMediator.java
+@@ -132,6 +132,10 @@ class UrlBarMediator implements UrlBarTextContextMenuDelegate {
+         // reset to EMPTY instead of populating the raw page URL via UrlBarData.forUrl.
+         UrlBarData data =
+                 OmniboxUrlUtils.isNtpUrl(pageUrl) ? UrlBarData.EMPTY : UrlBarData.forUrl(pageUrl);
++        // Bare: the bar's own form of this address, so the short name doesn't turn back.
++        UrlBar.UrlBarDelegate delegate = mModel.get(UrlBarProperties.DELEGATE);
++        UrlBarData resting = delegate == null ? null : delegate.getRestingUrlBarData(pageUrl);
++        if (resting != null) data = resting;
+         setUrlBarData(data, ScrollType.SCROLL_TO_TLD, TextSelection.SELECT_END);
+     }
+ 
