@@ -1,0 +1,127 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+index d5b51c4df98..7f7d8ffbc32 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+@@ -48,6 +48,7 @@ import org.chromium.chrome.browser.toolbar.ToolbarPositionController;
+ import org.chromium.chrome.browser.toolbar.top.BareAdaptiveTouch;
+ import org.chromium.chrome.browser.toolbar.top.BareBarColor;
+ import org.chromium.chrome.browser.toolbar.top.ToolbarControlContainer;
++import org.chromium.chrome.browser.toolbar.top.ToolbarPhone;
+ import org.chromium.chrome.browser.ui.actions.ActionHaptics;
+ import org.chromium.components.browser_ui.widget.gesture.SwipeGestureListener.ScrollDirection;
+ import org.chromium.components.browser_ui.widget.gesture.SwipeGestureListener.SwipeHandler;
+@@ -1036,14 +1037,13 @@ public final class AdaptiveBarController
+         applyPosition(model.index());
+         mExpanded = true;
+         animateExpansion(1f);
+-        setButtonsAlpha(0f);
++        setBarHidden(true);
+     }
+ 
+     private void collapse() {
+         if (!mExpanded || mCarouselOpen) return;
+         mExpanded = false;
+         animateExpansion(0f);
+-        setButtonsAlpha(1f);
+     }
+ 
+     private void collapseNow() {
+@@ -1051,7 +1051,7 @@ public final class AdaptiveBarController
+         mExpanded = false;
+         if (mExpansionAnimator != null) mExpansionAnimator.cancel();
+         mRail.setExpansion(0f);
+-        setButtonsAlpha(1f);
++        showAddress();
+     }
+ 
+     private void scheduleCollapse() {
+@@ -1063,24 +1063,32 @@ public final class AdaptiveBarController
+         mHandler.postDelayed(mCollapse, delayMs);
+     }
+ 
+-    private View[] mSideViews = new View[0];
+ 
+-    /** The shortcut slots beside the address; they fade while the row is open over it. */
+-    public void setSideViews(View... views) {
+-        mSideViews = views;
++    /** While the row of pills is up, nothing of the bar under it shows or is read out. */
++    private void setBarHidden(boolean hidden) {
++        if (hidden && mContainer.findViewById(R.id.toolbar) instanceof ToolbarPhone phone) {
++            phone.setBarePillsUp(true);
++        }
+     }
+ 
+-    private void setButtonsAlpha(float alpha) {
+-        View buttons = mContainer.findViewById(R.id.toolbar_buttons);
+-        if (buttons != null) buttons.animate().alpha(alpha).setDuration(180).start();
+-        for (View view : mSideViews) view.animate().alpha(alpha).setDuration(180).start();
++    /** The bar comes back once the pills are gone, so the two are never seen together. */
++    private void showAddress() {
++        if (mContainer.findViewById(R.id.toolbar) instanceof ToolbarPhone phone) {
++            phone.setBarePillsUp(false);
++        }
+     }
+ 
+     private void animateExpansion(float to) {
+         if (mExpansionAnimator != null) mExpansionAnimator.cancel();
+         ValueAnimator a = ValueAnimator.ofFloat(mRail.getExpansion(), to);
+         a.setDuration(220);
+-        a.addUpdateListener(v -> mRail.setExpansion((float) v.getAnimatedValue()));
++        a.addUpdateListener(
++                v -> {
++                    float expansion = (float) v.getAnimatedValue();
++                    mRail.setExpansion(expansion);
++                    // Only on the way out: the first frame on the way in is zero too.
++                    if (to <= 0f && expansion <= 0f) showAddress();
++                });
+         mExpansionAnimator = a;
+         a.start();
+     }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+index c52631ebcec..ba72201cd56 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+@@ -3355,7 +3355,6 @@ public class ToolbarManager
+                                 if (openSwitcher != null) openSwitcher.run();
+                             },
+                             id -> mAppMenuDelegate.onOptionsItemSelected(id, null));
+-            mAdaptiveBar.setSideViews(mAdaptiveRow.hosts());
+         }
+     }
+ 
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+index 55b4430f46b..ea89313273d 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+@@ -1433,11 +1433,31 @@ public class ToolbarPhone extends ToolbarLayout
+ 
+         if (mTextureCaptureMode) {
+             drawWithoutBackground(canvas);
++        } else if (mBarePillsUp) {
++            // Solid: a see-through bar would let the captured copy of the toolbar show from below.
++            canvas.drawColor(0xFF000000 | mToolbarBackground.getColor());
+         } else {
+             super.dispatchDraw(canvas);
+         }
+     }
+ 
++    // Bare: set while the Adaptive bar's row of pills lies over the toolbar.
++    private boolean mBarePillsUp;
++
++    /**
++     * While the pills are up the toolbar paints its own colour and nothing else, and TalkBack
++     * does not read what is under them. Touches on the row are taken by the pills.
++     */
++    public void setBarePillsUp(boolean up) {
++        if (mBarePillsUp == up) return;
++        mBarePillsUp = up;
++        setImportantForAccessibility(
++                up
++                        ? IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
++                        : IMPORTANT_FOR_ACCESSIBILITY_AUTO);
++        invalidate();
++    }
++
+     @Override
+     protected boolean verifyDrawable(Drawable who) {
+         return super.verifyDrawable(who) || who == mLocationBarBackground;
