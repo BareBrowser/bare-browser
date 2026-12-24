@@ -1,0 +1,145 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+index cbb894444d5..8692e7038bd 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+@@ -274,12 +274,9 @@ public final class AdaptiveBarController
+         mActiveStep = Math.max(1f, mRail.step());
+         mMachine.setBarOnTop(ToolbarPositionController.isToolbarSetToTop());
+         mMachine.setCarouselOpen(mCarouselOpen);
+-        // A drag or a pull on the address starts after a short hold; the row and the cards, once
+-        // they are showing, answer a plain swipe.
+-        boolean needsHold = inPill && !mExpanded && !mCarouselOpen;
+-        mMachine.setRequireHold(needsHold);
++        // A swipe starts as soon as the finger leaves the touch slop; nothing waits for a hold.
++        mMachine.setRequireHold(false);
+         mHandler.removeCallbacks(mHoldRunnable);
+-        if (needsHold) mHandler.postDelayed(mHoldRunnable, HOLD_MS);
+         mMachine.onDown(x, y, event.getEventTime());
+         return true;
+     }
+@@ -396,11 +393,16 @@ public final class AdaptiveBarController
+         float flick = -velocityX * 0.12f / mActiveStep;
+         int target = Math.max(0, Math.min(max, Math.round(mRail.getPosition() + flick)));
+         animatePosition(target);
++        if (mCarouselOpen) {
++            // With the cards showing, a swipe only looks through them. A tap on a card opens it.
++            if (target != mSelector.getCurrentModel().index()) ActionHaptics.tick(mRail);
++            return;
++        }
+         if (target != mSelector.getCurrentModel().index()) {
+             ActionHaptics.tick(mRail);
+             selectTab(target);
+         }
+-        if (!mCarouselOpen) scheduleCollapse();
++        scheduleCollapse();
+     }
+ 
+     @Override
+@@ -611,6 +613,17 @@ public final class AdaptiveBarController
+         mMachine.setCarouselOpen(false);
+         animateProgress(0f);
+         mCarousel.clearPictures();
++        returnToCurrentTab();
++    }
++
++    /** The row and the cards go back to the tab on screen, if they were scrolled away from it. */
++    private void returnToCurrentTab() {
++        TabModel model = mSelector.getCurrentModel();
++        if (model == null || model.index() < 0) return;
++        if (Math.round(mRail.getPosition()) != model.index()
++                || mRail.getPosition() != model.index()) {
++            animatePosition(model.index());
++        }
+     }
+ 
+     private void closeCarouselNow() {
+@@ -620,6 +633,7 @@ public final class AdaptiveBarController
+         if (mProgressAnimator != null) mProgressAnimator.cancel();
+         mCarousel.setProgress(0f);
+         mCarousel.clearPictures();
++        returnToCurrentTab();
+     }
+ 
+     private void animateProgress(float to) {
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachine.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachine.java
+index 68c90bf3142..de76eeff4b0 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachine.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachine.java
+@@ -148,11 +148,13 @@ public final class AdaptiveGestureMachine {
+                     return;
+                 }
+                 mMode = Mode.PULL;
+-                mOriginY = y;
++                // Measured from just past the slop on the way from where the finger went down,
++                // so a fast swipe with few touch samples still counts its whole length.
++                mOriginY = mDownY + Math.signum(dy) * mSlop;
+                 mListener.onPullStart();
+             } else {
+                 mMode = Mode.DRAG;
+-                mOriginX = x;
++                mOriginX = mDownX + Math.signum(dx) * mSlop;
+                 mListener.onDragStart();
+             }
+         }
+diff --git a/chrome/android/junit/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachineUnitTest.java b/chrome/android/junit/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachineUnitTest.java
+index c1f029fc29a..08f91ec0538 100644
+--- a/chrome/android/junit/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachineUnitTest.java
++++ b/chrome/android/junit/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachineUnitTest.java
+@@ -105,9 +105,10 @@ public class AdaptiveGestureMachineUnitTest {
+         m.onDown(100, 100, 0);
+         m.onMove(120, 103, 20);
+         assertEquals(List.of("dragStart"), mEvents);
+-        assertEquals(0f, mLastDrag, 0.01f);
++        // Counted from just past the slop on the way from the touch-down point (100 + 8).
++        assertEquals(12f, mLastDrag, 0.01f);
+         m.onMove(170, 103, 60);
+-        assertEquals(50f, mLastDrag, 0.01f);
++        assertEquals(62f, mLastDrag, 0.01f);
+         m.onUp(170, 103, 80);
+         assertEquals(List.of("dragStart", "dragEnd"), mEvents);
+     }
+@@ -163,8 +164,8 @@ public class AdaptiveGestureMachineUnitTest {
+         m.onDown(100, 100, 0);
+         m.onMove(100, 125, 20);
+         m.onMove(100, 200, 60);
+-        // Measured from where the pull began, just past the slop.
+-        assertEquals(75f, mLastPull, 0.01f);
++        // Measured from just past the slop on the way from the touch-down point (100 + 8).
++        assertEquals(92f, mLastPull, 0.01f);
+         m.onUp(100, 200, 80);
+         assertEquals("pullEnd1", mEvents.get(mEvents.size() - 1));
+     }
+@@ -262,4 +263,33 @@ public class AdaptiveGestureMachineUnitTest {
+         m.onUp(100, 100, 280);
+         assertEquals(List.of("hold", "cancel"), mEvents);
+     }
++
++    @Test
++    public void aQuickSidewaysSwipeNeedsNoHold() {
++        AdaptiveGestureMachine m = machine(false);
++        m.onDown(100, 100, 0);
++        m.onMove(150, 100, 30);
++        m.onMove(220, 100, 60);
++        m.onUp(220, 100, 90);
++        assertEquals("dragStart", mEvents.get(0));
++        assertEquals("dragEnd", mEvents.get(mEvents.size() - 1));
++    }
++
++    @Test
++    public void aQuickPullTowardThePageNeedsNoHold() {
++        AdaptiveGestureMachine m = machine(false);
++        m.onDown(100, 500, 0);
++        m.onMove(100, 450, 30);
++        m.onMove(100, 380, 60);
++        m.onUp(100, 380, 90);
++        assertEquals("pullStart", mEvents.get(0));
++    }
++
++    @Test
++    public void aSwipeWithFewSamplesCountsItsWholeLength() {
++        AdaptiveGestureMachine m = machine(true);
++        m.onDown(100, 100, 0);
++        m.onMove(100, 260, 40);
++        assertEquals(152f, mLastPull, 0.01f);
++    }
+ }
