@@ -1,0 +1,103 @@
+diff --git a/chrome/android/chrome_java_resources.gni b/chrome/android/chrome_java_resources.gni
+index 1668168d242..3d625f38587 100644
+--- a/chrome/android/chrome_java_resources.gni
++++ b/chrome/android/chrome_java_resources.gni
+@@ -524,6 +524,7 @@ chrome_java_resources = [
+   "java/res/drawable/bare_settings_ic_apps.xml",
+   "java/res/drawable/bare_settings_ic_info.xml",
+   "java/res/drawable/bare_ic_panel_search.xml",
++  "java/res/drawable/bare_ic_ubo_shield.xml",
+   "java/res/drawable/bare_settings_ic_refresh.xml",
+   "java/res/drawable/bare_settings_ic_chevron.xml",
+   "java/res/layout/bare_settings_category_row.xml",
+diff --git a/chrome/android/java/res/drawable/bare_ic_ubo_shield.xml b/chrome/android/java/res/drawable/bare_ic_ubo_shield.xml
+new file mode 100644
+index 00000000000..beb06a089ae
+--- /dev/null
++++ b/chrome/android/java/res/drawable/bare_ic_ubo_shield.xml
+@@ -0,0 +1,20 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 The Bare Authors
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++
++<!-- A one-colour shield for uBlock Origin in the shortcut card. -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++  <path
++      android:fillColor="#800000"
++      android:pathData="M12,2L4,5v6c0,5.2 3.4,9.7 8,11c4.6,-1.3 8,-5.8 8,-11V5L12,2z"/>
++  <path
++      android:fillColor="#FFFFFF"
++      android:pathData="M8.3,9.2h1.5v3.3c0,0.6 0.4,1 1,1s1,-0.4 1,-1V9.2h1.5v3.4c0,1.4 -1,2.4 -2.5,2.4s-2.5,-1 -2.5,-2.4V9.2z"/>
++</vector>
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGridView.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGridView.java
+index 694e420930b..92a2582b860 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGridView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGridView.java
+@@ -209,6 +209,18 @@ final class AdaptiveGridView extends View {
+             mFill.setColor(mNight ? 0xFF1F2024 : 0xFFEDEEF3);
+             mFill.setAlpha(a);
+             canvas.drawRect(mDst, mFill);
++            // No picture yet: the site's icon in the middle, as the carousel does.
++            if (card.mFavicon != null && !card.mFavicon.isRecycled()) {
++                float s = 44f * mDp;
++                RectF icon =
++                        new RectF(
++                                mDst.centerX() - s / 2f,
++                                mDst.centerY() - s / 2f,
++                                mDst.centerX() + s / 2f,
++                                mDst.centerY() + s / 2f);
++                mBitmapPaint.setAlpha(a);
++                canvas.drawBitmap(card.mFavicon, null, icon, mBitmapPaint);
++            }
+         }
+         canvas.restore();
+         float icon = 16f * mDp;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java
+index 9fe6c13a38b..123555d7b5d 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java
+@@ -256,8 +256,9 @@ public final class AdaptiveRowController {
+             case VERTICAL_TABS:
+                 return R.drawable.ic_bare_vertical_tabs;
+             case EXTENSIONS:
+-            case UBO:
+                 return R.drawable.chrome_extension;
++            case UBO:
++                return R.drawable.bare_ic_ubo_shield;
+             case NEW_TAB:
+                 return R.drawable.new_tab_icon;
+             case TAB_SWITCHER:
+@@ -414,7 +415,10 @@ public final class AdaptiveRowController {
+         row.setBackgroundResource(ripple.resourceId);
+         ImageView picture = new ImageView(mActivity);
+         picture.setImageResource(icon);
+-        picture.setImageTintList(mActivity.getColorStateList(R.color.default_icon_color_tint_list));
++        if (icon != R.drawable.bare_ic_ubo_shield) {
++            picture.setImageTintList(
++                    mActivity.getColorStateList(R.color.default_icon_color_tint_list));
++        }
+         row.addView(
+                 picture,
+                 new LinearLayout.LayoutParams(Math.round(24 * mDp), Math.round(24 * mDp)));
+diff --git a/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubToolbarCoordinator.java b/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubToolbarCoordinator.java
+index 2ee88eba871..d17c05877ee 100644
+--- a/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubToolbarCoordinator.java
++++ b/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubToolbarCoordinator.java
+@@ -154,6 +154,10 @@ public class HubToolbarCoordinator {
+                         android.view.Gravity.BOTTOM | android.view.Gravity.END);
+         lp.setMargins(0, 0, Math.round(16 * dp), Math.round(28 * dp));
+         main.addView(plus, lp);
++        // The square is the only new-tab button here, so the stock one at the top left is hidden
++        // but still there for the square to press.
++        actionButton.setAlpha(0f);
++        actionButton.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+         Runnable follow =
+                 () ->
+                         plus.setVisibility(
