@@ -1,0 +1,105 @@
+diff --git a/chrome/android/java/res/layout/bare_welcome_page_quick.xml b/chrome/android/java/res/layout/bare_welcome_page_quick.xml
+index b9552e7a929..077c6426a27 100644
+--- a/chrome/android/java/res/layout/bare_welcome_page_quick.xml
++++ b/chrome/android/java/res/layout/bare_welcome_page_quick.xml
+@@ -135,7 +135,8 @@ found in the LICENSE file.
+             android:paddingVertical="0dp"
+             android:maxLines="1"
+             android:autoSizeTextType="uniform"
+-            android:autoSizeMinTextSize="10sp"
++            android:autoSizeMinTextSize="8sp"
++            android:letterSpacing="0"
+             android:autoSizeMaxTextSize="18sp"
+             android:text="@string/bare_welcome_start"
+             android:textAllCaps="false"
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareQuickStart.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareQuickStart.java
+index 200ef373707..63394fb37ce 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareQuickStart.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareQuickStart.java
+@@ -136,6 +136,12 @@ class BareQuickStart {
+         page.findViewById(R.id.bare_quick_default_button)
+                 .setOnClickListener(view -> askDefault.run());
+         page.findViewById(R.id.bare_quick_go).setOnClickListener(start);
++        if (BareWelcomeOverlay.isNarrow(mActivity)) {
++            View hint = page.findViewById(R.id.bare_quick_default_hint);
++            BareWelcomeOverlay.moveUnder(
++                    page.findViewById(R.id.bare_quick_default_button),
++                    (LinearLayout) hint.getParent());
++        }
+         ((TextView) page.findViewById(R.id.bare_quick_made_with))
+                 .setText(
+                         mActivity.getString(R.string.bare_welcome_made_with)
+@@ -282,6 +288,21 @@ class BareQuickStart {
+         value.setGravity(Gravity.END);
+         value.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_END);
+         row.addView(value);
++        if (BareWelcomeOverlay.isNarrow(mActivity)) {
++            // The name and its value share a column, so neither is cut to a few letters.
++            View name = row.getChildAt(1);
++            LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) name.getLayoutParams();
++            row.removeView(name);
++            LinearLayout column = new LinearLayout(mActivity);
++            column.setOrientation(LinearLayout.VERTICAL);
++            column.addView(
++                    name,
++                    new LinearLayout.LayoutParams(
++                            LinearLayout.LayoutParams.MATCH_PARENT,
++                            LinearLayout.LayoutParams.WRAP_CONTENT));
++            row.addView(column, params);
++            BareWelcomeOverlay.moveUnder(value, column);
++        }
+         row.setOnClickListener(view -> tapped.tapped(value));
+         row.setAccessibilityDelegate(
+                 new View.AccessibilityDelegate() {
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareWelcomeOverlay.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareWelcomeOverlay.java
+index cac7d462c30..9496d3a0301 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareWelcomeOverlay.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareWelcomeOverlay.java
+@@ -2652,24 +2652,31 @@ public class BareWelcomeOverlay {
+      * On a small screen or with large text, a value or button beside the name leaves the name a few
+      * letters wide, so it goes under the text.
+      */
++    static boolean isNarrow(Context context) {
++        Configuration config = context.getResources().getConfiguration();
++        return config.screenWidthDp / config.fontScale < 330;
++    }
++
++    /** Takes a value or button from beside the text and puts it under it, in {@code column}. */
++    static void moveUnder(TextView control, LinearLayout column) {
++        ViewGroup parent = (ViewGroup) control.getParent();
++        if (parent == column) return;
++        if (parent != null) parent.removeView(control);
++        LinearLayout.LayoutParams params =
++                new LinearLayout.LayoutParams(
++                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
++        params.topMargin = Math.round(8 * control.getResources().getDisplayMetrics().density);
++        control.setMaxWidth(Integer.MAX_VALUE);
++        control.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
++        control.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
++        column.addView(control, params);
++    }
++
+     private static void stackWhenNarrow(View row) {
+-        Configuration config = row.getResources().getConfiguration();
+-        if (config.screenWidthDp / config.fontScale >= 330) return;
++        if (!isNarrow(row.getContext())) return;
+         LinearLayout text = (LinearLayout) row.findViewById(R.id.bare_option_label).getParent();
+-        for (int id : new int[] {R.id.bare_option_value, R.id.bare_option_button}) {
+-            TextView control = row.findViewById(id);
+-            ViewGroup parent = (ViewGroup) control.getParent();
+-            if (parent == text) continue;
+-            parent.removeView(control);
+-            LinearLayout.LayoutParams params =
+-                    new LinearLayout.LayoutParams(
+-                            ViewGroup.LayoutParams.WRAP_CONTENT,
+-                            ViewGroup.LayoutParams.WRAP_CONTENT);
+-            params.topMargin = Math.round(8 * row.getResources().getDisplayMetrics().density);
+-            control.setMaxWidth(Integer.MAX_VALUE);
+-            control.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+-            text.addView(control, params);
+-        }
++        moveUnder(row.findViewById(R.id.bare_option_value), text);
++        moveUnder(row.findViewById(R.id.bare_option_button), text);
+     }
+ 
+     /** A row that is on or off. The whole row is the switch, for a screen reader too. */

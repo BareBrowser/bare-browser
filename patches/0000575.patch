@@ -1,0 +1,144 @@
+diff --git a/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java b/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java
+index 91c5f24bd25..2d821827fdd 100644
+--- a/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java
++++ b/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java
+@@ -736,6 +736,10 @@ public class ExternalNavigationHandler implements ExternalNavigationHelper {
+     private long mLastHeldAtMs = -HELD_REPEAT_MS;
+     // Set while deciding a navigation whose launch was held as a repeat: nothing loads.
+     private boolean mStayForHeldRepeat;
++    // Bare: the last address a navigation was sent to by this class, and when. A page that has
++    // its launch held can ask for the same address again and again; the second ask is left alone.
++    private GURL mLastNavigateTarget = GURL.emptyGURL();
++    private long mLastNavigateAtMs = -HELD_REPEAT_MS;
+     // Set while "Open anyway" starts a held launch. That navigation was answered long ago, so
+     // nothing the launch does afterwards may answer it again.
+     private boolean mOpeningHeldLaunch;
+@@ -847,6 +851,7 @@ public class ExternalNavigationHandler implements ExternalNavigationHelper {
+                                     canLaunchExternalFallbackResult.get());
+                 }
+             }
++            result = stopNavigateLoop(params, result);
+         } finally {
+             mDecidingNavigation = false;
+         }
+@@ -3183,6 +3188,31 @@ public class ExternalNavigationHandler implements ExternalNavigationHelper {
+         }
+     }
+ 
++    /**
++     * Bare: stops an app link from sending the tab to the page it already shows, or to the same
++     * address twice in a row. A page that fires an intent: or app address on every load would
++     * otherwise reload itself for ever, whatever the open-in-apps setting says. A tap on the page
++     * still goes through.
++     */
++    private OverrideUrlLoadingResult stopNavigateLoop(
++            ExternalNavigationParams params, OverrideUrlLoadingResult result) {
++        if (result.getResultType() != OverrideUrlLoadingResultType.OVERRIDE_WITH_NAVIGATE_TAB) {
++            return result;
++        }
++        // A web address that is only being redirected is not an app link.
++        if (UrlUtilities.isAcceptedScheme(params.getUrl())) return result;
++        GURL target = result.getTargetUrl();
++        long now = SystemClock.elapsedRealtime();
++        boolean again =
++                target.equals(mLastNavigateTarget) && now - mLastNavigateAtMs < HELD_REPEAT_MS;
++        boolean tapped = params.hasUserGesture() && params.isRendererInitiated();
++        mLastNavigateTarget = target;
++        mLastNavigateAtMs = now;
++        if (tapped || !(again || mDelegate.isCurrentPage(target))) return result;
++        if (debug()) Log.i(TAG, "App link would load the same page again, page left as it is.");
++        return stayOnPage(params);
++    }
++
+     /**
+      * Bare: the result that leaves the current page as it is. An intent: or app address is not
+      * loaded by the browser, so letting it through does nothing; a web address is stopped through
+diff --git a/components/external_intents/android/javatests/src/org/chromium/components/external_intents/ExternalNavigationHandlerTest.java b/components/external_intents/android/javatests/src/org/chromium/components/external_intents/ExternalNavigationHandlerTest.java
+index 1668be03ab0..ead28a4f7b0 100644
+--- a/components/external_intents/android/javatests/src/org/chromium/components/external_intents/ExternalNavigationHandlerTest.java
++++ b/components/external_intents/android/javatests/src/org/chromium/components/external_intents/ExternalNavigationHandlerTest.java
+@@ -298,6 +298,50 @@ public class ExternalNavigationHandlerTest {
+                 .expecting(OverrideUrlLoadingResultType.NO_OVERRIDE, IGNORE);
+     }
+ 
++    @Test
++    @SmallTest
++    public void testHeldAppLinkToTheCurrentPageStays() {
++        mDelegate.add(new IntentActivity(YOUTUBE_URL, YOUTUBE_PACKAGE_NAME));
++        mDelegate.setAllowLinkToOpenApp(false);
++        mDelegate.setCurrentPage(YOUTUBE_URL);
++
++        // A page that opens its own address as an intent: on every load must not reload itself.
++        checkUrl("intent://youtube.com/#Intent;scheme=http;package=" + YOUTUBE_PACKAGE_NAME + ";end", redirectHandlerForLinkClick())
++                .withHasUserGesture(false)
++                .expecting(OverrideUrlLoadingResultType.NO_OVERRIDE, IGNORE);
++    }
++
++    @Test
++    @SmallTest
++    public void testHeldAppLinkToAnotherPageLoadsOnceOnly() {
++        mDelegate.add(new IntentActivity(YOUTUBE_URL, YOUTUBE_PACKAGE_NAME));
++        mDelegate.setAllowLinkToOpenApp(false);
++        mDelegate.setCurrentPage("http://example.com/");
++        String intent =
++                "intent://youtube.com/#Intent;scheme=http;package=" + YOUTUBE_PACKAGE_NAME + ";end";
++
++        checkUrl(intent, redirectHandlerForLinkClick())
++                .withHasUserGesture(false)
++                .expecting(OverrideUrlLoadingResultType.OVERRIDE_WITH_NAVIGATE_TAB, IGNORE);
++        // The same address again soon after, with no tap, is left alone.
++        checkUrl(intent, redirectHandlerForLinkClick())
++                .withHasUserGesture(false)
++                .expecting(OverrideUrlLoadingResultType.NO_OVERRIDE, IGNORE);
++    }
++
++    @Test
++    @SmallTest
++    public void testHeldAppLinkTapIsNotCountedAsALoop() {
++        mDelegate.add(new IntentActivity(YOUTUBE_URL, YOUTUBE_PACKAGE_NAME));
++        mDelegate.setAllowLinkToOpenApp(false);
++        mDelegate.setCurrentPage(YOUTUBE_URL);
++
++        checkUrl("intent://youtube.com/#Intent;scheme=http;package=" + YOUTUBE_PACKAGE_NAME + ";end", redirectHandlerForLinkClick())
++                .withIsRendererInitiated(true)
++                .withHasUserGesture(true)
++                .expecting(OverrideUrlLoadingResultType.OVERRIDE_WITH_NAVIGATE_TAB, IGNORE);
++    }
++
+     @Test
+     @SmallTest
+     public void testRedirectFromFormSubmit() {
+@@ -4343,6 +4387,8 @@ public class ExternalNavigationHandlerTest {
+         private WindowAndroid mWindowAndroid;
+         private boolean mAllowExternalNavigationForHttpProtocols = true;
+         private boolean mShouldAskBeforeLeavingForApp;
++        private boolean mAllowLinkToOpenApp = true;
++        private @Nullable GURL mCurrentPage;
+ 
+         public List<ResolveInfo> queryIntentActivities(Intent intent) {
+             return queryIntentActivities(intent, /* includeNonDefault= */ false);
+@@ -4614,6 +4660,24 @@ public class ExternalNavigationHandlerTest {
+             return mAllowExternalNavigationForHttpProtocols;
+         }
+ 
++        public void setAllowLinkToOpenApp(boolean value) {
++            mAllowLinkToOpenApp = value;
++        }
++
++        public void setCurrentPage(String url) {
++            mCurrentPage = new GURL(url);
++        }
++
++        @Override
++        public boolean allowLinkToOpenApp() {
++            return mAllowLinkToOpenApp;
++        }
++
++        @Override
++        public boolean isCurrentPage(GURL url) {
++            return mCurrentPage != null && mCurrentPage.equals(url);
++        }
++
+         public void setShouldAskBeforeLeavingForApp(boolean value) {
+             mShouldAskBeforeLeavingForApp = value;
+         }

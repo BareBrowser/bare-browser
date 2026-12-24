@@ -1,0 +1,92 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java
+index 3a6677ee7c3..07f6f58c076 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java
+@@ -267,6 +267,7 @@ public final class AdaptiveRowController {
+         // A real button no slot holds would otherwise stay where the toolbar first put it.
+         detach(mUbo);
+         detach(mExtensions);
++        mToolbar.forgetBareSnapshot();
+         for (int slot = 0; slot < SLOTS; slot++) {
+             int choice = choiceOf(slot);
+             SlotHost host = mHosts[slot];
+@@ -708,6 +709,7 @@ public final class AdaptiveRowController {
+                                 SemanticColorUtils.getDefaultControlColorActive(mActivity))
+                         : tint());
+         button.setContentDescription(mActivity.getString(label(choice)));
++        mToolbar.forgetBareSnapshot();
+     }
+ 
+     private View blockedCountRow() {
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarControlContainer.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarControlContainer.java
+index 8af2693db68..9c3c1fe8a60 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarControlContainer.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarControlContainer.java
+@@ -764,6 +764,14 @@ public class ToolbarControlContainer extends OptimizedFrameLayout
+         return true;
+     }
+ 
++    /** Bare: takes the picture used while scrolling again, now. */
++    void takeBarePicture() {
++        mToolbarContainer.invalidate();
++        if (LibraryLoader.getInstance().isInitialized()) {
++            mToolbarContainer.getResourceAdapter().triggerBitmapCapture();
++        }
++    }
++
+     /**
+      * Update whether the control container is ready to have the bitmap representation of itself be
+      * captured.
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+index 2c87310e2f7..47ac416425d 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+@@ -540,6 +540,8 @@ public class ToolbarPhone extends ToolbarLayout
+ 
+     @Override
+     public void destroy() {
++        mBareDestroyed = true;
++        removeCallbacks(mBareRedraw);
+         cancelAnimations();
+         Handler handler = getHandler();
+         if (handler != null && mDefaultSearchEngineChangedRunnable != null) {
+@@ -1234,6 +1236,7 @@ public class ToolbarPhone extends ToolbarLayout
+ 
+     /** Bare: the Adaptive row has no stock buttons but the menu, which may sit on either end. */
+     public void applyBareMenuSide() {
++        forgetBareSnapshot();
+         if (mToolbarButtonsContainer == null) return;
+         ViewGroup.LayoutParams lp = mToolbarButtonsContainer.getLayoutParams();
+         if (!(lp instanceof FrameLayout.LayoutParams)) return;
+@@ -1247,6 +1250,31 @@ public class ToolbarPhone extends ToolbarLayout
+         }
+     }
+ 
++    /**
++     * Bare: the picture kept for scrolling does not notice the shortcut buttons changing, so it is
++     * taken again. Without this the old icons show behind the new ones.
++     */
++    public void forgetBareSnapshot() {
++        mPhoneCaptureStateToken = null;
++        removeCallbacks(mBareRedraw);
++        if (mBareDestroyed) return;
++        // Once the buttons are laid out and any card over them has gone.
++        postDelayed(mBareRedraw, 500);
++    }
++
++    // Bare: the address bar is taken apart on destroy, and a capture after that crashes.
++    private boolean mBareDestroyed;
++
++    private final Runnable mBareRedraw =
++            () -> {
++                if (mLocationBar != null
++                        && isAttachedToWindow()
++                        && getParent() != null
++                        && getParent().getParent() instanceof ToolbarControlContainer container) {
++                    container.takeBarePicture();
++                }
++            };
++
+     private static void bareHide(@Nullable View view) {
+         if (view != null && view.getVisibility() != View.GONE) view.setVisibility(View.GONE);
+     }

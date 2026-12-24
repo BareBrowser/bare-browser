@@ -1,0 +1,140 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+index 098989902fc..dc5ca60ad39 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+@@ -39,6 +39,7 @@ import androidx.recyclerview.widget.RecyclerView;
+ 
+ import org.chromium.base.ActivityState;
+ import org.chromium.base.ApplicationStatus;
++import org.chromium.base.supplier.ObservableSuppliers;
+ import org.chromium.chrome.R;
+ import org.chromium.chrome.browser.hub.HubContainerView;
+ import org.chromium.chrome.browser.tab.Tab;
+@@ -56,6 +57,8 @@ import org.chromium.chrome.browser.toolbar.top.BareBarColor;
+ import org.chromium.chrome.browser.toolbar.top.ToolbarControlContainer;
+ import org.chromium.chrome.browser.toolbar.top.ToolbarPhone;
+ import org.chromium.chrome.browser.ui.actions.ActionHaptics;
++import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
++import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager.ParentOverrideSlot;
+ import org.chromium.components.browser_ui.styles.SemanticColorUtils;
+ import org.chromium.components.browser_ui.widget.RiseSheet;
+ import org.chromium.components.browser_ui.widget.gesture.SwipeGestureListener.ScrollDirection;
+@@ -136,6 +139,8 @@ public final class AdaptiveBarController
+     private int mChipCount;
+     // Set once the tab the toolbar picture was taken for has been closed.
+     private boolean mBarStale;
++    // Holds the undo message over the thumbnails, above the stage that hides the switcher's own.
++    private @Nullable FrameLayout mMessages;
+     private @Nullable ValueAnimator mSettle;
+     private @Nullable ValueAnimator mSlide;
+     private @Nullable RecyclerView mList;
+@@ -246,6 +251,12 @@ public final class AdaptiveBarController
+                         // Something else opened a tab: give way to it.
+                         if (mStageActive && !mSelecting) resetForWindowChange();
+                     }
++
++                    @Override
++                    public void tabClosureUndone(Tab tab) {
++                        int id = tab.getId();
++                        if (mStageActive && !mClosing) mHandler.post(() -> showRestored(id));
++                    }
+                 };
+         if (context instanceof ComponentActivity) {
+             ((ComponentActivity) context).getOnBackPressedDispatcher().addCallback(mBackCallback);
+@@ -1012,6 +1023,7 @@ public final class AdaptiveBarController
+ 
+     private void removeStage() {
+         mCopyToken++;
++        hideMessages();
+         ViewGroup parent = (ViewGroup) mStage.getParent();
+         if (parent != null) parent.removeView(mStage);
+         ViewGroup railParent = (ViewGroup) mRail.getParent();
+@@ -1227,6 +1239,7 @@ public final class AdaptiveBarController
+         boolean wasCurrent = index == currentCard(cards);
+         boolean incognito = mSelector.getCurrentModel().isIncognito();
+         ActionHaptics.tick(mContainer);
++        showMessages();
+         boolean closed =
+                 mStage.closeCard(
+                         index,
+@@ -1255,6 +1268,63 @@ public final class AdaptiveBarController
+         if (!cards.isEmpty()) mStage.setPageCard(currentCard(cards));
+     }
+ 
++    /**
++     * Shows the message that follows a close, with its Undo, over the thumbnails. Whether there is
++     * one at all is the user's setting, as in the switcher.
++     */
++    private void showMessages() {
++        SnackbarManager snackbars = snackbarManager();
++        if (mMessages != null || snackbars == null) return;
++        ViewGroup content = (ViewGroup) mStage.getParent();
++        if (content == null) return;
++        mMessages = new FrameLayout(mContext);
++        content.addView(
++                mMessages,
++                new FrameLayout.LayoutParams(
++                        FrameLayout.LayoutParams.MATCH_PARENT,
++                        mStage.roomForMessages(),
++                        Gravity.TOP));
++        snackbars.pushParentViewOverride(
++                ParentOverrideSlot.ONE_OFF, mMessages, ObservableSuppliers.alwaysZero());
++    }
++
++    /** Gives the message back to whatever is on screen next. */
++    private void hideMessages() {
++        SnackbarManager snackbars = snackbarManager();
++        if (mMessages == null || snackbars == null) return;
++        snackbars.popParentViewOverride(ParentOverrideSlot.ONE_OFF);
++        ViewGroup parent = (ViewGroup) mMessages.getParent();
++        if (parent != null) parent.removeView(mMessages);
++        mMessages = null;
++    }
++
++    private @Nullable SnackbarManager snackbarManager() {
++        return mContext instanceof SnackbarManager.SnackbarManageable manageable
++                ? manageable.getSnackbarManager()
++                : null;
++    }
++
++    /** Undo brought a tab back: its card returns, in the middle. */
++    private void showRestored(int tabId) {
++        if (!mStageActive || mClosing) return;
++        mStage.finishClosing();
++        List<AdaptiveStageView.Card> cards = cards();
++        setChips(cards);
++        for (int i = 0; i < cards.size(); i++) {
++            if (cards.get(i).mTabId != tabId) continue;
++            setPosition(i);
++            mStage.setPageCard(currentCard(cards));
++            break;
++        }
++        mStage.keepLive();
++        // The switcher lays the card out a moment later.
++        mHandler.postDelayed(
++                () -> {
++                    if (mStageActive && !mClosing) showCurrentPage();
++                },
++                PAGE_BACK_MS);
++    }
++
+     /** Puts the now current tab's picture in the place of the closed one's. */
+     private void showCurrentPage() {
+         if (!mStageActive) return;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java
+index 26f24956e7c..be956af025a 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java
+@@ -302,6 +302,12 @@ final class AdaptiveStageView extends View {
+         invalidate();
+     }
+ 
++    /** How far down the space left of the thumbnails reaches: above them, or the whole height. */
++    int roomForMessages() {
++        float margin = 14f * mDp;
++        return Math.round(mBarOnTop ? getHeight() - margin : mAnchorY - margin - mCardHeight);
++    }
++
+     /** Distance between the middles of two neighbouring thumbnails. */
+     float step() {
+         return mCardWidth + 14f * mDp;

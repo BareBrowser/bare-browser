@@ -1,0 +1,1092 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+index f5052a810f6..c0a9e7c65fa 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+@@ -54,6 +54,7 @@ import org.chromium.chrome.browser.toolbar.top.BareBarColor;
+ import org.chromium.chrome.browser.toolbar.top.ToolbarControlContainer;
+ import org.chromium.chrome.browser.toolbar.top.ToolbarPhone;
+ import org.chromium.chrome.browser.ui.actions.ActionHaptics;
++import org.chromium.components.browser_ui.widget.RiseSheet;
+ import org.chromium.components.browser_ui.widget.gesture.SwipeGestureListener.ScrollDirection;
+ import org.chromium.components.browser_ui.widget.gesture.SwipeGestureListener.SwipeHandler;
+ import org.chromium.components.security_state.ConnectionSecurityLevel;
+@@ -137,8 +138,8 @@ public final class AdaptiveBarController
+     private float mDownRawX;
+     private float mDownRawY;
+     private long mDownTime;
+-    // A touch that began on the site icon: the icon's until the finger moves.
+-    private boolean mOnIcon;
++    // A touch that began off the address: the button's until the finger moves.
++    private boolean mWatching;
+     private @Nullable SwipeHandler mSwipe;
+     private @Nullable MotionEvent mLastMove;
+     private boolean mDestroyed;
+@@ -329,59 +330,58 @@ public final class AdaptiveBarController
+     @Override
+     public boolean onInterceptTouch(MotionEvent event) {
+         int action = event.getActionMasked();
+-        if (action != MotionEvent.ACTION_DOWN) return mOnIcon && takeFromIcon(event);
+-        mOnIcon = false;
++        if (action != MotionEvent.ACTION_DOWN) return mWatching && takeWhenMoved(event);
++        mWatching = false;
+         if (mMachine.isGestureActive() || mStageActive) return false;
+         TabModel model = mSelector.getCurrentModel();
+         if (model == null || model.getCount() == 0) return false;
+-        View locationBar = mContainer.findViewById(R.id.location_bar);
++        View row = mContainer.findViewById(R.id.toolbar);
+         View urlBar = mContainer.findViewById(R.id.url_bar);
+-        if (locationBar == null || locationBar.getWidth() == 0) return false;
++        if (row == null || row.getWidth() == 0) return false;
+         // While the address is being typed the stock bar owns every touch.
+         if (urlBar != null && urlBar.hasFocus()) return false;
+         float x = event.getRawX();
+         float y = event.getRawY();
+-        locationBar.getLocationOnScreen(mTemp);
+-        if (x < mTemp[0]
+-                || x > mTemp[0] + locationBar.getWidth()
+-                || y < mTemp[1]
+-                || y > mTemp[1] + locationBar.getHeight()) {
+-            return false;
+-        }
+-        if (isOnSiteIcon(x, y)) {
+-            // A tap there opens page info, as in the other layouts, so the icon gets the touch.
+-            mOnIcon = true;
+-            mDownRawX = x;
+-            mDownRawY = y;
+-            mDownTime = event.getEventTime();
+-            return false;
++        if (!isOn(row, x, y)) return false;
++        View locationBar = mContainer.findViewById(R.id.location_bar);
++        if (locationBar != null
++                && isOn(locationBar, x, y)
++                && !isOn(mContainer.findViewById(R.id.location_bar_status), x, y)) {
++            startTouch(x, y, event.getEventTime(), /* cardsUp= */ false);
++            startHold();
++            return true;
+         }
+-        startTouch(x, y, event.getEventTime(), /* cardsUp= */ false);
+-        startHold();
+-        return true;
++        // A button, the site icon or a gap: theirs for a tap or a hold, and the bar's as soon as
++        // the finger moves, so the whole row is one handle.
++        mWatching = true;
++        mDownRawX = x;
++        mDownRawY = y;
++        mDownTime = event.getEventTime();
++        return false;
+     }
+ 
+-    private boolean isOnSiteIcon(float x, float y) {
+-        View icon = mContainer.findViewById(R.id.location_bar_status);
+-        if (icon == null || !icon.isShown() || icon.getWidth() == 0) return false;
+-        icon.getLocationOnScreen(mTemp);
++    private boolean isOn(@Nullable View view, float x, float y) {
++        if (view == null || !view.isShown() || view.getWidth() == 0) return false;
++        view.getLocationOnScreen(mTemp);
+         return x >= mTemp[0]
+-                && x <= mTemp[0] + icon.getWidth()
++                && x <= mTemp[0] + view.getWidth()
+                 && y >= mTemp[1]
+-                && y <= mTemp[1] + icon.getHeight();
++                && y <= mTemp[1] + view.getHeight();
+     }
+ 
+-    /** A finger that started on the icon and moves away was swiping, not tapping it. */
+-    private boolean takeFromIcon(MotionEvent event) {
++    /** Past the slop the touch is a drag; the button under it is told it was cancelled. */
++    private boolean takeWhenMoved(MotionEvent event) {
+         if (event.getActionMasked() != MotionEvent.ACTION_MOVE) {
+-            mOnIcon = false;
++            mWatching = false;
+             return false;
+         }
+         float slop = ViewConfiguration.get(mContext).getScaledTouchSlop();
+         if (Math.hypot(event.getRawX() - mDownRawX, event.getRawY() - mDownRawY) < slop) {
+             return false;
+         }
+-        mOnIcon = false;
++        mWatching = false;
++        // A hold that already opened its sheet ends there.
++        if (RiseSheet.isOpen()) return false;
+         startTouch(mDownRawX, mDownRawY, mDownTime, /* cardsUp= */ false);
+         onTouch(event);
+         return true;
+@@ -403,7 +403,7 @@ public final class AdaptiveBarController
+         mMachine.onCancel();
+         // The rest of this touch is spent: the finger is still down when the sheet opens.
+         mHeld = true;
+-        ActionHaptics.tick(mContainer);
++        ActionHaptics.hold(mContainer);
+         mOpenBarSheet.run();
+     }
+ 
+@@ -611,12 +611,11 @@ public final class AdaptiveBarController
+     private static AdaptiveRailView.Chip chipFor(@Nullable Tab tab) {
+         String host = hostOf(tab);
+         // The short name only where the connection is known to be good, as in the resting pill.
+-        if (tab != null
+-                && !host.isEmpty()
+-                && tab.getWebContents() != null
+-                && SecurityStateModel.getSecurityLevelForWebContents(tab.getWebContents())
+-                        == ConnectionSecurityLevel.SECURE) {
+-            host = BareAdaptiveHostname.siteName(tab.getUrl(), host);
++        if (tab != null && !host.isEmpty() && tab.getWebContents() != null) {
++            boolean secure =
++                    SecurityStateModel.getSecurityLevelForWebContents(tab.getWebContents())
++                            == ConnectionSecurityLevel.SECURE;
++            host = BareAdaptiveHostname.siteName(tab.getUrl(), host, secure);
+         }
+         String title = tab == null || tab.getTitle() == null ? "" : tab.getTitle();
+         Bitmap favicon = tab == null ? null : TabFavicon.getBitmap(tab);
+@@ -733,6 +732,10 @@ public final class AdaptiveBarController
+         pills.topMargin = pillTop;
+         content.addView(mRail, pills);
+         mRail.setCardWidth(locationBar.getWidth());
++        content.getLocationOnScreen(mTemp);
++        int contentX = mTemp[0];
++        locationBar.getLocationOnScreen(mTemp);
++        mRail.setCentre(mTemp[0] - contentX + locationBar.getWidth() / 2f);
+         List<AdaptiveRailView.Chip> chips = new ArrayList<>();
+         for (int i = 0; i < model.getCount(); i++) chips.add(chipFor(model.getTabAt(i)));
+         mChipCount = chips.size();
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java
+index 5dff6ebb217..056cb6e7f8f 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java
+@@ -44,6 +44,18 @@ final class AdaptiveRailView extends View {
+     private float mPosition;
+     private float mExpansion;
+     private float mCardWidth;
++    // Where the middle chip sits; 0 for the middle of the row.
++    private float mCentre;
++
++    /** The middle chip lies where the address does. */
++    void setCentre(float centre) {
++        mCentre = centre;
++        invalidate();
++    }
++
++    private float centre() {
++        return mCentre > 0f ? mCentre : getWidth() / 2f;
++    }
+ 
+     AdaptiveRailView(Context context) {
+         super(context);
+@@ -111,10 +123,10 @@ final class AdaptiveRailView extends View {
+ 
+     /** The chip under x, or -1 for the gaps and the edges. */
+     int indexAt(float x) {
+-        float offset = (x - getWidth() / 2f) / step();
++        float offset = (x - centre()) / step();
+         int index = Math.round(mPosition + offset);
+         if (index < 0 || index >= mChips.size()) return -1;
+-        float centre = getWidth() / 2f + (index - mPosition) * step();
++        float centre = centre() + (index - mPosition) * step();
+         return Math.abs(x - centre) <= mCardWidth / 2f ? index : -1;
+     }
+ 
+@@ -126,20 +138,20 @@ final class AdaptiveRailView extends View {
+         if (mLabel != null) {
+             int a = Math.round(255 * mExpansion);
+             float chipH = h - 8f * mDp;
+-            mRect.set(w / 2f - mCardWidth / 2f, (h - chipH) / 2f, w / 2f + mCardWidth / 2f, (h + chipH) / 2f);
++            mRect.set(centre() - mCardWidth / 2f, (h - chipH) / 2f, centre() + mCardWidth / 2f, (h + chipH) / 2f);
+             mFill.setColor(mNight ? 0xFF3A3B42 : 0xFFFFFFFF);
+             mFill.setAlpha(a);
+             canvas.drawRoundRect(mRect, chipH / 2f, chipH / 2f, mFill);
+             mText.setAlpha(a);
+             float tw = mText.measureText(mLabel);
+             Paint.FontMetrics lm = mText.getFontMetrics();
+-            canvas.drawText(mLabel, w / 2f - tw / 2f, h / 2f - (lm.ascent + lm.descent) / 2f, mText);
++            canvas.drawText(mLabel, centre() - tw / 2f, h / 2f - (lm.ascent + lm.descent) / 2f, mText);
+             return;
+         }
+         int nearest = Math.round(mPosition);
+         for (int i = Math.max(0, nearest - 2); i <= Math.min(mChips.size() - 1, nearest + 2); i++) {
+             float d = i - mPosition;
+-            float centre = w / 2f + d * step();
++            float centre = centre() + d * step();
+             if (centre + mCardWidth / 2f < 0 || centre - mCardWidth / 2f > w) continue;
+             float ad = Math.min(1f, Math.abs(d));
+             float alpha = 1f - ad * (1f - mExpansion);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java
+index 2db15776daf..cb3f2925360 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java
+@@ -22,12 +22,14 @@ import android.widget.TextView;
+ import androidx.annotation.DrawableRes;
+ import androidx.annotation.Nullable;
+ import androidx.annotation.StringRes;
++import androidx.appcompat.widget.SwitchCompat;
+ 
+ import org.chromium.base.Callback;
+ import org.chromium.chrome.R;
+ import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
+ import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+ import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.chrome.browser.toolbar.extensions.BareBlockedCount;
+ import org.chromium.chrome.browser.toolbar.top.ToolbarPhone;
+ import org.chromium.chrome.browser.ui.actions.ActionHaptics;
+ import org.chromium.chrome.browser.ui.actions.ActionId;
+@@ -79,6 +81,7 @@ public final class AdaptiveRowController {
+     private final Supplier<Tab> mTab;
+     private final Runnable mOpenSwitcher;
+     private final IntConsumer mMenuAction;
++    private final Runnable mRefreshIcons;
+     private final SlotHost[] mHosts = new SlotHost[SLOTS];
+     private final int mSlotPx;
+     private final float mDp;
+@@ -92,7 +95,9 @@ public final class AdaptiveRowController {
+             @Nullable ActionRegistry registry,
+             Supplier<Tab> tab,
+             Runnable openSwitcher,
+-            IntConsumer menuAction) {
++            IntConsumer menuAction,
++            Runnable refreshIcons) {
++        mRefreshIcons = refreshIcons;
+         mActivity = activity;
+         mToolbar = toolbar;
+         mUbo = ubo;
+@@ -108,7 +113,9 @@ public final class AdaptiveRowController {
+         mSlotPx = activity.getResources().getDimensionPixelSize(R.dimen.bare_extension_button_width);
+         for (int i = 0; i < SLOTS; i++) {
+             final int slot = i;
+-            mHosts[i] = new SlotHost(activity, () -> showShortcutSheet(slot));
++            mHosts[i] =
++                    new SlotHost(
++                            activity, () -> showShortcutSheet(slot), toolbar::onBareRowChanged);
+             toolbar.addView(mHosts[i], new FrameLayout.LayoutParams(mSlotPx, mSlotPx));
+         }
+         toolbar.setBareRowViews(mHosts);
+@@ -117,7 +124,8 @@ public final class AdaptiveRowController {
+         if (menu != null) {
+             menu.addOnLayoutChangeListener(
+                     (v, l, t, r, b, ol, ot, or, ob) -> {
+-                        if (r - l != or - ol) place();
++                        // After this pass: parameters set during one are dropped.
++                        if (r - l != or - ol) menu.post(this::place);
+                     });
+             toolbar.setBareMenuHold(this::showMenuSheet);
+         }
+@@ -229,7 +237,11 @@ public final class AdaptiveRowController {
+                 mActivity.getColorStateList(R.color.default_icon_color_tint_list));
+         button.setScaleType(ImageView.ScaleType.CENTER);
+         button.setContentDescription(mActivity.getString(labelFor(choice)));
+-        button.setOnClickListener(v -> perform(choice, v));
++        button.setOnClickListener(
++                v -> {
++                    ActionHaptics.tick(v);
++                    perform(choice, v);
++                });
+         return button;
+     }
+ 
+@@ -321,7 +333,8 @@ public final class AdaptiveRowController {
+     /** Lays the slots out on the two sides of the address, mirrored when the menu is left. */
+     void place() {
+         boolean menuLeft = BottomBarConfigUtils.isMenuOnLeft();
+-        int menuWidth = mMenu != null && mMenu.getWidth() > 0 ? mMenu.getWidth() : mSlotPx;
++        int menuWidth =
++                mMenu != null && mMenu.getWidth() > 0 ? mMenu.getWidth() : Math.round(48 * mDp);
+         int edge = Math.round(4 * mDp);
+         // Slots 0, 1 and 3 are on the side away from the menu; 2 and 4 are beside the menu.
+         int away = menuLeft ? Gravity.END : Gravity.START;
+@@ -351,7 +364,7 @@ public final class AdaptiveRowController {
+ 
+     private void showShortcutSheet(int slot) {
+         if (RiseSheet.isOpen()) return;
+-        ActionHaptics.tick(mHosts[slot]);
++        ActionHaptics.hold(mHosts[slot]);
+         LinearLayout list = column(R.string.bare_shortcut_title);
+         int current = choiceOf(slot);
+         for (int choice : ORDER) {
+@@ -365,12 +378,29 @@ public final class AdaptiveRowController {
+                                 RiseSheet.closeActive();
+                             }));
+         }
++        if (current == UBO) list.addView(blockedCountRow());
+         show(list);
+     }
+ 
++    private View blockedCountRow() {
++        SwitchCompat toggle = new SwitchCompat(mActivity);
++        toggle.setText(R.string.bare_adaptive_blocked_count);
++        toggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
++        toggle.setMinimumHeight(Math.round(52 * mDp));
++        int pad = Math.round(16 * mDp);
++        toggle.setPadding(pad, 0, pad, 0);
++        toggle.setChecked(BareBlockedCount.isShown());
++        toggle.setOnCheckedChangeListener(
++                (button, shown) -> {
++                    BareBlockedCount.setShown(shown);
++                    mRefreshIcons.run();
++                });
++        return toggle;
++    }
++
+     private void showMenuSheet() {
+         if (RiseSheet.isOpen()) return;
+-        if (mMenu != null) ActionHaptics.tick(mMenu);
++        if (mMenu != null) ActionHaptics.hold(mMenu);
+         boolean left = BottomBarConfigUtils.isMenuOnLeft();
+         LinearLayout list = column(0);
+         list.addView(
+@@ -470,8 +500,11 @@ public final class AdaptiveRowController {
+         private final GestureDetector mDetector;
+         private boolean mHeld;
+ 
+-        SlotHost(Activity activity, Runnable onHold) {
++        private final Runnable mChanged;
++
++        SlotHost(Activity activity, Runnable onHold, Runnable changed) {
+             super(activity);
++            mChanged = changed;
+             setOrientation(HORIZONTAL);
+             setGravity(Gravity.CENTER);
+             mDetector =
+@@ -486,6 +519,13 @@ public final class AdaptiveRowController {
+                             });
+         }
+ 
++        @Override
++        public void onDescendantInvalidated(View child, View target) {
++            super.onDescendantInvalidated(child, target);
++            // Null while the slot is still being built.
++            if (mChanged != null) mChanged.run();
++        }
++
+         @Override
+         public boolean onInterceptTouchEvent(MotionEvent event) {
+             mDetector.onTouchEvent(event);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+index 8588fe7dab7..7431ebff589 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+@@ -3376,7 +3376,8 @@ public class ToolbarManager
+                             () -> {
+                                 if (openSwitcher != null) openSwitcher.run();
+                             },
+-                            id -> mAppMenuDelegate.onOptionsItemSelected(id, null));
++                            id -> mAppMenuDelegate.onOptionsItemSelected(id, null),
++                            mExtensionsToolbarCoordinator::refreshBareIcons);
+         }
+     }
+ 
+diff --git a/chrome/android/junit/BUILD.gn b/chrome/android/junit/BUILD.gn
+index 8fd5ff3b49b..212373272af 100644
+--- a/chrome/android/junit/BUILD.gn
++++ b/chrome/android/junit/BUILD.gn
+@@ -454,6 +454,7 @@ if (is_android) {
+       "src/org/chromium/chrome/browser/bare/BareTabSwitcherUnitTest.java",
+       "src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachineUnitTest.java",
+       "src/org/chromium/chrome/browser/bare/adaptive/BareAdaptiveHostnameUnitTest.java",
++      "src/org/chromium/chrome/browser/bare/adaptive/BareSiteNameUnitTest.java",
+       "src/org/chromium/chrome/browser/bare/BareToolbarActionCatalogueUnitTest.java",
+       "src/org/chromium/chrome/browser/bare/BareVerticalTabsDrawerUnitTest.java",
+       "src/org/chromium/chrome/browser/bare/settings/BareSettingsLayoutUnitTest.java",
+diff --git a/chrome/android/junit/src/org/chromium/chrome/browser/bare/adaptive/BareSiteNameUnitTest.java b/chrome/android/junit/src/org/chromium/chrome/browser/bare/adaptive/BareSiteNameUnitTest.java
+new file mode 100644
+index 00000000000..056c410fa8d
+--- /dev/null
++++ b/chrome/android/junit/src/org/chromium/chrome/browser/bare/adaptive/BareSiteNameUnitTest.java
+@@ -0,0 +1,74 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.bare.adaptive;
++
++import static org.junit.Assert.assertEquals;
++
++import org.junit.Test;
++
++import org.chromium.chrome.browser.toolbar.BareSiteName;
++
++/** Unit tests for {@link BareSiteName}. */
++public class BareSiteNameUnitTest {
++    // The two domains are what Chromium's registry lookup gives for the host.
++    private static String https(String host, String domain, String registered) {
++        return BareSiteName.of(true, "https", "", host, domain, registered, host);
++    }
++
++    @Test
++    public void shortensAPlainSite() {
++        assertEquals("bbc", https("bbc.co.uk", "bbc.co.uk", "bbc.co.uk"));
++        assertEquals("youtube", https("m.youtube.com", "youtube.com", "youtube.com"));
++    }
++
++    @Test
++    public void certificateErrorKeepsTheHost() {
++        assertEquals(
++                "expired.badssl.com",
++                BareSiteName.of(
++                        false,
++                        "https",
++                        "",
++                        "expired.badssl.com",
++                        "badssl.com",
++                        "badssl.com",
++                        "expired.badssl.com"));
++    }
++
++    @Test
++    public void addressKeepsTheHost() {
++        assertEquals("93.184.216.34", https("93.184.216.34", "", ""));
++    }
++
++    @Test
++    public void punycodeKeepsTheHost() {
++        assertEquals(
++                "xn--80ak6aa92e.com",
++                https("xn--80ak6aa92e.com", "xn--80ak6aa92e.com", "xn--80ak6aa92e.com"));
++    }
++
++    @Test
++    public void publicSubdomainKeepsTheHost() {
++        assertEquals("user.github.io", https("user.github.io", "user.github.io", "github.io"));
++    }
++
++    @Test
++    public void httpAndPortKeepTheHost() {
++        assertEquals(
++                "example.com",
++                BareSiteName.of(
++                        true, "http", "", "example.com", "example.com", "example.com", "example.com"));
++        assertEquals(
++                "example.com:8443",
++                BareSiteName.of(
++                        true,
++                        "https",
++                        "8443",
++                        "example.com",
++                        "example.com",
++                        "example.com",
++                        "example.com:8443"));
++    }
++}
+diff --git a/chrome/browser/ui/android/actions/java/src/org/chromium/chrome/browser/ui/actions/ActionHaptics.java b/chrome/browser/ui/android/actions/java/src/org/chromium/chrome/browser/ui/actions/ActionHaptics.java
+index 213b55ab3bd..d06d513cf9f 100644
+--- a/chrome/browser/ui/android/actions/java/src/org/chromium/chrome/browser/ui/actions/ActionHaptics.java
++++ b/chrome/browser/ui/android/actions/java/src/org/chromium/chrome/browser/ui/actions/ActionHaptics.java
+@@ -26,6 +26,11 @@ public final class ActionHaptics {
+         return ContextUtils.getAppSharedPreferences().getBoolean(KEY, true);
+     }
+ 
++    /** Bare: the one tick of a hold that opened something, under the same switch. */
++    public static void hold(View view) {
++        if (isEnabled()) view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
++    }
++
+     public static void tick(View view) {
+         if (!isEnabled()) return;
+         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+diff --git a/chrome/browser/ui/android/extensions/extensions_toolbar_android.cc b/chrome/browser/ui/android/extensions/extensions_toolbar_android.cc
+index aca17ff557c..6bc1b2f26c5 100644
+--- a/chrome/browser/ui/android/extensions/extensions_toolbar_android.cc
++++ b/chrome/browser/ui/android/extensions/extensions_toolbar_android.cc
+@@ -2,11 +2,13 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/ui/extensions/extension_action_view_model.h"
+ #include "chrome/browser/ui/android/extensions/extensions_toolbar_android.h"
+ 
+ #include <cstdint>
+ #include <utility>
+ 
++#include "base/auto_reset.h"
+ #include "base/android/jni_string.h"
+ #include "base/containers/span.h"
+ #include "base/notimplemented.h"
+@@ -243,7 +245,10 @@ SkBitmap ExtensionsToolbarAndroid::GetIcon(
+     content::WebContents* web_contents,
+     int canvas_width_dp,
+     int canvas_height_dp,
+-    float scale_factor) {
++    float scale_factor,
++    bool hide_badge) {
++  base::AutoReset<bool> bare_badge(&ExtensionActionViewModel::bare_hides_badge,
++                                   hide_badge);
+   gfx::Size size(canvas_width_dp, canvas_height_dp);
+ 
+   ToolbarActionViewModel* action =
+diff --git a/chrome/browser/ui/android/extensions/extensions_toolbar_android.h b/chrome/browser/ui/android/extensions/extensions_toolbar_android.h
+index e1ecad09b97..9d5c2761078 100644
+--- a/chrome/browser/ui/android/extensions/extensions_toolbar_android.h
++++ b/chrome/browser/ui/android/extensions/extensions_toolbar_android.h
+@@ -74,11 +74,13 @@ class ExtensionsToolbarAndroid : public ExtensionsToolbarViewModel::Delegate,
+       JNIEnv* env,
+       const ToolbarActionsModel::ActionId& action_id,
+       content::WebContents* web_contents);
++  // Bare: `hide_badge` leaves the badge off the drawn icon.
+   SkBitmap GetIcon(const ToolbarActionsModel::ActionId& action_id,
+                    content::WebContents* web_contents,
+                    int canvas_width_dp,
+                    int canvas_height_dp,
+-                   float scale_factor);
++                   float scale_factor,
++                   bool hide_badge);
+   base::span<const ToolbarActionsModel::ActionId> GetAllActionIds();
+   base::span<const ToolbarActionsModel::ActionId> GetPinnedActionIds();
+   jni_zero::ScopedJavaLocalRef<jobject> GetMenuButtonState(
+diff --git a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionsToolbarBridge.java b/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionsToolbarBridge.java
+index 22ae6198e89..9de60440577 100644
+--- a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionsToolbarBridge.java
++++ b/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionsToolbarBridge.java
+@@ -87,7 +87,31 @@ public class ExtensionsToolbarBridge implements Destroyable {
+             float scaleFactor) {
+         return ExtensionsToolbarBridgeJni.get()
+                 .getIcon(
+-                        mNative, actionId, webContents, canvasWidthDp, canvasHeightDp, scaleFactor);
++                        mNative,
++                        actionId,
++                        webContents,
++                        canvasWidthDp,
++                        canvasHeightDp,
++                        scaleFactor,
++                        /* hideBadge= */ false);
++    }
++
++    /** Bare: the icon as it is, without the badge. */
++    public Bitmap getIconWithoutBadge(
++            String actionId,
++            @Nullable WebContents webContents,
++            int canvasWidthDp,
++            int canvasHeightDp,
++            float scaleFactor) {
++        return ExtensionsToolbarBridgeJni.get()
++                .getIcon(
++                        mNative,
++                        actionId,
++                        webContents,
++                        canvasWidthDp,
++                        canvasHeightDp,
++                        scaleFactor,
++                        /* hideBadge= */ true);
+     }
+ 
+     public String[] getAllActionIds() {
+@@ -338,7 +362,8 @@ public class ExtensionsToolbarBridge implements Destroyable {
+                 @JniType("content::WebContents*") @Nullable WebContents webContents,
+                 int canvasWidthDp,
+                 int canvasHeightDp,
+-                float scaleFactor);
++                float scaleFactor,
++                boolean hideBadge);
+ 
+         @JniType("base::span<const std::string>")
+         String[] getAllActionIds(JniPtr<NativeExtensionsToolbarAndroid> self);
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index d0274bccc3a..75546c9ec47 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -4855,6 +4855,9 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_BARE_SHORTCUT_RELOAD" desc="Name of a shortcut: reloads the current page. [CHAR_LIMIT=30]">
+         Reload
+       </message>
++      <message name="IDS_BARE_ADAPTIVE_BLOCKED_COUNT" desc="Switch: shows on the ad blocker's icon how many requests it blocked. [CHAR_LIMIT=40]">
++        Show blocked count
++      </message>
+       <message name="IDS_BARE_SHORTCUT_UBO" translateable="false" desc="Name of the ad blocker, a product name.">
+         uBlock Origin
+       </message>
+diff --git a/chrome/browser/ui/android/toolbar/BUILD.gn b/chrome/browser/ui/android/toolbar/BUILD.gn
+index 6415cd5c0cb..6da6d98f15e 100644
+--- a/chrome/browser/ui/android/toolbar/BUILD.gn
++++ b/chrome/browser/ui/android/toolbar/BUILD.gn
+@@ -142,6 +142,7 @@ android_library("core_java") {
+     "java/src/org/chromium/chrome/browser/toolbar/ToolbarIntentMetadata.java",
+     "java/src/org/chromium/chrome/browser/toolbar/BareAdaptiveHostname.java",
+     "java/src/org/chromium/chrome/browser/toolbar/BareMinimalLayoutToggle.java",
++    "java/src/org/chromium/chrome/browser/toolbar/BareSiteName.java",
+     "java/src/org/chromium/chrome/browser/toolbar/ToolbarLongPressMenuHandler.java",
+     "java/src/org/chromium/chrome/browser/toolbar/ToolbarPositionController.java",
+     "java/src/org/chromium/chrome/browser/toolbar/ToolbarProgressBar.java",
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareAdaptiveHostname.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareAdaptiveHostname.java
+index c6820e30ab3..ae2c98a36b9 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareAdaptiveHostname.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareAdaptiveHostname.java
+@@ -39,35 +39,23 @@ public final class BareAdaptiveHostname {
+         }
+         String host = hostOf(data.displayText.toString(), data.originEndIndex);
+         if (host.isEmpty()) return data;
+-        if (securityLevel == ConnectionSecurityLevel.SECURE) host = siteName(url, host);
++        host =
++                siteName(url, host, securityLevel == ConnectionSecurityLevel.SECURE);
+         return UrlBarData.create(
+                 url, host, 0, host.length(), data.getEditingOrDisplayText().toString());
+     }
+ 
+-    /**
+-     * The name of the site without its suffix, "youtube" for m.youtube.com, or {@code host} as it
+-     * is wherever shortening it could mislead: anything not https, an explicit port, an address,
+-     * a one-word host, a suffix that hands names to the public (user.github.io) and a name the bar
+-     * shows as punycode. Only the pill shows this.
+-     */
+-    public static String siteName(GURL url, String host) {
+-        if (!UrlConstants.HTTPS_SCHEME.equals(url.getScheme()) || !url.getPort().isEmpty()) {
+-            return host;
+-        }
++    /** The site's name alone where {@link BareSiteName} allows it, otherwise {@code host}. */
++    public static String siteName(GURL url, String host, boolean secure) {
+         String spec = url.getSpec();
+-        String domain = UrlUtilities.getDomainAndRegistry(spec, /* includePrivateRegistries= */ true);
+-        String registered =
+-                UrlUtilities.getDomainAndRegistry(spec, /* includePrivateRegistries= */ false);
+-        if (domain == null || domain.isEmpty() || !domain.equals(registered)) return host;
+-        String[] shown = host.split("\\.");
+-        String full = url.getHost();
+-        if (full.startsWith("www.")) full = full.substring(4);
+-        if (full.split("\\.").length != shown.length) return host;
+-        for (String label : shown) {
+-            if (label.startsWith("xn--")) return host;
+-        }
+-        int name = shown.length - domain.split("\\.").length;
+-        return name < 0 || shown[name].isEmpty() ? host : shown[name];
++        return BareSiteName.of(
++                secure,
++                url.getScheme(),
++                url.getPort(),
++                url.getHost(),
++                UrlUtilities.getDomainAndRegistry(spec, /* includePrivateRegistries= */ true),
++                UrlUtilities.getDomainAndRegistry(spec, /* includePrivateRegistries= */ false),
++                host);
+     }
+ 
+     /**
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareSiteName.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareSiteName.java
+new file mode 100644
+index 00000000000..cabb36832e3
+--- /dev/null
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareSiteName.java
+@@ -0,0 +1,44 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.toolbar;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++
++/** When the Adaptive pill may show a site's name alone, as "youtube" for m.youtube.com. */
++@NullMarked
++public final class BareSiteName {
++    private BareSiteName() {}
++
++    /**
++     * Returns {@code shownHost} wherever shortening it could mislead: a connection that is not
++     * secure (a certificate error among them), anything not https, an explicit port, an address,
++     * a one-word host, a suffix that hands names to the public (user.github.io) and a name the bar
++     * shows as punycode.
++     *
++     * @param domain The registrable domain, counting private suffixes such as github.io.
++     * @param registered The registrable domain under public suffixes only.
++     * @param shownHost The host as the bar would show it.
++     */
++    public static String of(
++            boolean secure,
++            String scheme,
++            String port,
++            String urlHost,
++            @Nullable String domain,
++            @Nullable String registered,
++            String shownHost) {
++        if (!secure || !"https".equals(scheme) || !port.isEmpty()) return shownHost;
++        if (domain == null || domain.isEmpty() || !domain.equals(registered)) return shownHost;
++        String[] shown = shownHost.split("\\.");
++        String full = urlHost.startsWith("www.") ? urlHost.substring(4) : urlHost;
++        if (full.split("\\.").length != shown.length) return shownHost;
++        for (String label : shown) {
++            if (label.startsWith("xn--")) return shownHost;
++        }
++        int name = shown.length - domain.split("\\.").length;
++        return name < 0 || shown[name].isEmpty() ? shownHost : shown[name];
++    }
++}
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/BUILD.gn b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/BUILD.gn
+index aae47d41d8a..e0c0a34386f 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/BUILD.gn
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/BUILD.gn
+@@ -25,6 +25,7 @@ android_library("java") {
+     "ExtensionActionDragHelper.java",
+     "ExtensionActionHoverCardProperties.java",
+     "ExtensionActionHoverCardViewBinder.java",
++    "BareBlockedCount.java",
+     "ExtensionActionIconUtil.java",
+     "ExtensionActionListAnchoredModelList.java",
+     "ExtensionActionListCoordinator.java",
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/BareBlockedCount.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/BareBlockedCount.java
+new file mode 100644
+index 00000000000..8ee653ad452
+--- /dev/null
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/BareBlockedCount.java
+@@ -0,0 +1,28 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.toolbar.extensions;
++
++import org.chromium.base.ContextUtils;
++import org.chromium.build.annotations.NullMarked;
++
++/**
++ * Whether uBlock Origin's icon on the Adaptive row carries its count of blocked requests. Off unless
++ * switched on where the icon is held. Only the icon there changes: uBlock's own setting and panel,
++ * and the other layouts, are left alone.
++ */
++@NullMarked
++public final class BareBlockedCount {
++    private static final String KEY = "Bare.Adaptive.BlockedCount";
++
++    private BareBlockedCount() {}
++
++    public static boolean isShown() {
++        return ContextUtils.getAppSharedPreferences().getBoolean(KEY, false);
++    }
++
++    public static void setShown(boolean shown) {
++        ContextUtils.getAppSharedPreferences().edit().putBoolean(KEY, shown).apply();
++    }
++}
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionIconUtil.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionIconUtil.java
+index a6318ebbd78..57cc816433d 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionIconUtil.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionIconUtil.java
+@@ -57,6 +57,19 @@ public class ExtensionActionIconUtil {
+         }
+     }
+ 
++    /** Bare: the same icon without its badge; a greyed icon stays greyed. */
++    @Nullable
++    public static Bitmap getIconWithoutBadge(
++            Context context,
++            @Nullable WindowAndroid windowAndroid,
++            ExtensionsToolbarBridge extensionsToolbarBridge,
++            String actionId,
++            @Nullable WebContents webContents) {
++        ExtensionIconSpec spec = new ExtensionIconSpec(context, windowAndroid);
++        return extensionsToolbarBridge.getIconWithoutBadge(
++                actionId, webContents, spec.widthDp, spec.heightDp, spec.scaleFactor);
++    }
++
+     /**
+      * Retrieves the icon for a given extension action with {@link ExtensionsToolbarBridge}.
+      *
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java
+index fe3174834c6..ffda36a80a6 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java
+@@ -31,6 +31,7 @@ import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+ import org.chromium.chrome.browser.toolbar.MenuBuilderHelper;
+ import org.chromium.chrome.browser.toolbar.extensions.ExtensionActionButtonProperties.ListItemType;
+ import org.chromium.chrome.browser.ui.actions.ActionHaptics;
++import org.chromium.chrome.browser.ui.bottombar.BottomBarConfigUtils;
+ import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTask;
+ import org.chromium.chrome.browser.ui.extensions.ExtensionAction;
+ import org.chromium.chrome.browser.ui.extensions.ExtensionAction.HoverCardState;
+@@ -471,8 +472,21 @@ class ExtensionActionListMediator implements Destroyable {
+     @VisibleForTesting
+     Bitmap getIconForAction(String actionId, @Nullable WebContents webContents) {
+         Bitmap icon =
+-                ExtensionActionIconUtil.getIcon(
+-                        mContext, mWindowAndroid, mExtensionsToolbarBridge, actionId, webContents);
++                mRole == ROLE_UBO
++                                && BottomBarConfigUtils.isAdaptiveLayout()
++                                && !BareBlockedCount.isShown()
++                        ? ExtensionActionIconUtil.getIconWithoutBadge(
++                                mContext,
++                                mWindowAndroid,
++                                mExtensionsToolbarBridge,
++                                actionId,
++                                webContents)
++                        : ExtensionActionIconUtil.getIcon(
++                                mContext,
++                                mWindowAndroid,
++                                mExtensionsToolbarBridge,
++                                actionId,
++                                webContents);
+         assert icon != null;
+         return icon;
+     }
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinator.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinator.java
+index 0587f0985e7..d000affc8be 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinator.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinator.java
+@@ -155,6 +155,9 @@ public interface ExtensionsToolbarCoordinator extends ChromeAndroidTaskFeature,
+     }
+ 
+     /** Bare: the uBlock Origin icon list, which the Adaptive row places in a shortcut slot. */
++    /** Bare: draws the action icons again, for a change in how they are shown. */
++    default void refreshBareIcons() {}
++
+     default @Nullable View getBareUboList() {
+         return null;
+     }
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java
+index 4e61bb12577..c05b05136bf 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java
+@@ -610,6 +610,14 @@ public class ExtensionsToolbarCoordinatorImpl
+         return mBareLeftList;
+     }
+ 
++    @Override
++    public void refreshBareIcons() {
++        Tab tab = mCurrentTabSupplier == null ? null : mCurrentTabSupplier.get();
++        if (tab != null && tab.getWebContents() != null) {
++            mExtensionActionListCoordinator.updateAllIcons(tab.getWebContents());
++        }
++    }
++
+     @Override
+     public @Nullable View getBareUboList() {
+         return mActionListView;
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/PhoneCaptureStateToken.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/PhoneCaptureStateToken.java
+index 047e8981138..0aea5d6e03e 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/PhoneCaptureStateToken.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/PhoneCaptureStateToken.java
+@@ -38,6 +38,12 @@ class PhoneCaptureStateToken {
+     private final int mUnfocusedLocationBarLayoutWidth;
+     private final int mControlsPosition;
+     private final int mUrlBarWidth;
++    // Bare: what the Adaptive row's slots looked like.
++    private long mBareRow;
++
++    void setBareRow(long bareRow) {
++        mBareRow = bareRow;
++    }
+ 
+     public PhoneCaptureStateToken(
+             @ColorInt int tint,
+@@ -94,6 +100,8 @@ class PhoneCaptureStateToken {
+             return ToolbarSnapshotDifference.TAB_COUNT;
+         } else if (current.mOptionalButtonDataHashCode != next.mOptionalButtonDataHashCode) {
+             return ToolbarSnapshotDifference.OPTIONAL_BUTTON;
++        } else if (current.mBareRow != next.mBareRow) {
++            return ToolbarSnapshotDifference.OPTIONAL_BUTTON;
+         } else if (current.mVisualState != next.mVisualState) {
+             return ToolbarSnapshotDifference.VISUAL_STATE;
+         } else if (current.mSecurityIcon != next.mSecurityIcon) {
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarControlContainer.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarControlContainer.java
+index 81c9a5f3b65..8af2693db68 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarControlContainer.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarControlContainer.java
+@@ -1243,6 +1243,12 @@ public class ToolbarControlContainer extends OptimizedFrameLayout
+         if (mBareAdaptiveTouch != null && mBareAdaptiveTouch.isGestureActive()) {
+             return mBareAdaptiveTouch.onTouch(event);
+         }
++        if (mBareAdaptiveTouch != null) {
++            // Bare: a touch in a gap has no child to hold it, so it is watched from here.
++            if (mBareAdaptiveTouch.onInterceptTouch(event)) return true;
++            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) return !isOnTabStrip(event);
++            return true;
++        }
+         // Don't eat the event if we don't have a handler.
+         if (mSwipeGestureListener == null) return false;
+ 
+@@ -1290,7 +1296,12 @@ public class ToolbarControlContainer extends OptimizedFrameLayout
+ 
+         if (mBareAdaptiveTouch != null && mBareAdaptiveTouch.onInterceptTouch(event)) return true;
+ 
+-        if (mSwipeGestureListener != null && mSwipeGestureListener.onTouchEvent(event)) return true;
++        // Bare: the Adaptive bar has its own gestures; the stock swipe never runs beside them.
++        if (mBareAdaptiveTouch == null
++                && mSwipeGestureListener != null
++                && mSwipeGestureListener.onTouchEvent(event)) {
++            return true;
++        }
+ 
+         for (TouchEventObserver o : mTouchEventObservers) {
+             if (o.onInterceptTouchEvent(event)) return true;
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+index 0fe2807d17f..2c87310e2f7 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+@@ -716,6 +716,7 @@ public class ToolbarPhone extends ToolbarLayout
+                 // The stock menu opens on touch down, so a tap is given to it as one.
+                 View button = findViewById(R.id.menu_button);
+                 if (button != null) {
++                    ActionHaptics.tick(button);
+                     long now = android.os.SystemClock.uptimeMillis();
+                     float cx = button.getWidth() / 2f;
+                     float cy = button.getHeight() / 2f;
+@@ -1183,7 +1184,7 @@ public class ToolbarPhone extends ToolbarLayout
+      * @return The left bounds of the location bar after accounting for any visible left buttons.
+      */
+     private int getBoundsAfterAccountingForLeftButton() {
+-        if (BottomBarConfigUtils.isAdaptiveLayout()) return adaptiveSideReserve();
++        if (BottomBarConfigUtils.isAdaptiveLayout()) return adaptiveSideReserve(true);
+         return getBoundsAfterAccountingForLeftButtonStock();
+     }
+ 
+@@ -1192,13 +1193,25 @@ public class ToolbarPhone extends ToolbarLayout
+      * larger of what either side needs and two buttons, so adding or removing an icon on one side
+      * does not move the address.
+      */
+-    private int adaptiveSideReserve() {
++    private int bareDp(int dp) {
++        return Math.round(dp * getResources().getDisplayMetrics().density);
++    }
++
++    /**
++     * What one side of the row takes: the slots, 4dp to the pill, and either the menu button or
++     * 4dp to the edge. The menu's width is its own 48dp and not what was last measured, so the
++     * first layout after a start gets the same answer as every later one.
++     */
++    private int bareSide(int slots, boolean menuSide) {
+         int slot = getResources().getDimensionPixelSize(R.dimen.bare_extension_button_width);
+-        int menu = Math.max(slot, mToolbarButtonsContainer.getMeasuredWidth());
+-        // Three shortcut slots on one side; two and the menu on the other. Both sides reserve
+-        // the larger so the address stays centered.
+-        int slots = bareFiveSlotsFit() ? 3 : 2;
+-        return slots * slot + mToolbarSidePaddingForNtp + Math.max(0, menu - slot);
++        return slots * slot + bareDp(4) + bareDp(menuSide ? 48 : 4);
++    }
++
++    private int adaptiveSideReserve(boolean left) {
++        boolean menuSide = left == BottomBarConfigUtils.isMenuOnLeft();
++        int slots = menuSide ? 1 : 2;
++        if (bareFiveSlotsFit()) slots++;
++        return bareSide(slots, menuSide);
+     }
+ 
+     private int mBareWidth;
+@@ -1206,12 +1219,8 @@ public class ToolbarPhone extends ToolbarLayout
+     /** Bare: whether five slots still leave the site's name about 70dp. */
+     private boolean bareFiveSlotsFit() {
+         if (mBareWidth == 0) return true;
+-        float dp = getResources().getDisplayMetrics().density;
+-        int slot = getResources().getDimensionPixelSize(R.dimen.bare_extension_button_width);
+-        int menu = Math.max(slot, mToolbarButtonsContainer.getMeasuredWidth());
+-        int side = 3 * slot + mToolbarSidePaddingForNtp + Math.max(0, menu - slot);
+         // The site icon and the text's padding take about 48dp of the pill.
+-        return mBareWidth - 2 * side - 48 * dp >= 70 * dp;
++        return mBareWidth - bareSide(3, false) - bareSide(2, true) - bareDp(48) >= bareDp(70);
+     }
+ 
+     private View[] mBareRowViews = new View[0];
+@@ -1219,6 +1228,8 @@ public class ToolbarPhone extends ToolbarLayout
+     /** Bare: the shortcut slots of the Adaptive row, faded with the buttons on focus. */
+     public void setBareRowViews(View... views) {
+         mBareRowViews = views;
++        // The slots arrive after the bar was first measured.
++        requestLayout();
+     }
+ 
+     /** Bare: the Adaptive row has no stock buttons but the menu, which may sit on either end. */
+@@ -1296,7 +1307,7 @@ public class ToolbarPhone extends ToolbarLayout
+      * @return The right bounds of the location bar after accounting for any visible right buttons.
+      */
+     private int getBoundsAfterAccountingForRightButtons() {
+-        if (BottomBarConfigUtils.isAdaptiveLayout()) return adaptiveSideReserve();
++        if (BottomBarConfigUtils.isAdaptiveLayout()) return adaptiveSideReserve(false);
+         return getBoundsAfterAccountingForRightButtonsStock();
+     }
+ 
+@@ -2249,6 +2260,7 @@ public class ToolbarPhone extends ToolbarLayout
+         }
+ 
+         canvas.restore();
++        drawBareRow(canvas);
+     }
+ 
+     @Override
+@@ -2503,7 +2515,10 @@ public class ToolbarPhone extends ToolbarLayout
+     }
+ 
+     private CaptureReadinessResult getReadinessStateWithSuppression() {
+-        if (isLayoutRequested() || isInLayout()) {
++        if (mBarePillsUp) {
++            // Bare: the pills are over the bar; what is under them is not the bar to keep.
++            return CaptureReadinessResult.notReady(TopToolbarBlockCaptureReason.TAB_SWITCHER_MODE);
++        } else if (isLayoutRequested() || isInLayout()) {
+             return CaptureReadinessResult.notReady(TopToolbarBlockCaptureReason.LAYOUT_REQUESTED);
+         } else if (urlHasFocus()) {
+             return CaptureReadinessResult.notReady(TopToolbarBlockCaptureReason.URL_BAR_HAS_FOCUS);
+@@ -2571,7 +2586,7 @@ public class ToolbarPhone extends ToolbarLayout
+         View urlBar =
+                 mLocationBar.getPhoneCoordinator().getViewForDrawing().findViewById(R.id.url_bar);
+ 
+-        return new PhoneCaptureStateToken(
++        PhoneCaptureStateToken token = new PhoneCaptureStateToken(
+                 getButtonTintList().getDefaultColor(),
+                 mToolbarBackground.getColor(),
+                 SupplierUtils.getOr(mTabCountSupplier, 0),
+@@ -2587,6 +2602,48 @@ public class ToolbarPhone extends ToolbarLayout
+                 mUnfocusedLocationBarLayoutWidth,
+                 mBrowserControlsStateProvider.getControlsPosition(),
+                 urlBar.getWidth());
++        token.setBareRow(bareRowState());
++        return token;
++    }
++
++    // Bare: counts every redraw inside a slot, so a new choice, icon, badge or colour is captured.
++    private long mBareRowChanges;
++
++    /** Bare: a slot of the Adaptive row looks different from the last capture. */
++    public void onBareRowChanged() {
++        mBareRowChanges++;
++    }
++
++    private long bareRowState() {
++        long state = mBareRowChanges;
++        for (View row : mBareRowViews) {
++            state = state * 31 + (row.getVisibility() == VISIBLE ? 1 : 0);
++            state = state * 31 + row.getLeft();
++        }
++        return state;
++    }
++
++    // Bare: the slots are not among the views upstream lists for the captured toolbar, which is
++    // what shows while the bar slides, so without this they vanish for as long as it moves.
++    private void drawBareRow(Canvas canvas) {
++        if (mBarePillsUp) return;
++        for (View row : mBareRowViews) {
++            if (row.getVisibility() != VISIBLE || row.getAlpha() == 0f || row.getWidth() == 0) {
++                continue;
++            }
++            float left = row.getLeft() + row.getTranslationX();
++            float top = row.getTop() + row.getTranslationY();
++            int save =
++                    canvas.saveLayerAlpha(
++                            left,
++                            top,
++                            left + row.getWidth(),
++                            top + row.getHeight(),
++                            Math.round(255 * row.getAlpha()));
++            canvas.translate(left, top);
++            row.draw(canvas);
++            canvas.restoreToCount(save);
++        }
+     }
+ 
+     @Override
+diff --git a/chrome/browser/ui/extensions/extension_action_view_model.cc b/chrome/browser/ui/extensions/extension_action_view_model.cc
+index 234c4fdb260..5c7fb0c61e4 100644
+--- a/chrome/browser/ui/extensions/extension_action_view_model.cc
++++ b/chrome/browser/ui/extensions/extension_action_view_model.cc
+@@ -822,7 +822,7 @@ ExtensionActionViewModel::GetIconImageSource(content::WebContents* web_contents,
+ 
+   std::unique_ptr<IconWithBadgeImageSource::Badge> badge;
+   std::string badge_text = extension_action_->GetDisplayBadgeText(tab_id);
+-  if (!badge_text.empty()) {
++  if (!badge_text.empty() && !bare_hides_badge) {
+     badge = std::make_unique<IconWithBadgeImageSource::Badge>(
+         badge_text, extension_action_->GetBadgeTextColor(tab_id),
+         extension_action_->GetBadgeBackgroundColor(tab_id));
+diff --git a/chrome/browser/ui/extensions/extension_action_view_model.h b/chrome/browser/ui/extensions/extension_action_view_model.h
+index 7c34e1ab2b0..1796e25300d 100644
+--- a/chrome/browser/ui/extensions/extension_action_view_model.h
++++ b/chrome/browser/ui/extensions/extension_action_view_model.h
+@@ -72,6 +72,9 @@ class ExtensionActionViewModel
+   std::string GetId() const override;
+   base::CallbackListSubscription RegisterIconUpdateObserver(
+       base::RepeatingClosure observer) override;
++  // Bare: set for the length of one icon drawn without its badge.
++  inline static bool bare_hides_badge = false;
++
+   ui::ImageModel GetIcon(content::WebContents* web_contents,
+                          const gfx::Size& size) override;
+   std::u16string GetActionName() const override;

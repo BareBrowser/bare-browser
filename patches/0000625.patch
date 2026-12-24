@@ -1,0 +1,651 @@
+diff --git a/chrome/android/chrome_java_resources.gni b/chrome/android/chrome_java_resources.gni
+index d98199221b4..47790e50e35 100644
+--- a/chrome/android/chrome_java_resources.gni
++++ b/chrome/android/chrome_java_resources.gni
+@@ -304,6 +304,7 @@ chrome_java_resources = [
+   "java/res/drawable/ic_drag_handle_24dp.xml",
+   "java/res/drawable/ic_feedback_24dp.xml",
+   "java/res/drawable/ic_find_in_page.xml",
++  "java/res/drawable/bare_ic_reopen.xml",
+   "java/res/drawable/ic_bare_vertical_tabs.xml",
+   "java/res/drawable/ic_bare_vertical_tabs_right.xml",
+   "java/res/drawable/ic_bare_chevron_left.xml",
+diff --git a/chrome/android/java/res/drawable/bare_ic_reopen.xml b/chrome/android/java/res/drawable/bare_ic_reopen.xml
+new file mode 100644
+index 00000000000..e48050cf619
+--- /dev/null
++++ b/chrome/android/java/res/drawable/bare_ic_reopen.xml
+@@ -0,0 +1,15 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 The Chromium Authors
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#FFFFFFFF"
++        android:pathData="M12.5,8c-2.65,0 -5.05,0.99 -6.9,2.6L2,7v9h9l-3.62,-3.62c1.39,-1.16 3.16,-1.88 5.12,-1.88 3.54,0 6.55,2.31 7.6,5.5l2.37,-0.78C21.08,11.03 17.15,8 12.5,8z"/>
++</vector>
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java
+index 62ce5dd1e5b..c7f7b806874 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java
+@@ -5,6 +5,8 @@
+ package org.chromium.chrome.browser.bare.adaptive;
+ 
+ import android.app.Activity;
++import android.content.res.ColorStateList;
++import android.graphics.drawable.GradientDrawable;
+ import android.graphics.Typeface;
+ import android.util.TypedValue;
+ import android.view.Gravity;
+@@ -12,6 +14,9 @@ import android.view.GestureDetector;
+ import android.view.MotionEvent;
+ import android.view.View;
+ import android.view.ViewGroup;
++import android.view.ViewTreeObserver;
++import android.view.inputmethod.EditorInfo;
++import android.widget.EditText;
+ import android.widget.FrameLayout;
+ import android.widget.ImageButton;
+ import android.widget.ImageView;
+@@ -23,9 +28,17 @@ import androidx.annotation.DrawableRes;
+ import androidx.annotation.Nullable;
+ import androidx.annotation.StringRes;
+ import androidx.appcompat.widget.SwitchCompat;
++import androidx.core.graphics.ColorUtils;
+ 
+ import org.chromium.base.Callback;
+ import org.chromium.chrome.R;
++import org.chromium.chrome.browser.tracing.settings.UserAgentPresets;
++import org.chromium.chrome.browser.translate.TranslateUtils;
++import org.chromium.chrome.browser.incognito.IncognitoUtils;
++import org.chromium.chrome.browser.bookmarks.BookmarkModel;
++import org.chromium.chrome.browser.bare.translate.BarePageTranslator;
++import org.chromium.chrome.browser.bare.BarePageTranslation;
++import org.chromium.chrome.browser.bare.passwords.BarePasswordsMenuRow;
+ import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
+ import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+ import org.chromium.chrome.browser.tab.Tab;
+@@ -36,15 +49,21 @@ import org.chromium.chrome.browser.ui.actions.ActionId;
+ import org.chromium.chrome.browser.ui.actions.ActionProperties;
+ import org.chromium.chrome.browser.ui.actions.ActionRegistry;
+ import org.chromium.chrome.browser.ui.bottombar.BottomBarConfigUtils;
++import org.chromium.components.browser_ui.styles.SemanticColorUtils;
+ import org.chromium.components.browser_ui.widget.RiseSheet;
+ import org.chromium.ui.modelutil.PropertyModel;
++import org.chromium.ui.text.EmptyTextWatcher;
+ 
++import java.text.Normalizer;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Locale;
+ import java.util.function.IntConsumer;
+ import java.util.function.Supplier;
+ 
+ /**
+  * The shortcut slots of the one-row Adaptive bar: three before the address and two after it, with
+- * the menu at the end. Each slot holds one of nine shortcuts, chosen by holding it. The menu can
++ * the menu at the end. Each slot holds one shortcut, chosen by holding it. The menu can
+  * sit on either end, and the slots mirror with it. A window too narrow for all five keeps three.
+  *
+  * <p>uBlock Origin and the extensions button are the browser's own views. They are moved into a
+@@ -60,6 +79,16 @@ public final class AdaptiveRowController {
+     public static final int BOOKMARKS = 6;
+     public static final int RELOAD = 7;
+     public static final int DOWNLOADS = 8;
++    public static final int PASSWORDS = 9;
++    public static final int TRANSLATE = 10;
++    public static final int FIND = 11;
++    public static final int NEW_PRIVATE = 12;
++    public static final int HISTORY = 13;
++    public static final int BOOKMARK_PAGE = 14;
++    public static final int REOPEN = 15;
++    public static final int DESKTOP = 16;
++    public static final int IMMERSIVE = 17;
++    public static final int SETTINGS = 18;
+     // Slots 0 to 2 are the first three there were; 3 and 4 are the two a narrow window drops.
+     private static final int[] DEFAULTS = {VERTICAL_TABS, UBO, EXTENSIONS, RELOAD, NEW_TAB};
+     /** The default up to 2.3, which a swap and back could have left written out. */
+@@ -69,7 +98,9 @@ public final class AdaptiveRowController {
+     private static final int[] ADDED = {RELOAD, NEW_TAB, SHARE, BOOKMARKS, EXTENSIONS};
+     /** The order of the choices in the sheet. */
+     private static final int[] ORDER = {
+-        VERTICAL_TABS, EXTENSIONS, NEW_TAB, UBO, TAB_SWITCHER, SHARE, BOOKMARKS, RELOAD, DOWNLOADS
++        VERTICAL_TABS, EXTENSIONS, NEW_TAB, UBO, TAB_SWITCHER, SHARE, BOOKMARKS, RELOAD, DOWNLOADS,
++        PASSWORDS, TRANSLATE, FIND, NEW_PRIVATE, HISTORY, BOOKMARK_PAGE, REOPEN, DESKTOP,
++        IMMERSIVE, SETTINGS
+     };
+ 
+     private final Activity mActivity;
+@@ -84,6 +115,12 @@ public final class AdaptiveRowController {
+     private final Runnable mOpenSwitcher;
+     private final IntConsumer mMenuAction;
+     private final Runnable mRefreshIcons;
++    private final Supplier<BookmarkModel> mBookmarks;
++    private @Nullable ColorStateList mTint;
++    private final ViewTreeObserver.OnWindowFocusChangeListener mFocusListener =
++            focused -> {
++                if (focused) refresh();
++            };
+     private final SlotHost[] mHosts = new SlotHost[SLOTS];
+     private final int mSlotPx;
+     private final float mDp;
+@@ -98,7 +135,9 @@ public final class AdaptiveRowController {
+             Supplier<Tab> tab,
+             Runnable openSwitcher,
+             IntConsumer menuAction,
+-            Runnable refreshIcons) {
++            Runnable refreshIcons,
++            Supplier<BookmarkModel> bookmarks) {
++        mBookmarks = bookmarks;
+         mRefreshIcons = refreshIcons;
+         mActivity = activity;
+         mToolbar = toolbar;
+@@ -123,6 +162,8 @@ public final class AdaptiveRowController {
+         toolbar.setBareRowViews(mHosts);
+         bind();
+         place();
++        // Settings, cards and menus change what some shortcuts can do.
++        toolbar.getViewTreeObserver().addOnWindowFocusChangeListener(mFocusListener);
+         if (menu != null) {
+             menu.addOnLayoutChangeListener(
+                     (v, l, t, r, b, ol, ot, or, ob) -> {
+@@ -135,6 +176,7 @@ public final class AdaptiveRowController {
+ 
+     /** Puts the extension views back where they were, for a clean shutdown. */
+     public void destroy() {
++        mToolbar.getViewTreeObserver().removeOnWindowFocusChangeListener(mFocusListener);
+         for (SlotHost host : mHosts) {
+             host.removeAllViews();
+             ViewGroup parent = (ViewGroup) host.getParent();
+@@ -167,7 +209,7 @@ public final class AdaptiveRowController {
+         for (int i = 0; i < parts.length; i++) {
+             try {
+                 int value = Integer.parseInt(parts[i].trim());
+-                if (value >= 0 && value <= DOWNLOADS) now[i] = value;
++                if (value >= 0 && value <= SETTINGS) now[i] = value;
+             } catch (NumberFormatException e) {
+                 // Keeps the default.
+             }
+@@ -200,6 +242,9 @@ public final class AdaptiveRowController {
+ 
+     private void bind() {
+         for (SlotHost host : mHosts) host.removeAllViews();
++        // A real button no slot holds would otherwise stay where the toolbar first put it.
++        detach(mUbo);
++        detach(mExtensions);
+         for (int slot = 0; slot < SLOTS; slot++) {
+             int choice = choiceOf(slot);
+             SlotHost host = mHosts[slot];
+@@ -217,10 +262,13 @@ public final class AdaptiveRowController {
+         }
+     }
+ 
++    private static void detach(@Nullable View view) {
++        if (view != null && view.getParent() instanceof ViewGroup parent) parent.removeView(view);
++    }
++
+     private static void attach(
+             LinearLayout host, View view, @Nullable ViewGroup.LayoutParams params) {
+-        ViewGroup parent = (ViewGroup) view.getParent();
+-        if (parent != null) parent.removeView(view);
++        detach(view);
+         if (params == null) {
+             host.addView(view);
+         } else {
+@@ -235,15 +283,14 @@ public final class AdaptiveRowController {
+                 .getTheme()
+                 .resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, ripple, true);
+         button.setBackgroundResource(ripple.resourceId);
+-        button.setImageResource(iconFor(choice));
+-        button.setImageTintList(
+-                mActivity.getColorStateList(R.color.default_icon_color_tint_list));
+         button.setScaleType(ImageView.ScaleType.CENTER);
+-        button.setContentDescription(mActivity.getString(labelFor(choice)));
++        button.setTag(choice);
++        apply(button, choice);
+         button.setOnClickListener(
+                 v -> {
+                     ActionHaptics.tick(v);
+                     perform(choice, v);
++                    v.post(this::refresh);
+                 });
+         return button;
+     }
+@@ -272,6 +319,36 @@ public final class AdaptiveRowController {
+                 Tab tab = mTab.get();
+                 if (tab != null) tab.reload();
+                 break;
++            case PASSWORDS:
++                mMenuAction.accept(R.id.bare_passwords_menu_id);
++                break;
++            case TRANSLATE:
++                mMenuAction.accept(R.id.translate_id);
++                break;
++            case FIND:
++                mMenuAction.accept(R.id.find_in_page_id);
++                break;
++            case NEW_PRIVATE:
++                mMenuAction.accept(R.id.new_incognito_tab_menu_id);
++                break;
++            case HISTORY:
++                mMenuAction.accept(R.id.open_history_menu_id);
++                break;
++            case BOOKMARK_PAGE:
++                mMenuAction.accept(R.id.bookmark_this_page_id);
++                break;
++            case REOPEN:
++                mMenuAction.accept(R.id.open_recently_closed_tab);
++                break;
++            case DESKTOP:
++                mMenuAction.accept(R.id.request_desktop_site_id);
++                break;
++            case IMMERSIVE:
++                mMenuAction.accept(R.id.bare_immersive_id);
++                break;
++            case SETTINGS:
++                mMenuAction.accept(R.id.preferences_id);
++                break;
+             default:
+                 break;
+         }
+@@ -303,6 +380,26 @@ public final class AdaptiveRowController {
+                 return R.drawable.ic_star_24dp;
+             case RELOAD:
+                 return R.drawable.ic_refresh_24dp;
++            case PASSWORDS:
++                return R.drawable.bare_settings_ic_key;
++            case TRANSLATE:
++                return R.drawable.ic_translate;
++            case FIND:
++                return R.drawable.ic_find_in_page;
++            case NEW_PRIVATE:
++                return R.drawable.ic_incognito;
++            case HISTORY:
++                return R.drawable.ic_history_24dp;
++            case BOOKMARK_PAGE:
++                return R.drawable.ic_star_24dp;
++            case REOPEN:
++                return R.drawable.bare_ic_reopen;
++            case DESKTOP:
++                return R.drawable.ic_desktop_windows;
++            case IMMERSIVE:
++                return R.drawable.ic_fullscreen_enter;
++            case SETTINGS:
++                return R.drawable.settings_cog;
+             default:
+                 return R.drawable.ic_file_download_24dp;
+         }
+@@ -326,6 +423,26 @@ public final class AdaptiveRowController {
+                 return R.string.menu_bookmarks;
+             case RELOAD:
+                 return R.string.bare_shortcut_reload;
++            case PASSWORDS:
++                return R.string.bare_menu_passwords;
++            case TRANSLATE:
++                return R.string.menu_translate;
++            case FIND:
++                return R.string.menu_find_in_page;
++            case NEW_PRIVATE:
++                return R.string.menu_new_incognito_tab;
++            case HISTORY:
++                return R.string.menu_history;
++            case BOOKMARK_PAGE:
++                return R.string.menu_bookmark;
++            case REOPEN:
++                return R.string.menu_reopen_closed_tab;
++            case DESKTOP:
++                return R.string.menu_request_desktop_site;
++            case IMMERSIVE:
++                return R.string.bare_menu_immersive;
++            case SETTINGS:
++                return R.string.menu_settings;
+             default:
+                 return R.string.menu_downloads;
+         }
+@@ -368,21 +485,206 @@ public final class AdaptiveRowController {
+     private void showShortcutSheet(int slot) {
+         if (RiseSheet.isOpen()) return;
+         ActionHaptics.hold(mHosts[slot]);
+-        LinearLayout list = column(R.string.bare_shortcut_title);
+         int current = choiceOf(slot);
++
++        LinearLayout list = column(0);
++        List<View> rows = new ArrayList<>();
++        List<String> names = new ArrayList<>();
++        // The current choice first, then the rest in their order.
++        List<Integer> offered = new ArrayList<>();
++        offered.add(current);
+         for (int choice : ORDER) {
+-            list.addView(
++            if (choice != current && isOffered(choice)) offered.add(choice);
++        }
++        for (int choice : offered) {
++            View row =
+                     row(
+                             iconFor(choice),
+-                            labelFor(choice),
++                            label(choice),
+                             choice == current,
+                             v -> {
+                                 choose(slot, choice);
+                                 RiseSheet.closeActive();
+-                            }));
++                            });
++            rows.add(row);
++            names.add(searchable(mActivity.getString(label(choice))));
++            list.addView(row);
+         }
+-        if (current == UBO) list.addView(blockedCountRow());
+-        show(list);
++        View count = current == UBO ? blockedCountRow() : null;
++        if (count != null) list.addView(count);
++        int pad = Math.round(16 * mDp);
++        TextView nothing = new TextView(mActivity);
++        nothing.setText(R.string.search_in_settings_no_match);
++        nothing.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
++        nothing.setPadding(pad, pad, pad, pad);
++        nothing.setVisibility(View.GONE);
++        nothing.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
++        list.addView(nothing);
++
++        ScrollView scroll = new ScrollView(mActivity);
++        scroll.addView(list);
++        LinearLayout page = column(0);
++        page.setPadding(0, 0, 0, 0);
++        // Takes the first focus, so the keyboard waits until the field is tapped.
++        page.setFocusableInTouchMode(true);
++        EditText field = new EditText(mActivity);
++        field.setHint(R.string.bare_toolbar_action_search);
++        field.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
++        field.setSingleLine(true);
++        field.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
++        field.setMinimumHeight(Math.round(48 * mDp));
++        field.setPadding(pad, 0, pad, 0);
++        GradientDrawable back = new GradientDrawable();
++        back.setColor(0x22808080);
++        back.setCornerRadius(100 * mDp);
++        field.setBackground(back);
++        field.addTextChangedListener(
++                new EmptyTextWatcher() {
++                    @Override
++                    public void onTextChanged(CharSequence text, int start, int before, int after) {
++                        String wanted = searchable(text.toString().trim());
++                        boolean found = false;
++                        for (int i = 0; i < rows.size(); i++) {
++                            boolean match = names.get(i).contains(wanted);
++                            rows.get(i).setVisibility(match ? View.VISIBLE : View.GONE);
++                            found |= match;
++                        }
++                        if (count != null) {
++                            count.setVisibility(wanted.isEmpty() ? View.VISIBLE : View.GONE);
++                        }
++                        nothing.setVisibility(found ? View.GONE : View.VISIBLE);
++                        scroll.scrollTo(0, 0);
++                    }
++                });
++        LinearLayout.LayoutParams fieldParams =
++                new LinearLayout.LayoutParams(
++                        ViewGroup.LayoutParams.MATCH_PARENT,
++                        ViewGroup.LayoutParams.WRAP_CONTENT);
++        fieldParams.setMargins(pad, 0, pad, Math.round(8 * mDp));
++        page.addView(field, fieldParams);
++        page.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
++
++        View root = mActivity.getWindow().getDecorView();
++        page.measure(
++                View.MeasureSpec.makeMeasureSpec(
++                        RiseSheet.cardWidth(root), View.MeasureSpec.EXACTLY),
++                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
++        list.measure(
++                View.MeasureSpec.makeMeasureSpec(
++                        RiseSheet.cardWidth(root), View.MeasureSpec.EXACTLY),
++                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
++        int height =
++                field.getMeasuredHeight() + fieldParams.bottomMargin + list.getMeasuredHeight();
++        if (RiseSheet.showFitted(root, page, scroll, height)) {
++            int text = ColorUtils.calculateLuminance(RiseSheet.barColor(root)) > 0.5
++                    ? 0xFF1B1B1F
++                    : 0xFFE6E6EA;
++            field.setTextColor(text);
++            field.setHintTextColor(ColorUtils.setAlphaComponent(text, 0x99));
++        }
++    }
++
++    /** Lower case without accents, in the phone's language, so "a" finds "á". */
++    private static String searchable(String text) {
++        return Normalizer.normalize(text, Normalizer.Form.NFD)
++                .replaceAll("\\p{Mn}+", "")
++                .toLowerCase(Locale.getDefault());
++    }
++
++    /** Whether the card lists a shortcut that no slot holds yet. */
++    private static boolean isOffered(int choice) {
++        if (choice == PASSWORDS) return BarePasswordsMenuRow.isVisible();
++        if (choice == TRANSLATE) return BarePageTranslation.canTranslate();
++        return true;
++    }
++
++    /** The label its menu row has right now. */
++    private @StringRes int label(int choice) {
++        Tab tab = mTab.get();
++        if (choice == TRANSLATE && tab != null && BarePageTranslator.isTranslated(tab)) {
++            return R.string.bare_translate_show_original;
++        }
++        if (choice == BOOKMARK_PAGE && isOn(choice)) return R.string.edit_bookmark;
++        if (choice == DESKTOP && UserAgentPresets.isActive()) {
++            return R.string.bare_menu_desktop_site_user_agent_set;
++        }
++        return labelFor(choice);
++    }
++
++    /** Whether a shortcut can do anything on what is in front now. */
++    private boolean canWork(int choice) {
++        Tab tab = mTab.get();
++        boolean page = tab != null && !tab.isNativePage() && tab.getWebContents() != null;
++        switch (choice) {
++            case PASSWORDS:
++                return BarePasswordsMenuRow.isVisible();
++            case TRANSLATE:
++                return tab != null && TranslateUtils.canTranslateCurrentTab(tab);
++            case FIND:
++            case DESKTOP:
++                return page;
++            case BOOKMARK_PAGE:
++                BookmarkModel bookmarks = mBookmarks.get();
++                return page && bookmarks != null && bookmarks.isEditBookmarksEnabled();
++            case NEW_PRIVATE:
++                return tab == null || IncognitoUtils.isIncognitoModeEnabled(tab.getProfile());
++            case REOPEN:
++                return tab == null || !tab.isIncognitoBranded();
++            default:
++                return true;
++        }
++    }
++
++    /** Whether a shortcut that has two states is in its on state. */
++    private boolean isOn(int choice) {
++        Tab tab = mTab.get();
++        if (tab == null || tab.isNativePage() || tab.getWebContents() == null) return false;
++        if (choice == DESKTOP) {
++            return tab.getWebContents().getNavigationController().getUseDesktopUserAgent();
++        }
++        if (choice == BOOKMARK_PAGE) {
++            BookmarkModel bookmarks = mBookmarks.get();
++            return bookmarks != null && bookmarks.hasBookmarkIdForTab(tab);
++        }
++        return false;
++    }
++
++    /** The colour the bar gives its own icons: light ones on a dark or private bar. */
++    public void setTint(@Nullable ColorStateList tint) {
++        mTint = tint;
++        refresh();
++    }
++
++    private ColorStateList tint() {
++        return mTint != null
++                ? mTint
++                : mActivity.getColorStateList(R.color.default_icon_color_tint_list);
++    }
++
++    /** Fades what cannot work on this page and marks what is on. */
++    public void refresh() {
++        for (SlotHost host : mHosts) {
++            if (host.getChildCount() == 0 || !(host.getChildAt(0) instanceof ImageButton button)) {
++                continue;
++            }
++            if (button.getTag() instanceof Integer choice) apply(button, choice);
++        }
++    }
++
++    private void apply(ImageButton button, int choice) {
++        boolean can = canWork(choice);
++        boolean on = can && isOn(choice);
++        button.setEnabled(can);
++        button.setAlpha(can ? 1f : 0.38f);
++        button.setSelected(on);
++        button.setImageResource(
++                on && choice == BOOKMARK_PAGE ? R.drawable.ic_star_filled_24dp : iconFor(choice));
++        button.setImageTintList(
++                on
++                        ? ColorStateList.valueOf(
++                                SemanticColorUtils.getDefaultControlColorActive(mActivity))
++                        : tint());
++        button.setContentDescription(mActivity.getString(label(choice)));
+     }
+ 
+     private View blockedCountRow() {
+@@ -471,8 +773,7 @@ public final class AdaptiveRowController {
+         row.setBackgroundResource(ripple.resourceId);
+         ImageView picture = new ImageView(mActivity);
+         picture.setImageResource(icon);
+-        picture.setImageTintList(
+-                mActivity.getColorStateList(R.color.default_icon_color_tint_list));
++        picture.setImageTintList(tint());
+         row.addView(
+                 picture,
+                 new LinearLayout.LayoutParams(Math.round(24 * mDp), Math.round(24 * mDp)));
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+index fd7a264ec10..ba446b50811 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+@@ -1571,6 +1571,7 @@ public class ToolbarManager
+                         // sometimes be the only update we receive.
+                         updateTabLoadingState(true);
+                         onBackPressStateChanged();
++                        if (mAdaptiveRow != null) mAdaptiveRow.refresh();
+ 
+                         // A URL update is a decent enough indicator that the toolbar widget is in
+                         // a stable state to capture its bitmap for use in fullscreen.
+@@ -3387,7 +3388,9 @@ public class ToolbarManager
+                                 if (openSwitcher != null) openSwitcher.run();
+                             },
+                             id -> mAppMenuDelegate.onOptionsItemSelected(id, null),
+-                            mExtensionsToolbarCoordinator::refreshBareIcons);
++                            mExtensionsToolbarCoordinator::refreshBareIcons,
++                            () -> mBookmarkModelSupplier == null ? null : mBookmarkModelSupplier.get());
++            mAdaptiveRow.setTint(mAppThemeColorProvider.getTint());
+         }
+         org.chromium.chrome.browser.bare.BareStartCover.lift();
+     }
+@@ -3802,6 +3805,7 @@ public class ToolbarManager
+             @Nullable ColorStateList activityFocusTint,
+             @BrandedColorScheme int brandedColorScheme) {
+         updateBookmarkButtonStatus();
++        if (mAdaptiveRow != null) mAdaptiveRow.setTint(tint);
+ 
+         if (mShouldUpdateToolbarPrimaryColor) {
+             mCustomTabThemeColorProvider.setTint(tint, brandedColorScheme);
+@@ -4058,6 +4062,7 @@ public class ToolbarManager
+     }
+ 
+     private void updateBookmarkButtonStatus() {
++        if (mAdaptiveRow != null) mAdaptiveRow.refresh();
+         if (mBookmarkModelSupplier == null) return;
+         Tab currentTab = mLocationBarModel.getTab();
+         BookmarkModel bridge = mBookmarkModelSupplier.get();
+diff --git a/components/browser_ui/widget/android/java/src/org/chromium/components/browser_ui/widget/RiseSheet.java b/components/browser_ui/widget/android/java/src/org/chromium/components/browser_ui/widget/RiseSheet.java
+index ca7eb4ae6f3..ac41b562a67 100644
+--- a/components/browser_ui/widget/android/java/src/org/chromium/components/browser_ui/widget/RiseSheet.java
++++ b/components/browser_ui/widget/android/java/src/org/chromium/components/browser_ui/widget/RiseSheet.java
+@@ -87,6 +87,7 @@ public final class RiseSheet {
+     }
+ 
+     private final PopupWindow mPopup;
++    private boolean mFitsKeyboard;
+     private final Frame mFrame;
+     private final View mScrim;
+     private final LinearLayout mCard;
+@@ -588,6 +589,23 @@ public final class RiseSheet {
+         return sheet;
+     }
+ 
++    /**
++     * A list card whose content has a text field above the part that scrolls: it stays above the
++     * keyboard. {@code contentHeight} is how tall the whole content is.
++     */
++    public static boolean showFitted(View root, View content, View scroll, @Px int contentHeight) {
++        if (!show(root, content, scroll, null, contentHeight, contentHeight)) return false;
++        RiseSheet sheet = sActive;
++        if (sheet == null) return false;
++        sheet.mFitsKeyboard = true;
++        sheet.mPopup.setInputMethodMode(PopupWindow.INPUT_METHOD_NEEDED);
++        // The window keeps its size; the card is fitted above the keyboard here.
++        sheet.mPopup.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
++        sheet.mPopup.update();
++        sheet.mFrame.requestApplyInsets();
++        return true;
++    }
++
+     /** Like {@link #showWeb}, opening at once to a page {@code contentHeight} tall. */
+     public static @Nullable RiseSheet showWebSized(
+             View root, View page, @Px int contentHeight, @Nullable Runnable onDismissed) {
+@@ -940,6 +958,24 @@ public final class RiseSheet {
+         animateTo(mHeight, CLOSE_MS, Interpolators.EMPHASIZED_ACCELERATE, mPopup::dismiss);
+     }
+ 
++    /**
++     * For a card with a text field: the window ends above the keyboard while it is up, so the card
++     * is cut to what is left and goes back to its height afterwards.
++     */
++    private void fitWindow() {
++        if (mClosing) return;
++        int room = Math.max(1, mFrame.getHeight() - mFrame.getPaddingBottom());
++        int height = Math.min(mMaxHeight, room);
++        if (height == mHeight) return;
++        ViewGroup.LayoutParams params = mCard.getLayoutParams();
++        params.height = height;
++        mCard.setLayoutParams(params);
++        mHeight = height;
++        mCompactY = Math.max(0, height - Math.round(mMaxHeight * (1f - mHidden)));
++        stop();
++        moveTo(0);
++    }
++
+     /**
+      * Moves a page card above the keyboard, as tall as the room allows up to its full height, and
+      * back to where it was once the keyboard goes.
+@@ -1025,9 +1061,15 @@ public final class RiseSheet {
+             mWidthDp = config.screenWidthDp;
+         }
+ 
++        @Override
++        protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
++            super.onSizeChanged(width, height, oldWidth, oldHeight);
++            if (mFitsKeyboard && oldHeight > 0) post(RiseSheet.this::fitWindow);
++        }
++
+         @Override
+         public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+-            if (mMode != Mode.WEB) return super.onApplyWindowInsets(insets);
++            if (mMode != Mode.WEB && !mFitsKeyboard) return super.onApplyWindowInsets(insets);
+             // The part of this window the keyboard covers. Zero when the system has already made
+             // the window shorter, so the room is never taken twice.
+             WindowInsetsCompat compat = WindowInsetsCompat.toWindowInsetsCompat(insets, this);

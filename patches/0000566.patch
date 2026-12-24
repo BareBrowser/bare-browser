@@ -1,0 +1,175 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+index 50aef186514..5f89ec4e712 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+@@ -3070,6 +3070,17 @@ public class ToolbarManager
+                                                         /* isWebApp= */ false));
+                 if (mExtensionsToolbarCoordinator != null) {
+                     mToolbar.setExtensionsToolbarCoordinator(mExtensionsToolbarCoordinator);
++                    // Bare: the Adaptive bar has room for the menu and one pinned icon at the
++                    // end; the rest stay pinned and are reached from the menu.
++                    if (BottomBarConfigUtils.isAdaptiveLayout()) {
++                        mExtensionsToolbarCoordinator
++                                .getActionListWidthConsumer()
++                                .updateVisibility(
++                                        mActivity
++                                                .getResources()
++                                                .getDimensionPixelSize(
++                                                        R.dimen.bare_extension_button_width));
++                    }
+                 }
+             }
+         }
+diff --git a/chrome/browser/ui/android/toolbar/BUILD.gn b/chrome/browser/ui/android/toolbar/BUILD.gn
+index 7e88f202715..0b110ac1f9c 100644
+--- a/chrome/browser/ui/android/toolbar/BUILD.gn
++++ b/chrome/browser/ui/android/toolbar/BUILD.gn
+@@ -140,6 +140,7 @@ android_library("core_java") {
+     "java/src/org/chromium/chrome/browser/toolbar/ToolbarFeatures.java",
+     "java/src/org/chromium/chrome/browser/toolbar/ToolbarHairlineView.java",
+     "java/src/org/chromium/chrome/browser/toolbar/ToolbarIntentMetadata.java",
++    "java/src/org/chromium/chrome/browser/toolbar/BareAdaptiveHostname.java",
+     "java/src/org/chromium/chrome/browser/toolbar/BareMinimalLayoutToggle.java",
+     "java/src/org/chromium/chrome/browser/toolbar/ToolbarLongPressMenuHandler.java",
+     "java/src/org/chromium/chrome/browser/toolbar/ToolbarPositionController.java",
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareAdaptiveHostname.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareAdaptiveHostname.java
+new file mode 100644
+index 00000000000..24ca832a540
+--- /dev/null
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareAdaptiveHostname.java
+@@ -0,0 +1,55 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.toolbar;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.chrome.browser.omnibox.UrlBarData;
++import org.chromium.chrome.browser.ui.bottombar.BottomBarConfigUtils;
++import org.chromium.url.GURL;
++import org.chromium.components.embedder_support.util.UrlConstants;
++
++/**
++ * The Adaptive address bar shows only the host of a web page, such as apple.com for
++ * https://www.apple.com/iphone/. What the bar shows when editing is left as it was, so the whole
++ * address is back as soon as the user taps to edit.
++ */
++@NullMarked
++public final class BareAdaptiveHostname {
++    private BareAdaptiveHostname() {}
++
++    /** The data the bar should show: the host only on the Adaptive bar, else unchanged. */
++    public static UrlBarData apply(UrlBarData data) {
++        if (!BottomBarConfigUtils.isAdaptiveLayout()) return data;
++        GURL url = data.url;
++        if (url == null || GURL.isEmptyOrInvalid(url)) return data;
++        String scheme = url.getScheme();
++        if (!UrlConstants.HTTP_SCHEME.equals(scheme) && !UrlConstants.HTTPS_SCHEME.equals(scheme)) {
++            return data;
++        }
++        String host = hostOf(data.displayText.toString(), data.originEndIndex);
++        if (host.isEmpty()) return data;
++        return UrlBarData.create(
++                url, host, 0, host.length(), data.getEditingOrDisplayText().toString());
++    }
++
++    /**
++     * The host out of the text the bar would have shown: the part up to the end of the origin,
++     * without a scheme, a leading www. or a path. Taken from that text and not from the URL so that
++     * a name written in other scripts shows as the bar shows it, not as punycode.
++     */
++    static String hostOf(String displayText, int originEnd) {
++        int end = originEnd > 0 && originEnd <= displayText.length() ? originEnd : displayText.length();
++        String origin = displayText.substring(0, end);
++        int schemeEnd = origin.indexOf("://");
++        if (schemeEnd >= 0) origin = origin.substring(schemeEnd + 3);
++        int slash = origin.indexOf('/');
++        if (slash >= 0) origin = origin.substring(0, slash);
++        // Credentials in front of the host are not part of what the bar shows.
++        int at = origin.lastIndexOf('@');
++        if (at >= 0) origin = origin.substring(at + 1);
++        if (origin.startsWith("www.") && origin.length() > 4) origin = origin.substring(4);
++        return origin;
++    }
++}
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/LocationBarModel.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/LocationBarModel.java
+index fa87633890e..8f98bdd6739 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/LocationBarModel.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/LocationBarModel.java
+@@ -473,6 +473,10 @@ public class LocationBarModel implements ToolbarDataProvider, LocationBarDataPro
+ 
+     @Override
+     public UrlBarData getUrlBarData() {
++        return BareAdaptiveHostname.apply(getStockUrlBarData());
++    }
++
++    private UrlBarData getStockUrlBarData() {
+         // Part of scroll jank investigation http://crbug.com/41426407. Will remove TraceEvent after
+         // the investigation is complete.
+         try (TraceEvent te = TraceEvent.scoped("LocationBarModel.getUrlBarData")) {
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+index 5c661519d7a..01593baacae 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+@@ -1109,6 +1109,27 @@ public class ToolbarPhone extends ToolbarLayout
+      * @return The left bounds of the location bar after accounting for any visible left buttons.
+      */
+     private int getBoundsAfterAccountingForLeftButton() {
++        if (BottomBarConfigUtils.isAdaptiveLayout()) return adaptiveSideReserve();
++        return getBoundsAfterAccountingForLeftButtonStock();
++    }
++
++    /**
++     * Bare: the Adaptive bar keeps its address centered. Both sides reserve the same room, the
++     * larger of what either side needs and two buttons, so adding or removing an icon on one side
++     * does not move the address.
++     */
++    private int adaptiveSideReserve() {
++        int minimum =
++                2 * getResources().getDimensionPixelSize(R.dimen.bare_extension_button_width)
++                        + mToolbarSidePaddingForNtp;
++        return Math.max(
++                minimum,
++                Math.max(
++                        getBoundsAfterAccountingForLeftButtonStock(),
++                        getBoundsAfterAccountingForRightButtonsStock()));
++    }
++
++    private int getBoundsAfterAccountingForLeftButtonStock() {
+         int padding = mToolbarSidePaddingForNtp;
+ 
+         assert mHomeButton.getVisibility() == GONE || mToolbarBackButton.getVisibility() == GONE;
+@@ -1147,6 +1168,11 @@ public class ToolbarPhone extends ToolbarLayout
+      * @return The right bounds of the location bar after accounting for any visible right buttons.
+      */
+     private int getBoundsAfterAccountingForRightButtons() {
++        if (BottomBarConfigUtils.isAdaptiveLayout()) return adaptiveSideReserve();
++        return getBoundsAfterAccountingForRightButtonsStock();
++    }
++
++    private int getBoundsAfterAccountingForRightButtonsStock() {
+         int toolbarButtonsContainerWidth = mToolbarButtonsContainer.getMeasuredWidth();
+ 
+         if (ChromeFeatureList.sToolbarPhoneAnimationRefactor.isEnabled()) {
+@@ -1183,6 +1209,8 @@ public class ToolbarPhone extends ToolbarLayout
+      *     0.
+      */
+     private int getExtensionsWidthInsideLocationBar() {
++        // Bare: the Adaptive bar keeps the extensions beside the address, not inside it.
++        if (BottomBarConfigUtils.isAdaptiveLayout()) return 0;
+         if (!BottomBarConfigUtils.isMinimalLayout()
+                 && !BottomBarConfigUtils.isBottomBarEnabled(getContext())) {
+             return 0;
+@@ -1533,7 +1561,10 @@ public class ToolbarPhone extends ToolbarLayout
+      * on the full layout; the minimal layout and an NTP search box keep the stock expansion.
+      */
+     private boolean bareRestsLikeFocused() {
+-        return bareRestStyle() && !BottomBarConfigUtils.isMinimalLayout();
++        // Bare: the Adaptive bar rests as a narrow centered pill and widens when typing.
++        return bareRestStyle()
++                && !BottomBarConfigUtils.isMinimalLayout()
++                && !BottomBarConfigUtils.isAdaptiveLayout();
+     }
+ 
+     /**

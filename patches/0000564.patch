@@ -1,0 +1,90 @@
+diff --git a/chrome/browser/extensions/bare_filter_subscriber.cc b/chrome/browser/extensions/bare_filter_subscriber.cc
+index 62b776d..ccb3b6d 100644
+--- a/chrome/browser/extensions/bare_filter_subscriber.cc
++++ b/chrome/browser/extensions/bare_filter_subscriber.cc
+@@ -188,6 +188,59 @@ constexpr char kHostListsScript[] = R"(
+ })();
+ )";
+ 
++// Runs inside uBlock Origin's background page on every start, after the one
++// that swapped the stock malware and phishing lists for Bare's pinned files
++// (kHostListsScript). uBlock Origin skips an imported address that its own
++// bad-lists file names and refuses to fetch it, which would leave the profile
++// with no list at all. If a pinned address is named there, or the profile no
++// longer holds it, and the stock list it replaced is off, the stock list is
++// turned back on. A pin the user turned off is left alone: it stays imported.
++constexpr char kHostListsRepairScript[] = R"(
++(function() {
++  var pins = [
++    { url: '%MALWARE%', stock: 'urlhaus-1' },
++    { url: '%PHISHING%', stock: 'curben-phishing' }
++  ];
++  var tries = 0;
++  var timer = setInterval(function() {
++    var ub = window['µBlock'];
++    if (++tries > 120) { clearInterval(timer); return; }
++    if (!ub || !ub.readyToFilter) { return; }
++    clearInterval(timer);
++    if (typeof ub.applyFilterListSelection !== 'function' ||
++        typeof ub.loadFilterLists !== 'function' ||
++        !Array.isArray(ub.selectedFilterLists) ||
++        !ub.userSettings || !Array.isArray(ub.userSettings.importedLists) ||
++        !ub.availableFilterLists) {
++      return;
++    }
++    chrome.storage.local.get('bareHostListsV1', function(got) {
++      // Only a profile that was moved to the pins can have lost them.
++      if (!got || !got.bareHostListsV1) { return; }
++      var listed = function(url) {
++        var bad = ub.badLists;
++        if (!bad) { return false; }
++        if (typeof bad.has === 'function') { return bad.has(url); }
++        return !!bad[url];
++      };
++      var selected = ub.selectedFilterLists.slice();
++      var imported = ub.userSettings.importedLists;
++      var restore = [];
++      pins.forEach(function(p) {
++        if (!ub.availableFilterLists[p.stock]) { return; }
++        if (selected.indexOf(p.stock) !== -1) { return; }
++        if (listed(p.url) || imported.indexOf(p.url) === -1) {
++          restore.push(p.stock);
++        }
++      });
++      if (!restore.length) { return; }
++      ub.applyFilterListSelection({ toSelect: selected.concat(restore) });
++      ub.loadFilterLists();
++    });
++  }, 500);
++})();
++)";
++
+ std::string BuildHostListsScript() {
+   std::string script = kHostListsScript;
+   size_t at = script.find("%MALWARE%");
+@@ -197,6 +250,15 @@ std::string BuildHostListsScript() {
+   return script;
+ }
+ 
++std::string BuildHostListsRepairScript() {
++  std::string script = kHostListsRepairScript;
++  size_t at = script.find("%MALWARE%");
++  script.replace(at, 9, kMalwareUrl);
++  at = script.find("%PHISHING%");
++  script.replace(at, 10, kPhishingUrl);
++  return script;
++}
++
+ std::string BuildScript(bool want) {
+   std::string script = kScript;
+   size_t at = script.find("%URL%");
+@@ -237,6 +299,9 @@ class BareFilterSubscriber : public ExtensionHostRegistry::Observer {
+     host->host_contents()->GetPrimaryMainFrame()->ExecuteJavaScriptForTests(
+         base::UTF8ToUTF16(BuildHostListsScript()), base::NullCallback(),
+         content::ISOLATED_WORLD_ID_GLOBAL);
++    host->host_contents()->GetPrimaryMainFrame()->ExecuteJavaScriptForTests(
++        base::UTF8ToUTF16(BuildHostListsRepairScript()), base::NullCallback(),
++        content::ISOLATED_WORLD_ID_GLOBAL);
+   }
+ 
+   base::ScopedObservation<ExtensionHostRegistry,

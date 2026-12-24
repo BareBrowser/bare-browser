@@ -1,0 +1,250 @@
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 887c0385152..7b8d1b2b54d 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -896,6 +896,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/homepage/settings/RadioButtonGroupHomepagePreference.java",
+   "java/src/org/chromium/chrome/browser/host_zoom/HostZoomListener.java",
+   "java/src/org/chromium/chrome/browser/host_zoom/HostZoomListenerFactory.java",
++  "java/src/org/chromium/chrome/browser/hub/BareHubRootLayout.java",
+   "java/src/org/chromium/chrome/browser/hub/HubLayout.java",
+   "java/src/org/chromium/chrome/browser/hub/HubProvider.java",
+   "java/src/org/chromium/chrome/browser/hub/HubTabSwitcherMetricsRecorder.java",
+diff --git a/chrome/android/java/res/layout/tab_switcher_view_holder.xml b/chrome/android/java/res/layout/tab_switcher_view_holder.xml
+index f7073d7a849..5e42ab78dee 100644
+--- a/chrome/android/java/res/layout/tab_switcher_view_holder.xml
++++ b/chrome/android/java/res/layout/tab_switcher_view_holder.xml
+@@ -5,11 +5,11 @@ Use of this source code is governed by a BSD-style license that can be
+ found in the LICENSE file.
+ -->
+ 
+-<FrameLayout
++<org.chromium.chrome.browser.hub.BareHubRootLayout
+     xmlns:android="http://schemas.android.com/apk/res/android"
+     android:id="@+id/tab_switcher_view_holder"
+     android:layout_width="match_parent"
+     android:layout_height="match_parent"
+     android:visibility="gone"
+     android:background="@macro/default_bg_color">
+-</FrameLayout>
++</org.chromium.chrome.browser.hub.BareHubRootLayout>
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/hub/BareHubRootLayout.java b/chrome/android/java/src/org/chromium/chrome/browser/hub/BareHubRootLayout.java
+new file mode 100644
+index 00000000000..5a8504c56e2
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/hub/BareHubRootLayout.java
+@@ -0,0 +1,53 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.hub;
++
++import android.content.Context;
++import android.graphics.Canvas;
++import android.graphics.Rect;
++import android.util.AttributeSet;
++import android.widget.FrameLayout;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++
++/**
++ * The Hub's root view. For the length of a transition it leaves one band of the window undrawn, so
++ * the address bar underneath stays visible while the Hub's page image and its button row are drawn
++ * everywhere else. Nothing about its layout changes.
++ */
++@NullMarked
++public class BareHubRootLayout extends FrameLayout {
++    private @Nullable Rect mClipOutOnScreen;
++
++    public BareHubRootLayout(Context context, AttributeSet attrs) {
++        super(context, attrs);
++    }
++
++    /** The band, in screen coordinates, to leave undrawn; null to draw everything. */
++    public void setClipOutOnScreen(@Nullable Rect band) {
++        mClipOutOnScreen = band == null ? null : new Rect(band);
++        invalidate();
++    }
++
++    @Override
++    protected void dispatchDraw(Canvas canvas) {
++        Rect band = mClipOutOnScreen;
++        if (band == null) {
++            super.dispatchDraw(canvas);
++            return;
++        }
++        int[] origin = new int[2];
++        getLocationOnScreen(origin);
++        canvas.save();
++        canvas.clipOutRect(
++                band.left - origin[0],
++                band.top - origin[1],
++                band.right - origin[0],
++                band.bottom - origin[1]);
++        super.dispatchDraw(canvas);
++        canvas.restore();
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+index a8b22ab9b2c..ccc29111c05 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+@@ -1871,6 +1871,7 @@ public class ToolbarManager
+                     @Override
+                     public void onStartedShowing(@LayoutType int layoutType) {
+                         if (layoutType == LayoutType.HUB) {
++                            clipHubAboveBottomBar(true);
+                             mInTabSwitcherTransition = true;
+                         }
+                         updateForLayout(layoutType);
+@@ -1879,6 +1880,7 @@ public class ToolbarManager
+                     @Override
+                     public void onFinishedShowing(int layoutType) {
+                         if (layoutType == LayoutType.HUB) {
++                            clipHubAboveBottomBar(false);
+                             mInTabSwitcherTransition = false;
+                             mToolbar.onTabSwitcherTransitionFinished();
+                             mIsTabSwitcherFinishedShowingSupplier.set(true);
+@@ -1892,6 +1894,7 @@ public class ToolbarManager
+                     @Override
+                     public void onStartedHiding(@LayoutType int layoutType) {
+                         if (layoutType == LayoutType.HUB) {
++                            clipHubAboveBottomBar(true);
+                             mInTabSwitcherTransition = true;
+                             mLocationBarModel.updateForNonStaticLayout();
+                             mToolbar.setTabSwitcherMode(false);
+@@ -1905,6 +1908,7 @@ public class ToolbarManager
+                     @Override
+                     public void onFinishedHiding(@LayoutType int layoutType) {
+                         if (layoutType == LayoutType.HUB) {
++                            clipHubAboveBottomBar(false);
+                             mInTabSwitcherTransition = false;
+                             mToolbar.onTabSwitcherTransitionFinished();
+                             updateButtonStatus();
+@@ -2243,6 +2247,38 @@ public class ToolbarManager
+      *
+      * @param layoutType The layout being switched to.
+      */
++    /** Where the address bar sits when it is at the bottom, on screen. Kept for the close. */
++    private android.graphics.@Nullable Rect mBareBottomBarOnScreen;
++
++    /**
++     * Bare: while the Hub opens or closes, its root view (page image, container background) spans
++     * the whole window, so it is drawn over the address bar when that is at the bottom. For the
++     * length of the transition the Hub leaves the bar's band undrawn, and its own button row stays
++     * as it is. The bar's place is read while it is at the bottom, which is when the Hub opens;
++     * on close the bar is still at the top for a moment, so the place read on open is used. It is a
++     * clip only: the Hub's layout and resting state do not change.
++     */
++    private void clipHubAboveBottomBar(boolean clip) {
++        View hub = mActivity.findViewById(R.id.tab_switcher_view_holder);
++        if (!(hub instanceof org.chromium.chrome.browser.hub.BareHubRootLayout root)) return;
++        if (!clip) {
++            root.setClipOutOnScreen(null);
++            return;
++        }
++        int windowHeight = mActivity.getWindow().getDecorView().getHeight();
++        int[] bar = new int[2];
++        mControlContainer.getLocationOnScreen(bar);
++        if (mControlContainer.getHeight() > 0 && windowHeight > 0 && bar[1] > windowHeight / 2) {
++            mBareBottomBarOnScreen =
++                    new android.graphics.Rect(
++                            bar[0],
++                            bar[1],
++                            bar[0] + mControlContainer.getWidth(),
++                            bar[1] + mControlContainer.getHeight());
++        }
++        root.setClipOutOnScreen(mBareBottomBarOnScreen);
++    }
++
+     private void updateForLayout(@LayoutType int layoutType) {
+         if (layoutType == LayoutType.HUB) {
+             mLocationBarModel.updateForNonStaticLayout();
+diff --git a/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubManagerImpl.java b/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubManagerImpl.java
+index a1b2db2dc8e..f06774958ee 100644
+--- a/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubManagerImpl.java
++++ b/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubManagerImpl.java
+@@ -299,13 +299,51 @@ public class HubManagerImpl implements HubManager, HubController {
+         ensureHubCoordinatorIsInitialized();
+ 
+         if (mBottomBarHostManager != null && BottomBarConfigUtils.shouldShowOnGts()) {
+-            mBottomBarHostManager.takeOwnership(
+-                    BottomBarHostManager.Host.HUB, mHubCoordinator::attachBottomBarView);
++            handOverBottomBarWhenHubIsShown();
+         }
+     }
+ 
++    private android.view.ViewTreeObserver.@Nullable OnPreDrawListener mBottomBarHandoverListener;
++
++    /**
++     * Bare: the button row moves from the browsing screen into the Hub's own bottom toolbar. Stock
++     * moves it as the Hub starts to show, but the Hub's container is invisible and has no size for
++     * the first two or three frames, so the row was gone from the screen for that long. The row is
++     * moved on the first draw in which the container is visible and sized, and that draw is
++     * repeated with the row in place, so there is no frame without it.
++     */
++    private void handOverBottomBarWhenHubIsShown() {
++        if (mBottomBarHandoverListener != null) return;
++        final BottomBarHostManager host = mBottomBarHostManager;
++        if (host == null) return;
++        mBottomBarHandoverListener =
++                () -> {
++                    if (!mHubVisibilitySupplier.get()) {
++                        stopBottomBarHandover();
++                        return true;
++                    }
++                    if (mHubContainerView.getVisibility() != android.view.View.VISIBLE
++                            || mHubContainerView.getHeight() <= 0) {
++                        return true;
++                    }
++                    stopBottomBarHandover();
++                    host.takeOwnership(
++                            BottomBarHostManager.Host.HUB, mHubCoordinator::attachBottomBarView);
++                    return false;
++                };
++        mHubContainerView.getViewTreeObserver().addOnPreDrawListener(mBottomBarHandoverListener);
++    }
++
++    private void stopBottomBarHandover() {
++        if (mBottomBarHandoverListener == null) return;
++        android.view.ViewTreeObserver observer = mHubContainerView.getViewTreeObserver();
++        if (observer.isAlive()) observer.removeOnPreDrawListener(mBottomBarHandoverListener);
++        mBottomBarHandoverListener = null;
++    }
++
+     @Override
+     public void onHubLayoutDoneHiding() {
++        stopBottomBarHandover();
+         if (mBottomBarHostManager != null && BottomBarConfigUtils.shouldShowOnGts()) {
+             mBottomBarHostManager.resetOwnership();
+         }
+diff --git a/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/ShrinkExpandHubLayoutAnimatorProvider.java b/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/ShrinkExpandHubLayoutAnimatorProvider.java
+index 9ee6b8c66d3..5cf9a327892 100644
+--- a/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/ShrinkExpandHubLayoutAnimatorProvider.java
++++ b/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/ShrinkExpandHubLayoutAnimatorProvider.java
+@@ -30,6 +30,7 @@ import org.chromium.base.supplier.SyncOneshotSupplier;
+ import org.chromium.base.supplier.SyncOneshotSupplierImpl;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.browser.ui.bottombar.BottomBarConfigUtils;
+ import org.chromium.chrome.browser.ui.bottombar.BottomBarUtils;
+ import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
+ import org.chromium.ui.animation.AnimationPerformanceTracker;
+@@ -369,6 +370,15 @@ public class ShrinkExpandHubLayoutAnimatorProvider implements HubLayoutAnimatorP
+                         ? 0
+                         : Math.max(0, bottomControlsHeight - bottomMargin);
+ 
++        // Bare: the bottom address bar and its button row are real views that stay on screen while
++        // the Hub opens and closes. Stock draws a stand-in for the bottom controls here, in the
++        // bottom bar's colour, scaling it away over the whole height below the page; it covered the
++        // address bar for the length of the animation.
++        if (BottomBarConfigUtils.isBottomBarEnabled(mHubContainerView.getContext())
++                || BottomBarConfigUtils.isMinimalLayout()) {
++            animatingHeight = 0;
++        }
++
+         if (animatingHeight > 0) {
+             Context context = mHubContainerView.getContext();
+             mFakeBottomControlsView = new View(context);

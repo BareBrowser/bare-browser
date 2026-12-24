@@ -1,0 +1,3482 @@
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 7cd9edfb8d4..475723a2336 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -293,6 +293,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/bare/passwords/BareCodeCircleView.java",
+   "java/src/org/chromium/chrome/browser/bare/passwords/BareCodeFillSheet.java",
+   "java/src/org/chromium/chrome/browser/bare/passwords/BareCodePreference.java",
++  "java/src/org/chromium/chrome/browser/bare/passwords/BareDangerPreference.java",
+   "java/src/org/chromium/chrome/browser/bare/passwords/BareMessageCard.java",
+   "java/src/org/chromium/chrome/browser/bare/passwords/BareNoPasswordCard.java",
+   "java/src/org/chromium/chrome/browser/bare/passwords/BareCodesBridge.java",
+@@ -305,6 +306,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsBridge.java",
+   "java/src/org/chromium/chrome/browser/bare/passwords/BareQrDecoder.java",
+   "java/src/org/chromium/chrome/browser/bare/passwords/BareQrMenu.java",
++  "java/src/org/chromium/chrome/browser/bare/passwords/BareVaultWipe.java",
+   "java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsClipboard.java",
+   "java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsEditDialog.java",
+   "java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsListFragment.java",
+diff --git a/chrome/android/java/res/values/bare_passwords_strings.xml b/chrome/android/java/res/values/bare_passwords_strings.xml
+index 4775be5253a..ea502221a5d 100644
+--- a/chrome/android/java/res/values/bare_passwords_strings.xml
++++ b/chrome/android/java/res/values/bare_passwords_strings.xml
+@@ -182,4 +182,19 @@
+     <string name="bare_qr_copy_text" translatable="false">Copy text from QR</string>
+     <string name="bare_qr_link_title" translatable="false">Open this link?</string>
+     <string name="bare_qr_open_in_new_tab" translatable="false">Open in new tab</string>
++    <string name="bare_passwords_need_lock_title" translatable="false">Set a screen lock to use Bare Passwords</string>
++    <string name="bare_passwords_need_lock_message" translatable="false">Bare Passwords needs a PIN, pattern or password on this phone. Your saved passwords and 2FA codes stay encrypted until you set one.</string>
++    <string name="bare_wipe_row" translatable="false">Delete my vault securely</string>
++    <string name="bare_wipe_row_summary" translatable="false">Passwords, notes and 2FA codes on this phone</string>
++    <string name="bare_wipe_title" translatable="false">Delete your vault?</string>
++    <string name="bare_wipe_what" translatable="false">This deletes every password, note and 2FA code saved in Bare on this phone, and the "Never save" list. The key they were encrypted with is destroyed, so they can\'t be read again, even from a copy of the files.</string>
++    <string name="bare_wipe_not" translatable="false">It can\'t reach copies outside Bare on this phone: backup files and CSV exports you saved, another phone you sent Bare to, or your accounts on the sites themselves.</string>
++    <string name="bare_wipe_type" translatable="false">Type delete to continue.</string>
++    <string name="bare_wipe_hint" translatable="false">delete</string>
++    <string name="bare_wipe_button" translatable="false">Delete my vault</string>
++    <string name="bare_wipe_working" translatable="false">Deleting your vault</string>
++    <string name="bare_wipe_done_title" translatable="false">Your vault is deleted</string>
++    <string name="bare_wipe_done" translatable="false">Bare restarts to finish. Bare Passwords stays on, empty, with a new key.</string>
++    <string name="bare_wipe_done_partly" translatable="false">Bare restarts to finish removing what\'s left. Bare Passwords stays on, empty, with a new key.</string>
++    <string name="bare_wipe_restart" translatable="false">Restart Bare</string>
+ </resources>
+diff --git a/chrome/android/java/res/xml/bare_passwords_preferences.xml b/chrome/android/java/res/xml/bare_passwords_preferences.xml
+index fdbbc5ed4c8..94bf89aaad1 100644
+--- a/chrome/android/java/res/xml/bare_passwords_preferences.xml
++++ b/chrome/android/java/res/xml/bare_passwords_preferences.xml
+@@ -15,6 +15,14 @@
+         android:summaryOn="@string/bare_passwords_use_on"
+         android:summaryOff="@string/bare_passwords_use_off" />
+ 
++    <org.chromium.components.browser_ui.settings.CardWithButtonPreference
++        android:key="bare_passwords_need_lock"
++        android:title="@string/bare_passwords_need_lock_title"
++        android:summary="@string/bare_passwords_need_lock_message" />
++
++    <org.chromium.components.browser_ui.settings.CardWithButtonPreference
++        android:key="bare_passwords_vault_problem" />
++
+     <org.chromium.components.browser_ui.settings.CardWithButtonPreference
+         android:key="bare_passwords_no_service"
+         android:title="@string/bare_passwords_no_service_title"
+@@ -52,6 +60,11 @@
+         android:key="bare_passwords_import_export"
+         android:title="@string/bare_passwords_import_export" />
+ 
++    <org.chromium.chrome.browser.bare.passwords.BareDangerPreference
++        android:key="bare_passwords_wipe"
++        android:title="@string/bare_wipe_row"
++        android:summary="@string/bare_wipe_row_summary" />
++
+     <org.chromium.components.browser_ui.settings.ChromeBasePreferenceCategory
+         android:key="bare_passwords_autofill_section"
+         android:title="@string/bare_passwords_autofill_section" />
+@@ -63,7 +76,7 @@
+ 
+     <org.chromium.components.browser_ui.settings.ChromeBasePreference
+         android:key="bare_passwords_addresses"
+-        android:title="@string/autofill_addresses_settings_title"
++        android:title="@string/autofill_addresses_section_title"
+         android:icon="@drawable/ic_location_on_fill_24dp" />
+ 
+     <!-- Moved here from the old Autofill & payments category; the same pref as before. -->
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BareAddCodeCard.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BareAddCodeCard.java
+index 20c00cf996b..2423307c4a7 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BareAddCodeCard.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BareAddCodeCard.java
+@@ -63,6 +63,11 @@ public class BareAddCodeCard implements BarePasswordsBridge.Observer {
+     private @Nullable RadioGroup mAccounts;
+     private final List<BarePasswordsBridge.Login> mLogins = new ArrayList<>();
+     private boolean mClosed;
++    // The session generation the account list was requested under, and the one it was shown
++    // under; a result or a save under any other generation is refused.
++    private long mRequestGeneration;
++    private long mListGeneration;
++    private final Runnable mOnExpired = this::onExpired;
+ 
+     private final Runnable mTick =
+             new Runnable() {
+@@ -95,6 +100,7 @@ public class BareAddCodeCard implements BarePasswordsBridge.Observer {
+             return false;
+         }
+         if (UserPrefs.get(original).getBoolean(PREF_OTHER_SERVICE)) return false;
++        if (!BareDeviceLock.isSecure()) return false;
+         return !BareCodesBridge.pageRealms(webContents).equals("[]");
+     }
+ 
+@@ -115,7 +121,10 @@ public class BareAddCodeCard implements BarePasswordsBridge.Observer {
+         scroll.addView(card.mContent);
+         View root = activity.getWindow().getDecorView();
+         int height = BareMessageCard.measuredHeight(card.mContent, root.getWidth());
+-        RiseSheet.show(root, scroll, scroll, card::onGone, height, height);
++        if (RiseSheet.show(root, scroll, scroll, card::onGone, height, height)) {
++            // A live code and the site's logins.
++            RiseSheet.protectActive();
++        }
+     }
+ 
+     private BareAddCodeCard(Activity activity, WebContents webContents) {
+@@ -248,16 +257,46 @@ public class BareAddCodeCard implements BarePasswordsBridge.Observer {
+         resize();
+ 
+         if (mBridge == null) {
++            mRequestGeneration = BarePasswordsAuth.generation();
+             mBridge = new BarePasswordsBridge(mProfile, this);
+         } else {
+-            mBridge.refresh();
++            requestLogins();
+         }
+     }
+ 
++    private void requestLogins() {
++        if (mBridge == null) return;
++        mRequestGeneration = BarePasswordsAuth.generation();
++        mBridge.refresh();
++    }
++
+     @Override
+     public void onLoginsLoaded(List<BarePasswordsBridge.Login> logins) {
+         if (mClosed || mAccounts == null) return;
+         mLogins.clear();
++        mListGeneration = 0;
++        // The accounts saved for this site are listed only under a screen lock check, and only
++        // the one the request was made under: a request from an expired session does not become
++        // valid because the user started another.
++        if (!BarePasswordsAuth.isCurrent(mRequestGeneration)) {
++            mAccounts.removeAllViews();
++            Button unlock = new Button(mActivity);
++            unlock.setText(R.string.bare_passwords_unlock);
++            unlock.setAllCaps(false);
++            unlock.setOnClickListener(
++                    v ->
++                            BarePasswordsAuth.check(
++                                    mActivity,
++                                    mProfile,
++                                    () -> {
++                                        if (!mClosed) requestLogins();
++                                    }));
++            mAccounts.addView(unlock);
++            resize();
++            return;
++        }
++        mListGeneration = mRequestGeneration;
++        BarePasswordsAuth.addExpiryListener(mOnExpired);
+         for (BarePasswordsBridge.Login login : logins) {
+             if (!login.blocked && mRealms.contains(login.site)) mLogins.add(login);
+         }
+@@ -286,9 +325,19 @@ public class BareAddCodeCard implements BarePasswordsBridge.Observer {
+         resize();
+     }
+ 
++    private void onExpired() {
++        if (!mClosed) RiseSheet.closeActive();
++    }
++
+     private void save() {
+         String input = mInput;
+         if (input == null || mAccounts == null) return;
++        // Saving to an account is covered by the check that listed it, and by that session only.
++        if (!BarePasswordsAuth.isCurrent(mListGeneration)) {
++            mListGeneration = 0;
++            requestLogins();
++            return;
++        }
+         String realm = mRealms.get(0);
+         String username = "";
+         View checked = mAccounts.findViewById(mAccounts.getCheckedRadioButtonId());
+@@ -319,6 +368,7 @@ public class BareAddCodeCard implements BarePasswordsBridge.Observer {
+     }
+ 
+     private void onGone() {
++        BarePasswordsAuth.removeExpiryListener(mOnExpired);
+         mClosed = true;
+         mInput = null;
+         mHandler.removeCallbacks(mTick);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BareCodeFillSheet.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BareCodeFillSheet.java
+index c5a6c23fed4..9bfb18d6387 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BareCodeFillSheet.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BareCodeFillSheet.java
+@@ -269,7 +269,11 @@ public class BareCodeFillSheet {
+                 mActivity,
+                 mProfile,
+                 () -> {
+-                    if (mNativeFill != 0) BareCodeFillSheetJni.get().fill(mNativeFill, index);
++                    if (mNativeFill != 0) {
++                        // The generation says which session this fill was authorized in.
++                        BareCodeFillSheetJni.get()
++                                .fill(mNativeFill, index, BarePasswordsAuth.generation());
++                    }
+                     mPicking = false;
+                     onGone();
+                 },
+@@ -301,7 +305,7 @@ public class BareCodeFillSheet {
+ 
+     @NativeMethods
+     interface Natives {
+-        void fill(long nativeBareCodeFill, int index);
++        void fill(long nativeBareCodeFill, int index, long generation);
+ 
+         void onSheetClosed(long nativeBareCodeFill);
+     }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BareDangerPreference.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BareDangerPreference.java
+new file mode 100644
+index 00000000000..d5fec8f7a93
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BareDangerPreference.java
+@@ -0,0 +1,31 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.bare.passwords;
++
++import android.content.Context;
++import android.util.AttributeSet;
++import android.widget.TextView;
++
++import androidx.preference.PreferenceViewHolder;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++import org.chromium.components.browser_ui.settings.ChromeBasePreference;
++
++/** A settings row with a red title, for an action that deletes. */
++@NullMarked
++public class BareDangerPreference extends ChromeBasePreference {
++    public BareDangerPreference(Context context, @Nullable AttributeSet attrs) {
++        super(context, attrs);
++    }
++
++    @Override
++    public void onBindViewHolder(PreferenceViewHolder holder) {
++        super.onBindViewHolder(holder);
++        TextView title = (TextView) holder.findViewById(android.R.id.title);
++        if (title != null) title.setTextColor(getContext().getColor(R.color.default_red));
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BareNoPasswordCard.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BareNoPasswordCard.java
+index 8fd39a8bb69..5403921c667 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BareNoPasswordCard.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BareNoPasswordCard.java
+@@ -42,16 +42,21 @@ public class BareNoPasswordCard implements BarePasswordsBridge.Observer {
+     private long mNativeFill;
+     private final Activity mActivity;
+     private final Profile mProfile;
++    // The receiving frame's origin, scheme and port included.
+     private final String mHost;
++    // The frame isn't of the page's own origin: the card says so and fills nothing.
++    private final boolean mBlocked;
+     private final LinearLayout mContent;
+     private @Nullable BarePasswordsBridge mBridge;
+     private final Runnable mOnExpired = this::onExpired;
+ 
+-    private BareNoPasswordCard(long nativeFill, Activity activity, Profile profile, String host) {
++    private BareNoPasswordCard(
++            long nativeFill, Activity activity, Profile profile, String host, boolean blocked) {
+         mNativeFill = nativeFill;
+         mActivity = activity;
+         mProfile = profile;
+         mHost = host;
++        mBlocked = blocked;
+         mContent = new LinearLayout(activity);
+         mContent.setOrientation(LinearLayout.VERTICAL);
+         int side = dp(24);
+@@ -60,14 +65,21 @@ public class BareNoPasswordCard implements BarePasswordsBridge.Observer {
+ 
+     @CalledByNative
+     private static @Nullable BareNoPasswordCard show(
+-            WebContents webContents, long nativeFill, @JniType("std::u16string") String host) {
++            WebContents webContents,
++            long nativeFill,
++            @JniType("std::u16string") String host,
++            boolean blocked) {
+         WindowAndroid window = webContents.getTopLevelNativeWindow();
+         @Nullable Activity activity = window == null ? null : window.getActivity().get();
+         if (activity == null || RiseSheet.isOpen()) return null;
+         BareNoPasswordCard card =
+                 new BareNoPasswordCard(
+-                        nativeFill, activity, Profile.fromWebContents(webContents), host);
+-        card.showStart();
++                        nativeFill, activity, Profile.fromWebContents(webContents), host, blocked);
++        if (blocked) {
++            card.showBlocked();
++        } else {
++            card.showStart();
++        }
+         ScrollView scroll = new ScrollView(activity);
+         scroll.addView(card.mContent);
+         View root = activity.getWindow().getDecorView();
+@@ -77,6 +89,14 @@ public class BareNoPasswordCard implements BarePasswordsBridge.Observer {
+         return card;
+     }
+ 
++    /** A frame of another origin: nothing is offered, and the card names whose frame it is. */
++    private void showBlocked() {
++        mContent.removeAllViews();
++        addTitle(mActivity.getString(R.string.bare_passwords_frame_title, mHost));
++        addText(mActivity.getString(R.string.bare_passwords_frame_message));
++        addLink(R.string.bare_codes_open_passwords, this::openPasswords);
++    }
++
+     private void showStart() {
+         mContent.removeAllViews();
+         addTitle(mActivity.getString(R.string.bare_passwords_none_title, mHost));
+@@ -134,10 +154,22 @@ public class BareNoPasswordCard implements BarePasswordsBridge.Observer {
+         addPrimary(
+                 mActivity.getString(R.string.bare_passwords_fill),
+                 () -> {
+-                    if (mBridge == null || mNativeFill == 0) return;
+-                    BareNoPasswordCardJni.get()
+-                            .fillPassword(mNativeFill, login.username, mBridge.getPassword(login));
+-                    RiseSheet.closeActive();
++                    if (mBridge == null || mNativeFill == 0 || mBlocked) return;
++                    // Fills only inside the 60 seconds a check covers; after that, ask again.
++                    BarePasswordsAuth.check(
++                            mActivity,
++                            mProfile,
++                            () -> {
++                                if (mBridge == null || mNativeFill == 0) return;
++                                // The generation names the session this fill was authorized in.
++                                BareNoPasswordCardJni.get()
++                                        .fillPassword(
++                                                mNativeFill,
++                                                login.username,
++                                                mBridge.getPassword(login),
++                                                BarePasswordsAuth.generation());
++                                RiseSheet.closeActive();
++                            });
+                 });
+     }
+ 
+@@ -230,7 +262,8 @@ public class BareNoPasswordCard implements BarePasswordsBridge.Observer {
+         void fillPassword(
+                 long nativeBareCodeFill,
+                 @JniType("std::u16string") String username,
+-                @JniType("std::u16string") String password);
++                @JniType("std::u16string") String password,
++                long generation);
+ 
+         void onClosed(long nativeBareCodeFill);
+     }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsAuth.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsAuth.java
+index 46144568d9d..2622ed82375 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsAuth.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsAuth.java
+@@ -6,12 +6,16 @@ package org.chromium.chrome.browser.bare.passwords;
+ 
+ import android.app.Activity;
+ import android.content.Intent;
+-import android.os.SystemClock;
+ import android.provider.Settings;
+ 
+ import androidx.appcompat.app.AlertDialog;
+ 
++import org.jni_zero.CalledByNative;
++import org.jni_zero.NativeMethods;
++
+ import org.chromium.base.Callback;
++import org.chromium.base.task.PostTask;
++import org.chromium.base.task.TaskTraits;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.R;
+@@ -20,18 +24,91 @@ import org.chromium.chrome.browser.device_reauth.DeviceAuthSource;
+ import org.chromium.chrome.browser.device_reauth.ReauthenticatorBridge;
+ import org.chromium.chrome.browser.profiles.Profile;
+ 
++import java.util.ArrayList;
++import java.util.List;
++
+ /**
+- * The screen lock check for the Passwords screens. A successful check covers further actions for
+- * 60 seconds while the screens stay open; leaving them ends it.
++ * The screen lock check for everything that shows saved passwords, 2FA codes or the accounts they
++ * belong to. A successful check opens a session of 60 seconds counted from that check; actions
++ * inside it don't ask again, and only another real check (one that prompted the user) restarts the
++ * 60 seconds. It ends at 60 seconds, or when the last Passwords screen closes, and then everything
++ * shown from it has to be taken down; screens and cards register with {@link #addExpiryListener}
++ * for that.
++ *
++ * <p>Each prompt is an attempt in native code (bare_passwords::AuthSession). Ending the session
++ * voids every attempt still on screen, so a "yes" given after that opens nothing. A "yes" that
++ * arrives from inside the system call, without a prompt, is a cached answer and counts as "no".
+  */
+ @NullMarked
+ public final class BarePasswordsAuth {
+-    private static final long VALID_MS = 60_000;
+-    private static long sLastSuccess;
++    private static final List<Runnable> sExpiryListeners = new ArrayList<>();
++    private static boolean sInitialized;
+     private static int sOpenScreens;
+ 
+     private BarePasswordsAuth() {}
+ 
++    /**
++     * True while the 60 seconds after the last check are running. The session lives in native
++     * code, so native interfaces (Touch to Fill's list of every password) share it.
++     */
++    public static boolean isValid() {
++        return BarePasswordsAuthJni.get().isValid();
++    }
++
++    /** 0 when there is no session. */
++    public static long generation() {
++        return BarePasswordsAuthJni.get().generation();
++    }
++
++    /**
++     * True if {@code generation} is the running session's. Whatever was authorized under one
++     * generation must not be shown or delivered under another.
++     */
++    public static boolean isCurrent(long generation) {
++        return generation != 0 && isValid() && generation() == generation;
++    }
++
++
++    /** Calls {@code listener}, on the main thread, each time a session ends. */
++    public static void addExpiryListener(Runnable listener) {
++        if (!sInitialized) {
++            sInitialized = true;
++            BarePasswordsAuthJni.get().init();
++        }
++        if (!sExpiryListeners.contains(listener)) sExpiryListeners.add(listener);
++    }
++
++    public static void removeExpiryListener(Runnable listener) {
++        sExpiryListeners.remove(listener);
++    }
++
++    /** Ends the session now; the expiry listeners hear about it. */
++    public static void forget() {
++        BarePasswordsAuthJni.get().end();
++    }
++
++    @CalledByNative
++    private static void onExpired() {
++        for (Runnable listener : new ArrayList<>(sExpiryListeners)) listener.run();
++    }
++
++    @NativeMethods
++    interface Natives {
++        void init();
++
++        boolean isValid();
++
++        long generation();
++
++        long beginAttempt();
++
++        long completeAttempt(long attempt);
++
++        void cancelAttempt(long attempt);
++
++        void end();
++    }
++
+     /** Called by each Passwords screen when it starts and stops. */
+     public static void screenShown() {
+         sOpenScreens++;
+@@ -40,7 +117,7 @@ public final class BarePasswordsAuth {
+     /** Returns how many Passwords screens are still shown. */
+     public static int screenHidden() {
+         sOpenScreens = Math.max(0, sOpenScreens - 1);
+-        if (sOpenScreens == 0) sLastSuccess = 0;
++        if (sOpenScreens == 0) forget();
+         return sOpenScreens;
+     }
+ 
+@@ -49,41 +126,74 @@ public final class BarePasswordsAuth {
+      * last one. With no screen lock set, explains that one is needed instead.
+      */
+     public static void check(Activity activity, Profile profile, Runnable onSuccess) {
+-        if (sLastSuccess != 0 && SystemClock.elapsedRealtime() - sLastSuccess < VALID_MS) {
++        check(activity, profile, onSuccess, () -> {});
++    }
++
++    /** Like {@link #check}, and runs {@code onFailure} if the check fails or can't be made. */
++    public static void check(
++            Activity activity, Profile profile, Runnable onSuccess, Runnable onFailure) {
++        if (isValid()) {
+             onSuccess.run();
+             return;
+         }
+-        ReauthenticatorBridge bridge =
+-                ReauthenticatorBridge.create(activity, profile, DeviceAuthSource.PASSWORD_MANAGER);
+-        if (bridge.getBiometricAvailabilityStatus() == BiometricStatus.UNAVAILABLE) {
+-            bridge.destroy();
+-            showNoScreenLock(activity);
+-            return;
+-        }
+-        Callback<Boolean> done =
+-                success -> {
+-                    bridge.destroy();
+-                    if (!success) return;
+-                    sLastSuccess = SystemClock.elapsedRealtime();
+-                    onSuccess.run();
+-                };
+-        bridge.reauthenticate(done);
++        ask(activity, profile, grant -> onSuccess.run(), onFailure);
+     }
+ 
+-    /** Like {@link #check}, but always asks: for the plain CSV export. */
++    /** Like {@link #check}, but always asks: for wiping the vault. */
+     public static void checkAlways(Activity activity, Profile profile, Runnable onSuccess) {
++        checkAlways(activity, profile, onSuccess, () -> {});
++    }
++
++    /** Like {@link #checkAlways}, and runs {@code onFailure} if the check fails or can't be made. */
++    public static void checkAlways(
++            Activity activity, Profile profile, Runnable onSuccess, Runnable onFailure) {
++        ask(activity, profile, grant -> onSuccess.run(), onFailure);
++    }
++
++    /**
++     * Always asks, and hands {@code onGranted} the session the check opened or renewed: for the
++     * plain CSV export, which carries it to the end of the write.
++     */
++    public static void checkAlwaysForGrant(
++            Activity activity, Profile profile, Callback<Long> onGranted, Runnable onFailure) {
++        ask(activity, profile, onGranted, onFailure);
++    }
++
++    private static void ask(
++            Activity activity, Profile profile, Callback<Long> onGranted, Runnable onFailure) {
+         ReauthenticatorBridge bridge =
+                 ReauthenticatorBridge.create(activity, profile, DeviceAuthSource.PASSWORD_MANAGER);
+         if (bridge.getBiometricAvailabilityStatus() == BiometricStatus.UNAVAILABLE) {
+             bridge.destroy();
+             showNoScreenLock(activity);
++            onFailure.run();
+             return;
+         }
+-        bridge.reauthenticate(
++        final long attempt = BarePasswordsAuthJni.get().beginAttempt();
++        final boolean[] insideCall = {true};
++        Callback<Boolean> done =
+                 success -> {
+                     bridge.destroy();
+-                    if (success) onSuccess.run();
+-                });
++                    // The bridge asks with no validity window, so a real answer always comes
++                    // later; one given from inside reauthenticate() was not the user's.
++                    boolean cached = insideCall[0];
++                    long grant =
++                            success && !cached
++                                    ? BarePasswordsAuthJni.get().completeAttempt(attempt)
++                                    : 0;
++                    if (grant == 0) {
++                        BarePasswordsAuthJni.get().cancelAttempt(attempt);
++                        if (cached) {
++                            PostTask.postTask(TaskTraits.UI_DEFAULT, onFailure);
++                        } else {
++                            onFailure.run();
++                        }
++                        return;
++                    }
++                    onGranted.onResult(grant);
++                };
++        bridge.reauthenticate(done);
++        insideCall[0] = false;
+     }
+ 
+     /** True if the phone has a screen lock, so the checks can run. */
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsBridge.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsBridge.java
+index 8688cd24ae5..486caf143eb 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsBridge.java
+@@ -11,6 +11,7 @@ import org.json.JSONArray;
+ import org.json.JSONException;
+ import org.json.JSONObject;
+ 
++import org.chromium.base.Callback;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.chrome.browser.profiles.Profile;
+ 
+@@ -19,8 +20,9 @@ import java.util.List;
+ 
+ /**
+  * Reads and changes the saved passwords for Bare's Passwords screens. The list has sites,
+- * usernames and dates only; {@link #getPassword} and {@link #getNote} are called after the
+- * screen lock check.
++ * usernames and dates only; {@link #getPassword}, {@link #getNote}, {@link #update} and {@link
++ * #remove} pass the live screen lock session, and native code refuses them (empty string, stale,
++ * false) when there is none.
+  */
+ @NullMarked
+ public class BarePasswordsBridge {
+@@ -89,12 +91,12 @@ public class BarePasswordsBridge {
+ 
+     public String getPassword(Login login) {
+         if (mNativeBridge == 0) return "";
+-        return BarePasswordsBridgeJni.get().getPassword(mNativeBridge, mGeneration, login.index);
++        return BarePasswordsBridgeJni.get().getPassword(mNativeBridge, mGeneration, login.index, BarePasswordsAuth.generation());
+     }
+ 
+     public String getNote(Login login) {
+         if (mNativeBridge == 0) return "";
+-        return BarePasswordsBridgeJni.get().getNote(mNativeBridge, mGeneration, login.index);
++        return BarePasswordsBridgeJni.get().getNote(mNativeBridge, mGeneration, login.index, BarePasswordsAuth.generation());
+     }
+ 
+     public int add(String site, String username, String password, String note) {
+@@ -105,12 +107,20 @@ public class BarePasswordsBridge {
+     public int update(Login login, String username, String password, String note) {
+         if (mNativeBridge == 0) return RESULT_STALE;
+         return BarePasswordsBridgeJni.get()
+-                .update(mNativeBridge, mGeneration, login.index, username, password, note);
++                .update(
++                        mNativeBridge,
++                        mGeneration,
++                        login.index,
++                        username,
++                        password,
++                        note,
++                        BarePasswordsAuth.generation());
+     }
+ 
+     public boolean remove(Login login) {
+         if (mNativeBridge == 0) return false;
+-        return BarePasswordsBridgeJni.get().remove(mNativeBridge, mGeneration, login.index);
++        return BarePasswordsBridgeJni.get()
++                .remove(mNativeBridge, mGeneration, login.index, BarePasswordsAuth.generation());
+     }
+ 
+     @CalledByNative
+@@ -133,13 +143,57 @@ public class BarePasswordsBridge {
+         if (mNativeBridge != 0) BarePasswordsBridgeJni.get().fetch(mNativeBridge);
+     }
+ 
++    // Same values as bare_passwords::VaultStatus in keystore_key_provider.h.
++    static final int VAULT_UNAVAILABLE = 2;
++    static final int VAULT_RECOVERY_REQUIRED = 3;
++
++    /** What the last look at the vault's key found; 0 until it has been asked for. */
++    static int vaultStatus() {
++        return BarePasswordsBridgeJni.get().vaultStatus();
++    }
++
++    // Same values as bare_passwords::RecoveryReason in keystore_key_provider.h.
++    static final int REASON_KEY_MISSING = 1;
++    static final int REASON_KEY_DOES_NOT_OPEN = 3;
++    static final int REASON_KEY_INVALIDATED = 5;
++    static final int REASON_KEY_FILE_DAMAGED = 2;
++    static final int REASON_UNSUPPORTED_FORMAT = 6;
++
++    /** Why the vault can't be opened, when {@link #vaultStatus} says it can't; else 0. */
++    static int vaultReason() {
++        return BarePasswordsBridgeJni.get().vaultReason();
++    }
++
+     /** A strong password from Chromium's generator, with its default rules. */
+     public static String generatePassword() {
+         return BarePasswordsBridgeJni.get().generatePassword();
+     }
+ 
++    // What wipeVault() answers. Must match bare_passwords_bridge.cc.
++    static final int WIPE_REFUSED = -1;
++    static final int WIPE_PARTLY = 0;
++    static final int WIPE_DONE = 1;
++
++    /**
++     * Deletes every saved login, "Never save" site and 2FA code, then the Keystore key, and marks
++     * the files to go at the next start. Only for {@code operation}, a wipe that {@link
++     * BareSecretOperations#authorize} just checked: anything else gets {@link #WIPE_REFUSED} and
++     * nothing is touched. {@link #WIPE_PARTLY} if a store couldn't be emptied or the key is still
++     * there.
++     */
++    public static void wipeVault(Profile profile, long operation, Callback<Integer> done) {
++        BarePasswordsBridgeJni.get().wipeVault(profile, operation, done);
++    }
++
+     @NativeMethods
+     interface Natives {
++        int vaultStatus();
++
++        int vaultReason();
++
++        void wipeVault(
++                @JniType("Profile*") Profile profile, long operation, Callback<Integer> done);
++
+         @JniType("std::u16string")
+         String generatePassword();
+ 
+@@ -148,10 +202,10 @@ public class BarePasswordsBridge {
+         void fetch(long nativeBarePasswordsBridge);
+ 
+         @JniType("std::u16string")
+-        String getPassword(long nativeBarePasswordsBridge, int generation, int index);
++        String getPassword(long nativeBarePasswordsBridge, int generation, int index, long grant);
+ 
+         @JniType("std::u16string")
+-        String getNote(long nativeBarePasswordsBridge, int generation, int index);
++        String getNote(long nativeBarePasswordsBridge, int generation, int index, long grant);
+ 
+         int add(
+                 long nativeBarePasswordsBridge,
+@@ -166,9 +220,10 @@ public class BarePasswordsBridge {
+                 int index,
+                 @JniType("std::u16string") String username,
+                 @JniType("std::u16string") String password,
+-                @JniType("std::u16string") String note);
++                @JniType("std::u16string") String note,
++                long grant);
+ 
+-        boolean remove(long nativeBarePasswordsBridge, int generation, int index);
++        boolean remove(long nativeBarePasswordsBridge, int generation, int index, long grant);
+ 
+         void destroy(long nativeBarePasswordsBridge);
+     }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsClipboard.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsClipboard.java
+index 4f2c9f7a5df..c6c9f29399b 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsClipboard.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsClipboard.java
+@@ -4,25 +4,38 @@
+ 
+ package org.chromium.chrome.browser.bare.passwords;
+ 
++import android.content.BroadcastReceiver;
+ import android.content.ClipData;
+ import android.content.ClipDescription;
+ import android.content.ClipboardManager;
+ import android.content.Context;
++import android.content.Intent;
++import android.content.IntentFilter;
+ import android.os.Handler;
+ import android.os.Looper;
+ import android.os.PersistableBundle;
+ 
++import org.chromium.base.ContextUtils;
+ import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
+ 
+ /**
+  * Copies a password or username. Passwords are marked sensitive, so Android 13+ hides them in its
+- * clipboard preview, and are cleared after 60 seconds if they're still on the clipboard.
++ * clipboard preview, and are cleared after 60 seconds if they're still on the clipboard, or sooner:
++ * when the screen lock session ends or the screen turns off.
++ *
++ * <p>Android lets only the app in the foreground read the clipboard, and Bare clears only what it
++ * put there, so a clear that comes while Bare is in the background can't happen; the 60 second
++ * clear then runs when it can.
+  */
+ @NullMarked
+ public final class BarePasswordsClipboard {
+     private static final long CLEAR_AFTER_MS = 60_000;
+     private static final String SECRET_LABEL = "Bare Passwords";
+     private static final Handler sHandler = new Handler(Looper.getMainLooper());
++    private static @Nullable Context sPending;
++    private static @Nullable BroadcastReceiver sScreenOff;
++    private static final Runnable sOnSessionEnded = BarePasswordsClipboard::clearPending;
+ 
+     private BarePasswordsClipboard() {}
+ 
+@@ -40,6 +53,50 @@ public final class BarePasswordsClipboard {
+         manager(app).setPrimaryClip(clip);
+         sHandler.removeCallbacksAndMessages(null);
+         sHandler.postDelayed(() -> clearIfStillOurs(app), CLEAR_AFTER_MS);
++        watch(app);
++    }
++
++    /** Clears early, when the session ends or the screen goes off, until the secret is gone. */
++    private static void watch(Context app) {
++        sPending = app;
++        BarePasswordsAuth.addExpiryListener(sOnSessionEnded);
++        if (sScreenOff == null) {
++            sScreenOff =
++                    new BroadcastReceiver() {
++                        @Override
++                        public void onReceive(Context context, Intent intent) {
++                            clearPending();
++                        }
++                    };
++            ContextUtils.registerProtectedBroadcastReceiver(
++                    app, sScreenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF));
++        }
++    }
++
++    private static void clearPending() {
++        Context app = sPending;
++        if (app == null) return;
++        // Not clearNow(): if this one can't read the clipboard, the 60 second clear must stay.
++        clearIfStillOurs(app);
++    }
++
++    private static void unwatch(Context app) {
++        sPending = null;
++        BarePasswordsAuth.removeExpiryListener(sOnSessionEnded);
++        if (sScreenOff != null) {
++            try {
++                app.unregisterReceiver(sScreenOff);
++            } catch (IllegalArgumentException e) {
++                // Not registered.
++            }
++            sScreenOff = null;
++        }
++    }
++
++    /** Clears a password or code Bare put on the clipboard, now. */
++    public static void clearNow(Context context) {
++        sHandler.removeCallbacksAndMessages(null);
++        clearIfStillOurs(context.getApplicationContext());
+     }
+ 
+     private static void clearIfStillOurs(Context context) {
+@@ -47,12 +104,14 @@ public final class BarePasswordsClipboard {
+         try {
+             ClipDescription description = manager.getPrimaryClipDescription();
+             CharSequence label = description == null ? null : description.getLabel();
+-            if (label == null || !SECRET_LABEL.contentEquals(label)) {
+-                return;
++            if (label != null && SECRET_LABEL.contentEquals(label)) {
++                manager.clearPrimaryClip();
+             }
+-            manager.clearPrimaryClip();
++            // Ours is gone, or something else replaced it: nothing more to watch for.
++            unwatch(context.getApplicationContext());
+         } catch (SecurityException e) {
+-            // Android doesn't let apps in the background read the clipboard.
++            // Android doesn't let apps in the background read the clipboard. The 60 second clear
++            // still comes, and so do the next session end and screen off.
+         }
+     }
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsSettingsFragment.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsSettingsFragment.java
+index ea653b8dfd3..008ad057490 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsSettingsFragment.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BarePasswordsSettingsFragment.java
+@@ -60,6 +60,9 @@ public class BarePasswordsSettingsFragment extends ChromeBaseSettingsFragment
+     private final SettableMonotonicObservableSupplier<String> mPageTitle =
+             ObservableSuppliers.createMonotonic();
+     private @Nullable BarePasswordsBridge mBridge;
++    private @Nullable List<BarePasswordsBridge.Login> mLastLogins;
++    // The counts show only while a screen lock check is running.
++    private final Runnable mOnExpired = () -> updateRows(null);
+ 
+     @Override
+     public void onCreatePreferences(@Nullable Bundle savedInstanceState, @Nullable String rootKey) {
+@@ -87,6 +90,20 @@ public class BarePasswordsSettingsFragment extends ChromeBaseSettingsFragment
+         noService.setOnButtonClick(this::openServicePicker);
+         noService.setIconResource(R.drawable.ic_warning_red_24dp);
+ 
++        CardWithButtonPreference problem = findPreference("bare_passwords_vault_problem");
++        problem.setButtonText(getString(R.string.bare_wipe_restart));
++        problem.setOnButtonClick(() -> ApplicationLifetime.terminate(/* restart= */ true));
++        problem.setIconResource(R.drawable.ic_warning_red_24dp);
++
++        CardWithButtonPreference needLock = findPreference("bare_passwords_need_lock");
++        needLock.setButtonText(getString(R.string.bare_passwords_no_lock_button));
++        needLock.setOnButtonClick(
++                () -> requireContext().startActivity(new Intent(Settings.ACTION_SECURITY_SETTINGS)));
++        needLock.setIconResource(R.drawable.ic_warning_red_24dp);
++
++        onClick(
++                "bare_passwords_wipe",
++                () -> BareVaultWipe.start(requireActivity(), getProfile()));
+         onClick("bare_passwords_service", this::openServicePicker);
+         onClick("bare_passwords_saved", () -> open(BarePasswordsListFragment.class));
+         onClick("bare_passwords_never_saved", () -> open(BarePasswordsBlockedFragment.class));
+@@ -99,11 +116,16 @@ public class BarePasswordsSettingsFragment extends ChromeBaseSettingsFragment
+         onClick(
+                 "bare_passwords_addresses",
+                 () -> SettingsNavigationHelper.showAutofillProfileSettings(getContext()));
++
++        // Rows start visible in the XML; settle them now, before the page is first drawn, so the
++        // intro card and the screen lock warning never flash on a page that doesn't need them.
++        updateRows(null);
+     }
+ 
+     @Override
+     public void onResume() {
+         super.onResume();
++        BarePasswordsAuth.addExpiryListener(mOnExpired);
+         if (mBridge == null) mBridge = new BarePasswordsBridge(getProfile(), this);
+         updateRows(null);
+     }
+@@ -111,6 +133,7 @@ public class BarePasswordsSettingsFragment extends ChromeBaseSettingsFragment
+     @Override
+     public void onPause() {
+         super.onPause();
++        BarePasswordsAuth.removeExpiryListener(mOnExpired);
+         if (mBridge != null) {
+             mBridge.destroy();
+             mBridge = null;
+@@ -119,6 +142,7 @@ public class BarePasswordsSettingsFragment extends ChromeBaseSettingsFragment
+ 
+     @Override
+     public void onLoginsLoaded(List<BarePasswordsBridge.Login> logins) {
++        mLastLogins = logins;
+         updateRows(logins);
+     }
+ 
+@@ -134,10 +158,58 @@ public class BarePasswordsSettingsFragment extends ChromeBaseSettingsFragment
+         @Nullable String service = currentServicePackage(getContext());
+         boolean usableService = service != null && !GOOGLE_AUTOFILL_PACKAGE.equals(service);
+ 
++        // Without a screen lock nothing is shown; what's saved waits, encrypted.
++        boolean locked = BareDeviceLock.isSecure();
++        findPreference("bare_passwords_need_lock").setVisible(on && !locked);
++
+         ChromeSwitchPreference use = findPreference("bare_passwords_use");
+         use.setChecked(on);
++        // Why filling is off, in plain words, right under the switch: never turned on, turned
++        // off, or on but with no screen lock (the card below that then says what to do).
++        if (on) {
++            use.setSummaryOn(
++                    locked
++                            ? getString(R.string.bare_passwords_use_on)
++                            : getString(R.string.bare_passwords_reason_no_lock));
++        } else {
++            use.setSummaryOff(
++                    state == STATE_UNDECIDED
++                            ? getString(R.string.bare_passwords_reason_undecided)
++                            : getString(R.string.bare_passwords_reason_off));
++        }
+         findPreference("bare_passwords_choice").setVisible(state == STATE_UNDECIDED);
+-        findPreference("bare_passwords_import_export").setVisible(state != STATE_UNDECIDED);
++        // When the vault's key can't open the saved data, say so and offer only what is safe:
++        // nothing is replaced, and the one way out that deletes anything is Delete my vault.
++        int vault = BarePasswordsBridge.vaultStatus();
++        boolean recovery = vault == BarePasswordsBridge.VAULT_RECOVERY_REQUIRED;
++        boolean problem = recovery || vault == BarePasswordsBridge.VAULT_UNAVAILABLE;
++        CardWithButtonPreference problemCard = findPreference("bare_passwords_vault_problem");
++        problemCard.setTitle(
++                recovery ? R.string.bare_vault_recovery_title : R.string.bare_vault_unavailable_title);
++        if (recovery) {
++            int reason = BarePasswordsBridge.vaultReason();
++            boolean keyGone =
++                    reason == BarePasswordsBridge.REASON_KEY_MISSING
++                            || reason == BarePasswordsBridge.REASON_KEY_DOES_NOT_OPEN
++                            || reason == BarePasswordsBridge.REASON_KEY_INVALIDATED;
++            boolean filesBad =
++                    reason == BarePasswordsBridge.REASON_KEY_FILE_DAMAGED
++                            || reason == BarePasswordsBridge.REASON_UNSUPPORTED_FORMAT;
++            StringBuilder text = new StringBuilder(getString(R.string.bare_vault_recovery_message));
++            if (keyGone) text.append(' ').append(getString(R.string.bare_vault_reason_key));
++            if (filesBad) text.append(' ').append(getString(R.string.bare_vault_reason_files));
++            text.append(' ').append(getString(R.string.bare_vault_backup_hint));
++            problemCard.setSummary(text.toString());
++        } else {
++            problemCard.setSummary(R.string.bare_vault_unavailable_message);
++        }
++        // Reachable whether or not Bare Passwords is switched on.
++        problemCard.setVisible(problem);
++        findPreference("bare_passwords_import_export")
++                .setVisible(state != STATE_UNDECIDED && locked && !problem);
++        findPreference("bare_passwords_saved").setVisible(locked && !problem);
++        findPreference("bare_passwords_wipe")
++                .setVisible((state != STATE_UNDECIDED || problem) && locked);
+         findPreference("bare_passwords_no_service").setVisible(off && !usableService);
+         Preference servicePref = findPreference("bare_passwords_service");
+         servicePref.setVisible(off && usableService);
+@@ -150,7 +222,7 @@ public class BarePasswordsSettingsFragment extends ChromeBaseSettingsFragment
+                     "bare_passwords_auto_sign_in",
+                     "bare_passwords_never_saved"
+                 }) {
+-            findPreference(key).setVisible(on);
++            findPreference(key).setVisible(on && locked);
+         }
+ 
+         // Cards and addresses are hidden only while another service does the filling.
+@@ -159,6 +231,9 @@ public class BarePasswordsSettingsFragment extends ChromeBaseSettingsFragment
+         findPreference("bare_passwords_payment_methods").setVisible(showAutofill);
+         findPreference("bare_passwords_addresses").setVisible(showAutofill);
+ 
++        if (logins == null) logins = mLastLogins;
++        // No counts of saved logins before a check; the Never saved list holds no accounts.
++        boolean counted = BarePasswordsAuth.isValid();
+         if (logins == null) return;
+         int saved = 0;
+         int blocked = 0;
+@@ -171,12 +246,15 @@ public class BarePasswordsSettingsFragment extends ChromeBaseSettingsFragment
+         }
+         Preference savedPref = findPreference("bare_passwords_saved");
+         savedPref.setSummary(
+-                on
+-                        ? getResources()
+-                                .getQuantityString(R.plurals.bare_passwords_count, saved, saved)
+-                        : getResources()
+-                                .getQuantityString(
+-                                        R.plurals.bare_passwords_count_kept, saved, saved));
++                !counted
++                        ? null
++                        : on
++                                ? getResources()
++                                        .getQuantityString(
++                                                R.plurals.bare_passwords_count, saved, saved)
++                                : getResources()
++                                        .getQuantityString(
++                                                R.plurals.bare_passwords_count_kept, saved, saved));
+         findPreference("bare_passwords_never_saved")
+                 .setSummary(
+                         getResources()
+@@ -215,7 +293,6 @@ public class BarePasswordsSettingsFragment extends ChromeBaseSettingsFragment
+         if (useBare) {
+             prefs.setInteger(PREF_STATE, STATE_ON);
+             prefs.setBoolean(Pref.CREDENTIALS_ENABLE_SERVICE, true);
+-            prefs.setBoolean(Pref.BIOMETRIC_AUTHENTICATION_BEFORE_FILLING, true);
+             if (!otherServiceFills) return false;
+             prefs.setBoolean(Pref.AUTOFILL_USING_PLATFORM_AUTOFILL, false);
+             AutofillClientProviderUtils.updatePackageUsedForAutofill(prefs, false);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BareVaultWipe.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BareVaultWipe.java
+new file mode 100644
+index 00000000000..9f097a0bb32
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/passwords/BareVaultWipe.java
+@@ -0,0 +1,216 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.bare.passwords;
++
++import android.app.Activity;
++import android.text.Editable;
++import android.text.InputType;
++import android.text.TextWatcher;
++import android.util.TypedValue;
++import android.view.Gravity;
++import android.view.View;
++import android.widget.Button;
++import android.widget.EditText;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.TextView;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.chrome.R;
++import org.chromium.chrome.browser.lifetime.ApplicationLifetime;
++import org.chromium.chrome.browser.profiles.Profile;
++import org.chromium.components.browser_ui.widget.RiseSheet;
++
++import java.util.Locale;
++
++/**
++ * "Delete my vault securely": a screen lock check, a card where the user types "delete", a second
++ * check, then the wipe. The second check is native code's own, made for this wipe only
++ * ({@link BareSecretOperations}); the native wipe refuses without it. The rows go first, then the
++ * Keystore key that every saved password, note and 2FA key was encrypted with; Bare restarts and
++ * removes the files before anything opens them.
++ */
++@NullMarked
++public final class BareVaultWipe {
++    private static final String CONFIRM_WORD = "delete";
++
++    private final Activity mActivity;
++    private final Profile mProfile;
++    private final LinearLayout mContent;
++    private boolean mWiped;
++
++    private BareVaultWipe(Activity activity, Profile profile) {
++        mActivity = activity;
++        mProfile = profile;
++        mContent = new LinearLayout(activity);
++        mContent.setOrientation(LinearLayout.VERTICAL);
++        int side = dp(24);
++        mContent.setPadding(side, dp(20), side, dp(24));
++    }
++
++    /** Starts with the first screen lock check. */
++    public static void start(Activity activity, Profile profile) {
++        if (RiseSheet.isOpen() || !BareDeviceLock.isSecure()) return;
++        BarePasswordsAuth.checkAlways(
++                activity, profile, () -> new BareVaultWipe(activity, profile).showConfirm());
++    }
++
++    private void showConfirm() {
++        if (RiseSheet.isOpen()) return;
++        mContent.removeAllViews();
++        addTitle(mActivity.getString(R.string.bare_wipe_title));
++        boolean recovery =
++                BarePasswordsBridge.vaultStatus() == BarePasswordsBridge.VAULT_RECOVERY_REQUIRED;
++        addText(
++                mActivity.getString(
++                        recovery ? R.string.bare_wipe_what_recovery : R.string.bare_wipe_what));
++        addText(mActivity.getString(R.string.bare_wipe_not));
++        addText(mActivity.getString(R.string.bare_wipe_type));
++
++        EditText word = new EditText(mActivity);
++        word.setHint(R.string.bare_wipe_hint);
++        word.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
++        word.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
++        mContent.addView(word);
++
++        Button delete = addPrimary(mActivity.getString(R.string.bare_wipe_button), this::secondCheck);
++        delete.setEnabled(false);
++        delete.setAlpha(0.4f);
++        word.addTextChangedListener(
++                new TextWatcher() {
++                    @Override
++                    public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
++
++                    @Override
++                    public void onTextChanged(CharSequence s, int a, int b, int c) {}
++
++                    @Override
++                    public void afterTextChanged(Editable s) {
++                        boolean typed =
++                                s.toString().trim().toLowerCase(Locale.ROOT).equals(CONFIRM_WORD);
++                        delete.setEnabled(typed);
++                        delete.setAlpha(typed ? 1f : 0.4f);
++                    }
++                });
++        addLink(mActivity.getString(R.string.bare_codes_cancel), RiseSheet::closeActive);
++
++        ScrollView scroll = new ScrollView(mActivity);
++        scroll.addView(mContent);
++        View root = mActivity.getWindow().getDecorView();
++        int height = BareMessageCard.measuredHeight(mContent, root.getWidth());
++        RiseSheet.show(root, scroll, scroll, this::onGone, height, height);
++    }
++
++    private void secondCheck() {
++        BareSecretOperations.authorize(
++                mActivity,
++                mProfile,
++                BareSecretOperations.KIND_VAULT_WIPE,
++                BareSecretOperations.VAULT,
++                operation -> {
++                    // Dismissed or failed: the card stays, nothing was touched.
++                    if (operation != 0) wipe(operation);
++                });
++    }
++
++    private void wipe(long operation) {
++        mContent.removeAllViews();
++        addTitle(mActivity.getString(R.string.bare_wipe_working));
++        resize();
++        BarePasswordsBridge.wipeVault(
++                mProfile,
++                operation,
++                result -> {
++                    if (result == BarePasswordsBridge.WIPE_REFUSED) {
++                        // The check ran out or was revoked before the wipe started: nothing
++                        // was deleted.
++                        RiseSheet.closeActive();
++                        return;
++                    }
++                    // Native code removed the key too, whatever happened to the rows: without it
++                    // nothing that's left can be read, and the restart removes the files.
++                    BarePasswordsClipboard.clearNow(mActivity);
++                    BarePasswordsAuth.forget();
++                    mWiped = true;
++                    mContent.removeAllViews();
++                    addTitle(mActivity.getString(R.string.bare_wipe_done_title));
++                    addText(
++                            mActivity.getString(
++                                    result == BarePasswordsBridge.WIPE_DONE
++                                            ? R.string.bare_wipe_done
++                                            : R.string.bare_wipe_done_partly));
++                    addPrimary(mActivity.getString(R.string.bare_wipe_restart), this::restart);
++                    resize();
++                });
++    }
++
++    private void onGone() {
++        // The vault's old key is still in memory until Bare restarts.
++        if (mWiped) restart();
++    }
++
++    private void restart() {
++        ApplicationLifetime.terminate(/* restart= */ true);
++    }
++
++    private void resize() {
++        RiseSheet.growActive(
++                BareMessageCard.measuredHeight(
++                        mContent, mActivity.getWindow().getDecorView().getWidth()));
++    }
++
++    private void addTitle(String text) {
++        TextView title = new TextView(mActivity);
++        title.setText(text);
++        title.setTextAppearance(R.style.TextAppearance_Headline2Thick_Primary);
++        title.setPadding(0, 0, 0, dp(8));
++        mContent.addView(title);
++    }
++
++    private void addText(String text) {
++        TextView view = new TextView(mActivity);
++        view.setText(text);
++        view.setTextAppearance(R.style.TextAppearance_TextMedium_Secondary);
++        view.setPadding(0, 0, 0, dp(12));
++        mContent.addView(view);
++    }
++
++    private Button addPrimary(String text, Runnable action) {
++        Button button = new Button(mActivity);
++        button.setText(text);
++        button.setAllCaps(false);
++        button.setBackgroundResource(R.drawable.bare_welcome_button_primary);
++        button.setTextColor(mActivity.getColor(R.color.bare_welcome_on_accent));
++        button.setMinHeight(dp(48));
++        button.setStateListAnimator(null);
++        button.setOnClickListener(v -> action.run());
++        LinearLayout.LayoutParams params =
++                new LinearLayout.LayoutParams(
++                        LinearLayout.LayoutParams.MATCH_PARENT,
++                        LinearLayout.LayoutParams.WRAP_CONTENT);
++        params.topMargin = dp(8);
++        mContent.addView(button, params);
++        return button;
++    }
++
++    private void addLink(String text, Runnable action) {
++        TextView row = new TextView(mActivity);
++        row.setText(text);
++        row.setTextAppearance(R.style.TextAppearance_TextLarge_Primary);
++        row.setGravity(Gravity.CENTER);
++        row.setMinHeight(dp(56));
++        TypedValue ripple = new TypedValue();
++        mActivity
++                .getTheme()
++                .resolveAttribute(android.R.attr.selectableItemBackground, ripple, true);
++        row.setBackgroundResource(ripple.resourceId);
++        row.setOnClickListener(v -> action.run());
++        mContent.addView(row);
++    }
++
++    private int dp(int value) {
++        return Math.round(value * mActivity.getResources().getDisplayMetrics().density);
++    }
++}
+diff --git a/chrome/browser/bare/passwords/BUILD.gn b/chrome/browser/bare/passwords/BUILD.gn
+index 5477421a5d6..767632d47d3 100644
+--- a/chrome/browser/bare/passwords/BUILD.gn
++++ b/chrome/browser/bare/passwords/BUILD.gn
+@@ -8,13 +8,20 @@ import("//third_party/jni_zero/jni_zero.gni")
+ 
+ assert(is_android)
+ 
+-_java_sources = [ "android/java/src/org/chromium/chrome/browser/bare/passwords/BareKeystoreKey.java" ]
++_java_sources = [
++  "android/java/src/org/chromium/chrome/browser/bare/passwords/BareDeviceLock.java",
++  "android/java/src/org/chromium/chrome/browser/bare/passwords/BareKeystoreKey.java",
++]
+ 
+ # The key for saved passwords and the OSCryptAsync that uses it.
+ source_set("passwords") {
+   sources = [
+     "codes_store.cc",
+     "codes_store.h",
++    "credential_release_policy.cc",
++    "credential_release_policy.h",
++    "device_lock.cc",
++    "device_lock.h",
+     "keystore_key_provider.cc",
+     "keystore_key_provider.h",
+     "passwords_os_crypt.cc",
+@@ -24,6 +31,7 @@ source_set("passwords") {
+   ]
+   public_deps = [
+     "//base",
++    "//chrome/browser/bare/passwords_core",
+     "//components/os_crypt/async/browser",
+     "//components/os_crypt/async/browser:key_provider_interface",
+   ]
+@@ -46,6 +54,7 @@ android_library("java") {
+   srcjar_deps = [ ":jni_headers" ]
+   deps = [
+     "//base:base_java",
++    "//build/android:build_java",
+     "//third_party/jni_zero:jni_zero_java",
+   ]
+ }
+@@ -53,24 +62,35 @@ android_library("java") {
+ test("bare_passwords_unittests") {
+   sources = [
+     "codes_store_unittest.cc",
++    "credential_release_unittest.cc",
+     "csv_totp_unittest.cc",
+     "keystore_key_provider_unittest.cc",
+     "login_database_unittest.cc",
+     "pwfill_unittest.cc",
+     "totp_unittest.cc",
+   ]
++
++  # The SQL dumps Chromium's LoginDatabase migration tests read. Chromium
++  # attaches them to components_unittests; this target runs those tests too.
++  data = [ "//components/test/data/password_manager/" ]
+   deps = [
+     ":java",
+     ":passwords",
+     "//base/test:run_all_unittests",
+     "//base/test:test_support",
++    "//components/device_reauth",
+     "//components/os_crypt/async/browser:test_support",
+     "//components/os_crypt/async/common",
+     "//components/password_manager/core/browser",
++    "//components/password_manager/core/browser:test_support",
+     "//components/password_manager/core/browser/features:password_features",
+     "//components/password_manager/core/browser/import:csv",
+     "//components/password_manager/core/browser/leak_detection",
+     "//components/password_manager/core/browser/password_store:password_store_impl",
++    "//components/password_manager/core/browser/password_store:test_support",
++    "//components/password_manager/core/common",
++    "//components/prefs",
++    "//components/prefs:test_support",
+ 
+     # Chromium's own store tests, built for Android in Bare.
+     "//components/password_manager/core/browser/password_store:unit_tests",
+diff --git a/chrome/browser/bare/passwords/android/java/src/org/chromium/chrome/browser/bare/passwords/BareDeviceLock.java b/chrome/browser/bare/passwords/android/java/src/org/chromium/chrome/browser/bare/passwords/BareDeviceLock.java
+new file mode 100644
+index 00000000000..ce9469a6523
+--- /dev/null
++++ b/chrome/browser/bare/passwords/android/java/src/org/chromium/chrome/browser/bare/passwords/BareDeviceLock.java
+@@ -0,0 +1,30 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.bare.passwords;
++
++import android.app.KeyguardManager;
++
++import org.jni_zero.CalledByNative;
++import org.jni_zero.JNINamespace;
++
++import org.chromium.base.ContextUtils;
++import org.chromium.build.annotations.NullMarked;
++
++/**
++ * Whether the phone has a PIN, pattern or password. Bare Passwords saves, fills and shows nothing
++ * without one; what's saved stays encrypted until a lock is set again.
++ */
++@NullMarked
++@JNINamespace("bare_passwords")
++public final class BareDeviceLock {
++    private BareDeviceLock() {}
++
++    @CalledByNative
++    public static boolean isSecure() {
++        KeyguardManager keyguard =
++                ContextUtils.getApplicationContext().getSystemService(KeyguardManager.class);
++        return keyguard != null && keyguard.isDeviceSecure();
++    }
++}
+diff --git a/chrome/browser/bare/passwords/android/java/src/org/chromium/chrome/browser/bare/passwords/BareKeystoreKey.java b/chrome/browser/bare/passwords/android/java/src/org/chromium/chrome/browser/bare/passwords/BareKeystoreKey.java
+index b799fb9e92a..731ef1520b5 100644
+--- a/chrome/browser/bare/passwords/android/java/src/org/chromium/chrome/browser/bare/passwords/BareKeystoreKey.java
++++ b/chrome/browser/bare/passwords/android/java/src/org/chromium/chrome/browser/bare/passwords/BareKeystoreKey.java
+@@ -6,6 +6,7 @@ package org.chromium.chrome.browser.bare.passwords;
+ 
+ import android.content.pm.PackageManager;
+ import android.security.keystore.KeyGenParameterSpec;
++import android.security.keystore.KeyPermanentlyInvalidatedException;
+ import android.security.keystore.KeyProperties;
+ import android.security.keystore.StrongBoxUnavailableException;
+ 
+@@ -25,7 +26,10 @@ import java.security.GeneralSecurityException;
+ import java.security.Key;
+ import java.security.KeyStore;
+ import java.security.ProviderException;
++import java.security.UnrecoverableKeyException;
++import java.util.ArrayList;
+ import java.util.Arrays;
++import java.util.List;
+ 
+ import javax.crypto.AEADBadTagException;
+ import javax.crypto.Cipher;
+@@ -55,14 +59,24 @@ public final class BareKeystoreKey {
+     // Same values as UnwrapStatus in keystore_key_provider.cc.
+     private static final int OK = 0;
+     private static final int NO_FILE = 1;
+-    private static final int LOST = 2;
++    // The Keystore has no wrapping key under ALIAS.
++    private static final int KEY_MISSING = 2;
+     private static final int FAILED = 3;
++    // The file has the wrong size or a version this build doesn't know.
++    private static final int BAD_FILE = 4;
++    // The wrapping key is there but the file doesn't open with it.
++    private static final int BAD_TAG = 5;
++    // The Keystore says the wrapping key is permanently invalidated or unrecoverable.
++    private static final int KEY_INVALIDATED = 6;
++    // The file's version byte is one this build doesn't know.
++    private static final int UNSUPPORTED = 7;
+ 
+     private BareKeystoreKey() {}
+ 
+     /**
+-     * Unwraps the key in {@code fileName} into {@code out}. LOST means this phone's Keystore can't
+-     * open the file, now or later. FAILED is an error that may pass, so nothing should be replaced.
++     * Unwraps the key in {@code fileName} into {@code out}. KEY_MISSING, BAD_FILE and BAD_TAG mean
++     * this phone's Keystore can't open the file, now or later; none of them is a reason to throw
++     * away what the key protected. FAILED is an error that may pass.
+      */
+     @CalledByNative
+     static int unwrap(@JniType("std::string") String fileName, byte[] out) {
+@@ -75,20 +89,25 @@ public final class BareKeystoreKey {
+             Log.w(TAG, "Can't read the key file");
+             return FAILED;
+         }
+-        if (data.length != FILE_SIZE || data[0] != VERSION) return LOST;
++        if (data.length != FILE_SIZE) return BAD_FILE;
++        if (data[0] != VERSION) return UNSUPPORTED;
+         byte[] plain = null;
+         try {
+             Key wrappingKey = keyStore().getKey(ALIAS, null);
+-            if (!(wrappingKey instanceof SecretKey)) return LOST;
++            if (!(wrappingKey instanceof SecretKey)) return KEY_MISSING;
+             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+             cipher.init(
+                     Cipher.DECRYPT_MODE, wrappingKey, new GCMParameterSpec(TAG_BITS, data, 1, IV_SIZE));
+             plain = cipher.doFinal(data, 1 + IV_SIZE, data.length - 1 - IV_SIZE);
+-            if (plain.length != KEY_SIZE) return LOST;
++            if (plain.length != KEY_SIZE) return BAD_FILE;
+             System.arraycopy(plain, 0, out, 0, KEY_SIZE);
+             return OK;
+         } catch (AEADBadTagException e) {
+-            return LOST;
++            return BAD_TAG;
++        } catch (KeyPermanentlyInvalidatedException | UnrecoverableKeyException e) {
++            // Gone for good, not a service that will answer later.
++            Log.w(TAG, "The wrapping key is invalidated: %s", e.getClass().getSimpleName());
++            return KEY_INVALIDATED;
+         } catch (GeneralSecurityException | IOException | ProviderException e) {
+             Log.w(TAG, "Keystore failed: %s", e.getClass().getSimpleName());
+             return FAILED;
+@@ -110,7 +129,19 @@ public final class BareKeystoreKey {
+             data[0] = VERSION;
+             System.arraycopy(iv, 0, data, 1, IV_SIZE);
+             System.arraycopy(wrapped, 0, data, 1 + IV_SIZE, wrapped.length);
+-            writeReplacing(keyFile(fileName), data);
++            File file = keyFile(fileName);
++            // The existing wrapper may be the key to an older vault. If it can't be kept,
++            // nothing is replaced.
++            File kept = keepOldKeyFile(file);
++            try {
++                writeReplacing(file, data);
++            } catch (IOException e) {
++                // Put the old wrapper back where it was found.
++                if (kept != null && !file.exists() && !kept.renameTo(file)) {
++                    Log.w(TAG, "Can't restore the old key file");
++                }
++                throw e;
++            }
+             return true;
+         } catch (GeneralSecurityException | IOException | ProviderException e) {
+             Log.w(TAG, "Can't save the key: %s", e.getClass().getSimpleName());
+@@ -118,6 +149,65 @@ public final class BareKeystoreKey {
+         }
+     }
+ 
++    /**
++     * True if an earlier reset kept an older wrapper of {@code fileName} ("<name>.old" or
++     * "<name>.old.N"). Native code treats it as a preserved vault generation.
++     */
++    @CalledByNative
++    static boolean hasKeptKeyFiles(@JniType("std::string") String fileName) {
++        return !keptKeyFiles(fileName).isEmpty();
++    }
++
++    private static List<File> keptKeyFiles(String fileName) {
++        List<File> kept = new ArrayList<>();
++        File[] files = ContextUtils.getApplicationContext().getFilesDir().listFiles();
++        if (files == null) return kept;
++        String prefix = fileName + ".old";
++        for (File file : files) {
++            String name = file.getName();
++            if (name.equals(prefix) || name.startsWith(prefix + ".")) kept.add(file);
++        }
++        return kept;
++    }
++
++    /** Overwrites a wrapper file with zeros and deletes it. */
++    private static void destroyWrapperFile(File file) {
++        try (FileOutputStream stream = new FileOutputStream(file)) {
++            stream.write(new byte[FILE_SIZE]);
++            stream.getFD().sync();
++        } catch (IOException e) {
++            Log.w(TAG, "Can't overwrite a key file");
++        }
++        if (!file.delete()) Log.w(TAG, "Can't delete a key file");
++    }
++
++    /** The key file's name; kKeyFileName in passwords_os_crypt.h is the same. */
++    public static final String KEY_FILE_NAME = "bare_pw_key";
++
++    /**
++     * For "Delete my vault securely": deletes the wrapping key from Android Keystore, so the
++     * vault's key can't be unwrapped again, then overwrites and deletes the wrapped key file, the
++     * older wrappers kept by earlier resets and a leftover temporary file. True if the Keystore
++     * entry is gone. Called only by native code, after the wipe's own screen lock check was
++     * spent (bare_passwords::DestroyVaultKey()).
++     */
++    @CalledByNative
++    private static boolean destroyKey() {
++        File file = keyFile(KEY_FILE_NAME);
++        if (file.exists()) destroyWrapperFile(file);
++        for (File kept : keptKeyFiles(KEY_FILE_NAME)) destroyWrapperFile(kept);
++        File temp = new File(file.getPath() + ".tmp");
++        if (temp.exists()) destroyWrapperFile(temp);
++        try {
++            KeyStore keyStore = keyStore();
++            keyStore.deleteEntry(ALIAS);
++            return !keyStore.containsAlias(ALIAS);
++        } catch (GeneralSecurityException | IOException e) {
++            Log.w(TAG, "Can't delete the wrapping key: %s", e.getClass().getSimpleName());
++            return false;
++        }
++    }
++
+     @CalledByNativeForTesting
+     static void deleteWrappingKeyForTesting() {
+         try {
+@@ -173,6 +263,19 @@ public final class BareKeystoreKey {
+         return generator.generateKey();
+     }
+ 
++    /**
++     * A key file that is there but couldn't be opened may still be the key to an older vault; it
++     * is renamed to "<name>.old" ("<name>.old.N" if taken), never overwritten, and the new one is
++     * not written if that rename fails. Returns the kept file, or null if there was none.
++     */
++    private static File keepOldKeyFile(File file) throws IOException {
++        if (!file.exists()) return null;
++        File target = new File(file.getPath() + ".old");
++        for (int i = 2; target.exists(); i++) target = new File(file.getPath() + ".old." + i);
++        if (!file.renameTo(target)) throw new IOException("can't keep the old key file");
++        return target;
++    }
++
+     /** Writes a temporary file, syncs it and renames it over {@code file}. */
+     private static void writeReplacing(File file, byte[] data) throws IOException {
+         File temp = new File(file.getPath() + ".tmp");
+diff --git a/chrome/browser/bare/passwords/codes_store.cc b/chrome/browser/bare/passwords/codes_store.cc
+index 641faf972e8..727f916c3b1 100644
+--- a/chrome/browser/bare/passwords/codes_store.cc
++++ b/chrome/browser/bare/passwords/codes_store.cc
+@@ -102,6 +102,21 @@ class CodesStore::Backend {
+     return entries;
+   }
+ 
++  std::vector<CodeRef> GetAllRefs() {
++    std::vector<CodeRef> refs;
++    if (!Open()) {
++      return refs;
++    }
++    // The secret column is never read here.
++    sql::Statement s(db_.GetUniqueStatement(
++        "SELECT id, signon_realm, username, date_last_used FROM codes"));
++    while (s.Step()) {
++      refs.emplace_back(s.ColumnInt64(0), s.ColumnString(1),
++                        s.ColumnString16(2), FromDb(s.ColumnInt64(3)));
++    }
++    return refs;
++  }
++
+   std::vector<std::pair<std::string, std::u16string>> GetAllLogins() {
+     std::vector<std::pair<std::string, std::u16string>> logins;
+     if (!Open()) {
+@@ -303,6 +318,10 @@ void CodesStore::GetAllLogins(LoginsCallback callback) {
+   backend_.AsyncCall(&Backend::GetAllLogins).Then(std::move(callback));
+ }
+ 
++void CodesStore::GetAllRefs(RefsCallback callback) {
++  backend_.AsyncCall(&Backend::GetAllRefs).Then(std::move(callback));
++}
++
+ void CodesStore::Put(const std::string& signon_realm,
+                      const std::u16string& username,
+                      const TotpParams& params,
+diff --git a/chrome/browser/bare/passwords/codes_store.h b/chrome/browser/bare/passwords/codes_store.h
+index 0ec23aee1ea..2dca7702f3b 100644
+--- a/chrome/browser/bare/passwords/codes_store.h
++++ b/chrome/browser/bare/passwords/codes_store.h
+@@ -16,6 +16,7 @@
+ #include "base/no_destructor.h"
+ #include "base/threading/sequence_bound.h"
+ #include "base/time/time.h"
++#include "chrome/browser/bare/passwords_core/code_fill_policy.h"
+ #include "chrome/browser/bare/passwords/totp.h"
+ 
+ namespace os_crypt_async {
+@@ -48,6 +49,7 @@ struct CodeEntry {
+ class CodesStore {
+  public:
+   using EntriesCallback = base::OnceCallback<void(std::vector<CodeEntry>)>;
++  using RefsCallback = base::OnceCallback<void(std::vector<CodeRef>)>;
+   using LoginsCallback = base::OnceCallback<void(
+       std::vector<std::pair<std::string, std::u16string>>)>;
+ 
+@@ -72,6 +74,10 @@ class CodesStore {
+   // Realm and username of every code, without keys.
+   void GetAllLogins(LoginsCallback callback);
+ 
++  // Every code as row, realm, username and last use, without keys and
++  // without the encryptor. What a page with code fields gets to offer from.
++  void GetAllRefs(RefsCallback callback);
++
+   // Adds or replaces the code for one login. `done` gets false if the key
+   // couldn't be encrypted or written.
+   void Put(const std::string& signon_realm,
+diff --git a/chrome/browser/bare/passwords/codes_store_unittest.cc b/chrome/browser/bare/passwords/codes_store_unittest.cc
+index 6065dc35a24..ce746940a70 100644
+--- a/chrome/browser/bare/passwords/codes_store_unittest.cc
++++ b/chrome/browser/bare/passwords/codes_store_unittest.cc
+@@ -98,5 +98,22 @@ TEST_F(BareCodesStoreTest, Remove) {
+   EXPECT_TRUE(Get("https://login.example.test/").empty());
+ }
+ 
++TEST_F(BareCodesStoreTest, RefsListLoginsWithoutKeys) {
++  base::test::TestFuture<bool> done;
++  store_->Put("https://login.example.test/", u"fake-user", FakeKey(),
++              done.GetCallback());
++  ASSERT_TRUE(done.Get());
++  base::test::TestFuture<std::vector<CodeRef>> refs;
++  store_->GetAllRefs(refs.GetCallback());
++  std::vector<CodeRef> list = refs.Take();
++  ASSERT_EQ(1u, list.size());
++  EXPECT_EQ("https://login.example.test/", list[0].signon_realm);
++  EXPECT_EQ(u"fake-user", list[0].username);
++  // The row the fill later reads its one key from.
++  std::vector<CodeEntry> entries = Get("https://login.example.test/");
++  ASSERT_EQ(1u, entries.size());
++  EXPECT_EQ(entries[0].id, list[0].id);
++}
++
+ }  // namespace
+ }  // namespace bare_passwords
+diff --git a/chrome/browser/bare/passwords/device_lock.cc b/chrome/browser/bare/passwords/device_lock.cc
+new file mode 100644
+index 00000000000..608b1cff4ce
+--- /dev/null
++++ b/chrome/browser/bare/passwords/device_lock.cc
+@@ -0,0 +1,18 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/bare/passwords/device_lock.h"
++
++#include "base/android/jni_android.h"
++
++// Must come after all headers that specialize FromJniType() / ToJniType().
++#include "chrome/browser/bare/passwords/jni_headers/BareDeviceLock_jni.h"
++
++namespace bare_passwords {
++
++bool IsDeviceSecure() {
++  return Java_BareDeviceLock_isSecure(base::android::AttachCurrentThread());
++}
++
++}  // namespace bare_passwords
+diff --git a/chrome/browser/bare/passwords/device_lock.h b/chrome/browser/bare/passwords/device_lock.h
+new file mode 100644
+index 00000000000..032e940d682
+--- /dev/null
++++ b/chrome/browser/bare/passwords/device_lock.h
+@@ -0,0 +1,17 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_BARE_PASSWORDS_DEVICE_LOCK_H_
++#define CHROME_BROWSER_BARE_PASSWORDS_DEVICE_LOCK_H_
++
++namespace bare_passwords {
++
++// Whether the phone has a PIN, pattern or password. Without one Bare
++// Passwords saves, fills and shows nothing; what's saved stays encrypted until
++// a lock is set again.
++bool IsDeviceSecure();
++
++}  // namespace bare_passwords
++
++#endif  // CHROME_BROWSER_BARE_PASSWORDS_DEVICE_LOCK_H_
+diff --git a/chrome/browser/bare/passwords/keystore_key_provider.cc b/chrome/browser/bare/passwords/keystore_key_provider.cc
+index b23dd1483a1..4a55ad57382 100644
+--- a/chrome/browser/bare/passwords/keystore_key_provider.cc
++++ b/chrome/browser/bare/passwords/keystore_key_provider.cc
+@@ -4,15 +4,22 @@
+ 
+ #include "chrome/browser/bare/passwords/keystore_key_provider.h"
+ 
++#include <atomic>
++#include <optional>
+ #include <utility>
+ 
+ #include "base/android/jni_android.h"
+ #include "base/android/jni_array.h"
+ #include "base/android/jni_string.h"
++#include "base/files/file_enumerator.h"
+ #include "base/files/file_util.h"
+ #include "base/functional/bind.h"
+-#include "base/strings/string_number_conversions.h"
++#include "base/logging.h"
++#include "base/strings/string_util.h"
+ #include "base/task/thread_pool.h"
++#include "chrome/browser/bare/passwords/codes_store.h"
++#include "chrome/browser/bare/passwords_core/vault_classifier.h"
++#include "chrome/browser/bare/passwords_core/vault_preservation.h"
+ #include "components/os_crypt/async/common/algorithm.mojom.h"
+ #include "components/os_crypt/async/common/encryptor.h"
+ #include "crypto/random.h"
+@@ -31,10 +38,22 @@ using base::android::ScopedJavaLocalRef;
+ enum UnwrapStatus {
+   kOk = 0,
+   kNoFile = 1,
+-  kLost = 2,
++  kKeyMissing = 2,
+   kFailed = 3,
++  kBadFile = 4,
++  kBadTag = 5,
++  kKeyInvalidated = 6,
++  kUnsupportedFormat = 7,
+ };
+ 
++std::atomic<int> g_vault_status{static_cast<int>(VaultStatus::kUnknown)};
++std::atomic<int> g_recovery_reason{static_cast<int>(RecoveryReason::kNone)};
++
++void Publish(VaultStatus status, RecoveryReason reason) {
++  g_recovery_reason.store(static_cast<int>(reason));
++  g_vault_status.store(static_cast<int>(status));
++}
++
+ constexpr size_t kKeySize = os_crypt_async::Encryptor::Key::kAES256GCMKeySize;
+ 
+ void WipeJavaArray(JNIEnv* env, const ScopedJavaLocalRef<jbyteArray>& array) {
+@@ -42,23 +61,13 @@ void WipeJavaArray(JNIEnv* env, const ScopedJavaLocalRef<jbyteArray>& array) {
+   env->SetByteArrayRegion(array.obj(), 0, kKeySize, zeros.data());
+ }
+ 
+-// Renames each existing file to "<name>.unreadable", or "<name>.unreadable.N"
+-// if that is taken. False if a rename fails.
+-bool SetAside(const std::vector<base::FilePath>& files) {
+-  for (const base::FilePath& file : files) {
+-    if (!base::PathExists(file)) {
+-      continue;
+-    }
+-    base::FilePath target(file.value() + ".unreadable");
+-    for (int i = 2; base::PathExists(target); ++i) {
+-      target = base::FilePath(file.value() + ".unreadable." +
+-                              base::NumberToString(i));
+-    }
+-    if (!base::Move(file, target)) {
+-      return false;
+-    }
+-  }
+-  return true;
++// Stops at "recovery required" without touching anything more.
++LoadedKey RecoveryRequired(RecoveryReason reason) {
++  LoadedKey result;
++  result.state = KeyState::kRecoveryRequired;
++  result.reason = reason;
++  Publish(VaultStatus::kRecoveryRequired, reason);
++  return result;
+ }
+ 
+ }  // namespace
+@@ -75,6 +84,40 @@ LoadedKey LoadOrCreateKey(const std::string& key_file_name,
+   JNIEnv* env = base::android::AttachCurrentThread();
+   LoadedKey result;
+ 
++  // After a wipe the rows are already gone and the key destroyed; the files
++  // go too, with any set aside earlier, so the new key starts on nothing.
++  if (!store_files.empty()) {
++    base::FilePath marker =
++        store_files.front().DirName().Append(kWipeMarkerFileName);
++    if (base::PathExists(marker)) {
++      for (const base::FilePath& file : store_files) {
++        base::DeleteFile(file);
++        base::FileEnumerator aside(
++            file.DirName(), /*recursive=*/false, base::FileEnumerator::FILES,
++            file.BaseName().value() + ".unreadable*");
++        for (base::FilePath path = aside.Next(); !path.empty();
++             path = aside.Next()) {
++          base::DeleteFile(path);
++        }
++      }
++      // A set-aside interrupted before the wipe refers to files that are gone.
++      base::DeleteFile(store_files.front().DirName().Append(
++          kSetAsideJournalName));
++      base::DeleteFile(marker);
++    }
++  }
++
++  // A set-aside cut short by a crash is undone before anything reads the
++  // vault: opening a store whose file is still under its set-aside name would
++  // create an empty one in its place.
++  if (!store_files.empty() &&
++      RecoverInterruptedSetAside(store_files.front().DirName(), RealMove()) ==
++          PreservationResult::kRecoveryRequired) {
++    LOG(WARNING) << "Bare Passwords: an interrupted set-aside can't be undone; "
++                    "nothing was changed";
++    return RecoveryRequired(RecoveryReason::kUnclassified);
++  }
++
+   ScopedJavaLocalRef<jbyteArray> out =
+       base::android::ToJavaByteArray(env, std::vector<uint8_t>(kKeySize, 0));
+   int status = Java_BareKeystoreKey_unwrap(env, key_file_name, out);
+@@ -84,18 +127,93 @@ LoadedKey LoadOrCreateKey(const std::string& key_file_name,
+                             reinterpret_cast<jbyte*>(result.key.data()));
+     WipeJavaArray(env, out);
+     result.state = KeyState::kLoaded;
++    Publish(VaultStatus::kReady, RecoveryReason::kNone);
+     return result;
+   }
+-  if (status != kNoFile && status != kLost) {
++  if (status == kFailed) {
++    // A Keystore error that may pass: change nothing.
++    Publish(VaultStatus::kUnavailable, RecoveryReason::kNone);
+     return result;
+   }
++  if (status != kNoFile && status != kKeyMissing && status != kBadFile &&
++      status != kBadTag && status != kKeyInvalidated &&
++      status != kUnsupportedFormat) {
++    // A status this build doesn't know: not a reason to touch anything.
++    return RecoveryRequired(RecoveryReason::kUnclassified);
++  }
+ 
+-  bool lost = status == kLost;
++  // What is on disk decides, never the absence of something we recognize:
++  // only stores shown to be healthy and empty, or none at all, may be replaced.
++  std::vector<StoreSpec> specs;
+   for (const base::FilePath& file : store_files) {
+-    lost |= base::PathExists(file);
++    std::string name = file.BaseName().AsUTF8Unsafe();
++    if (name.ends_with("-journal")) {
++      continue;
++    }
++    specs.push_back({file, name == kCodesFileName ? "codes" : "logins"});
+   }
+-  if (lost && !SetAside(store_files)) {
+-    return result;
++  StoreVerdict verdict = ClassifyStores(specs);
++  // An earlier generation set aside beside a store is saved data too: never
++  // treat the current files being empty as proof that nothing is at stake.
++  if (verdict != StoreVerdict::kHoldsDataOrUnknown) {
++    for (const base::FilePath& file : store_files) {
++      if (HasPreservedGeneration(file)) {
++        verdict = StoreVerdict::kHoldsDataOrUnknown;
++        break;
++      }
++    }
++  }
++  // So is an older key wrapper kept by an earlier reset ("<key file>.old"):
++  // what it opened can't be told from here, so it is never replaced silently.
++  if (verdict != StoreVerdict::kHoldsDataOrUnknown &&
++      Java_BareKeystoreKey_hasKeptKeyFiles(env, key_file_name)) {
++    verdict = StoreVerdict::kHoldsDataOrUnknown;
++  }
++  if (verdict == StoreVerdict::kHoldsDataOrUnknown) {
++    // Saved data, or a store that can't be shown to be empty, and no key opens
++    // it. Never make a new key (that would hide it behind an empty vault) and
++    // never move it: report it, and leave the choice to the user.
++    RecoveryReason reason;
++    switch (status) {
++      case kKeyMissing:
++        reason = RecoveryReason::kKeyMissing;
++        break;
++      case kBadFile:
++        reason = RecoveryReason::kKeyFileDamaged;
++        break;
++      case kBadTag:
++        reason = RecoveryReason::kKeyDoesNotOpen;
++        break;
++      case kKeyInvalidated:
++        reason = RecoveryReason::kKeyInvalidated;
++        break;
++      case kUnsupportedFormat:
++        reason = RecoveryReason::kUnsupportedFormat;
++        break;
++      default:
++        reason = RecoveryReason::kStoreWithoutKey;
++        break;
++    }
++    LOG(WARNING) << "Bare Passwords: the vault can't be opened (reason "
++                 << static_cast<int>(reason) << "); nothing was changed";
++    return RecoveryRequired(reason);
++  }
++  // Certainly nothing saved: a store that is there is set aside, not deleted.
++  // The set-aside is journaled, not atomic (see vault_preservation.h).
++  if (verdict == StoreVerdict::kAffirmativelyEmpty) {
++    switch (SetAsideGeneration(store_files.front().DirName(), store_files,
++                               RealMove())) {
++      case PreservationResult::kDone:
++        break;
++      case PreservationResult::kUnchanged:
++        // Nothing moved; no key is made, and the next start tries again.
++        Publish(VaultStatus::kUnavailable, RecoveryReason::kNone);
++        return result;
++      case PreservationResult::kRecoveryRequired:
++        LOG(WARNING) << "Bare Passwords: a set-aside could not be completed or "
++                        "undone; nothing more was changed";
++        return RecoveryRequired(RecoveryReason::kUnclassified);
++    }
+   }
+ 
+   std::vector<uint8_t> key(kKeySize);
+@@ -110,12 +228,22 @@ LoadedKey LoadOrCreateKey(const std::string& key_file_name,
+     // after the next start.
+     OPENSSL_cleanse(result.key.data(), result.key.size());
+     result.key.clear();
++    Publish(VaultStatus::kUnavailable, RecoveryReason::kNone);
+     return result;
+   }
+-  result.state = lost ? KeyState::kReplaced : KeyState::kCreated;
++  result.state = KeyState::kCreated;
++  Publish(VaultStatus::kReady, RecoveryReason::kNone);
+   return result;
+ }
+ 
++VaultStatus GetVaultStatus() {
++  return static_cast<VaultStatus>(g_vault_status.load());
++}
++
++RecoveryReason GetRecoveryReason() {
++  return static_cast<RecoveryReason>(g_recovery_reason.load());
++}
++
+ BareKeystoreKeyProvider::BareKeystoreKeyProvider(
+     std::string key_file_name,
+     std::vector<base::FilePath> store_files)
+@@ -130,7 +258,11 @@ void BareKeystoreKeyProvider::GetKey(KeyCallback callback) {
+       base::BindOnce(&LoadOrCreateKey, key_file_name_, store_files_),
+       base::BindOnce(
+           [](KeyCallback callback, LoadedKey loaded) {
+-            if (loaded.state == KeyState::kUnavailable) {
++            // Recovery required also gives no key: an encryptor without one
++            // fails closed, and the password store skips its cleanup of rows
++            // it can't decrypt, so the data on disk is left alone.
++            if (loaded.state == KeyState::kUnavailable ||
++                loaded.state == KeyState::kRecoveryRequired) {
+               std::move(callback).Run(
+                   kTag, base::unexpected(KeyError::kTemporarilyUnavailable));
+               return;
+@@ -146,6 +278,10 @@ bool BareKeystoreKeyProvider::UseForEncryption() {
+   return true;
+ }
+ 
++bool DestroyVaultKey() {
++  return Java_BareKeystoreKey_destroyKey(base::android::AttachCurrentThread());
++}
++
+ void DeleteWrappingKeyForTesting() {
+   Java_BareKeystoreKey_deleteWrappingKeyForTesting(
+       base::android::AttachCurrentThread());
+diff --git a/chrome/browser/bare/passwords/keystore_key_provider.h b/chrome/browser/bare/passwords/keystore_key_provider.h
+index e20c65cd550..ecbc01ffddc 100644
+--- a/chrome/browser/bare/passwords/keystore_key_provider.h
++++ b/chrome/browser/bare/passwords/keystore_key_provider.h
+@@ -14,18 +14,58 @@
+ 
+ namespace bare_passwords {
+ 
++// Left in the profile folder by "Delete my vault securely". At the next start
++// the store files go before anything opens them, and a new key is made.
++inline constexpr char kWipeMarkerFileName[] = "Bare Vault Wipe";
++
+ enum class KeyState {
+   // The saved key was unwrapped.
+   kLoaded,
+-  // There was no key and no store, so a new key was made.
++  // There was no key and nothing in the store to lose, so a new key was made.
+   kCreated,
+-  // The saved key can't be unwrapped on this phone. The store files were set
+-  // aside and a new key was made.
+-  kReplaced,
++  // There is a store with saved data, and no key opens it: the key file is
++  // missing, damaged or of a format this build doesn't know, or the Keystore
++  // key that wraps it is gone. Nothing was changed and no key was made, so the
++  // data stays on disk exactly as it was; only the user can end this state
++  // (Delete my vault, or restoring an encrypted backup after it).
++  kRecoveryRequired,
+   // The Keystore failed in a way that may pass. Nothing was changed.
+   kUnavailable,
+ };
+ 
++// Why `kRecoveryRequired`. For diagnostics; none of them allows a reset.
++enum class RecoveryReason {
++  kNone = 0,
++  // The Keystore has no wrapping key under Bare's alias.
++  kKeyMissing = 1,
++  // The key file has the wrong size, or a version this build doesn't know.
++  kKeyFileDamaged = 2,
++  // The wrapping key is there but the saved key doesn't open with it.
++  kKeyDoesNotOpen = 3,
++  // Saved data exists but there is no key file at all.
++  kStoreWithoutKey = 4,
++  // The Keystore reports the wrapping key as permanently invalidated or
++  // unrecoverable. This is not a temporary service failure.
++  kKeyInvalidated = 5,
++  // The key file is from a format this build doesn't know.
++  kUnsupportedFormat = 6,
++  // Something this build can't classify. Treated as recovery, never as a reset.
++  kUnclassified = 7,
++};
++
++// What the last key load found, for the Passwords settings page. The values
++// are read by Java (BarePasswordsBridge.VAULT_*).
++enum class VaultStatus {
++  // The key hasn't been asked for yet in this run.
++  kUnknown = 0,
++  kReady = 1,
++  // A Keystore failure that may pass; a restart retries it.
++  kUnavailable = 2,
++  kRecoveryRequired = 3,
++};
++VaultStatus GetVaultStatus();
++RecoveryReason GetRecoveryReason();
++
+ struct LoadedKey {
+   LoadedKey();
+   LoadedKey(LoadedKey&&);
+@@ -33,14 +73,18 @@ struct LoadedKey {
+   ~LoadedKey();
+ 
+   KeyState state = KeyState::kUnavailable;
++  RecoveryReason reason = RecoveryReason::kNone;
+   // 32 bytes, empty when `state` is kUnavailable. Wiped on destruction.
+   std::vector<uint8_t> key;
+ };
+ 
+ // Loads the data key wrapped in `key_file_name`, in the app's files folder, or
+-// makes and saves a new one. If a key existed but can't be unwrapped, or there
+-// is no key but `store_files` exist, the store files are renamed to
+-// "<name>.unreadable" first, so their data is never deleted. Blocks.
++// makes and saves a new one. A new key is made only when there is nothing it
++// could be replacing: no key file and no store, or a store that holds no
++// encrypted value at all (that one is renamed to "<name>.unreadable" first, so
++// nothing is deleted). When saved data exists and the key can't be unwrapped,
++// nothing is moved or deleted and no key is made: the state is
++// kRecoveryRequired. Blocks.
+ LoadedKey LoadOrCreateKey(const std::string& key_file_name,
+                           const std::vector<base::FilePath>& store_files);
+ 
+@@ -63,6 +107,11 @@ class BareKeystoreKeyProvider : public os_crypt_async::KeyProvider {
+   const std::vector<base::FilePath> store_files_;
+ };
+ 
++// For "Delete my vault", once its operation was spent: deletes the Keystore
++// wrapping key and overwrites and deletes every wrapped key file. True if the
++// Keystore entry is gone. UI thread.
++bool DestroyVaultKey();
++
+ // Test helpers. They act on the test APK's own Keystore and files.
+ void DeleteWrappingKeyForTesting();
+ base::FilePath KeyFilePathForTesting(const std::string& key_file_name);
+diff --git a/chrome/browser/bare/passwords/keystore_key_provider_unittest.cc b/chrome/browser/bare/passwords/keystore_key_provider_unittest.cc
+index 59885d0b683..7bedb747416 100644
+--- a/chrome/browser/bare/passwords/keystore_key_provider_unittest.cc
++++ b/chrome/browser/bare/passwords/keystore_key_provider_unittest.cc
+@@ -9,12 +9,16 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "base/files/file_enumerator.h"
+ #include "base/files/file_util.h"
+ #include "base/files/scoped_temp_dir.h"
++#include "base/functional/bind.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/test/task_environment.h"
++#include "sql/database.h"
+ #include "base/test/test_future.h"
+ #include "components/os_crypt/async/browser/os_crypt_async.h"
++#include "chrome/browser/bare/passwords_core/vault_preservation.h"
+ #include "components/os_crypt/async/common/encryptor.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ 
+@@ -31,12 +35,38 @@ class BareKeystoreKeyProviderTest : public testing::Test {
+   }
+   void TearDown() override { Forget(); }
+ 
+-  // Removes the key file and the Keystore key, as a fresh install has them.
++  // Removes the key file, the wrappers earlier resets kept and the Keystore
++  // key, as a fresh install has them.
+   void Forget() {
+-    base::DeleteFile(KeyFilePathForTesting(kKeyFile));
++    base::FilePath key_file = KeyFilePathForTesting(kKeyFile);
++    base::DeleteFile(key_file);
++    base::FileEnumerator kept(key_file.DirName(), /*recursive=*/false,
++                              base::FileEnumerator::FILES,
++                              key_file.BaseName().value() + ".*");
++    for (base::FilePath path = kept.Next(); !path.empty(); path = kept.Next()) {
++      base::DeleteFile(path);
++    }
+     DeleteWrappingKeyForTesting();
+   }
+ 
++  // Moves files with base::Move until `fail_from` (0-based), then refuses every
++  // move: what the disk looks like after a crash in the middle of a set-aside,
++  // or after a rollback that failed.
++  MoveFileFunction MoveThenFail(int fail_from) {
++    return base::BindRepeating(
++        [](int* count, int fail_from, const base::FilePath& from,
++           const base::FilePath& to) {
++          return (*count)++ < fail_from && base::Move(from, to);
++        },
++        &move_count_, fail_from);
++  }
++
++  base::FilePath Codes() const { return dir_.GetPath().Append("Bare Codes"); }
++  base::FilePath Journal() const {
++    return dir_.GetPath().Append(kSetAsideJournalName);
++  }
++  int move_count_ = 0;
++
+   base::FilePath Store() const { return dir_.GetPath().Append("Login Data"); }
+   std::vector<base::FilePath> StoreFiles() const { return {Store()}; }
+ 
+@@ -100,24 +130,29 @@ TEST_F(BareKeystoreKeyProviderTest, EncryptsWithItsTagAndDecryptsAfterRestart) {
+   EXPECT_EQ(plain, "fake-pass-4471");
+ }
+ 
+-TEST_F(BareKeystoreKeyProviderTest, LostKeystoreKeySetsStoreAside) {
++// A store with saved data and a key that no longer opens: nothing moves, no
++// new key is made, and the state says recovery is needed.
++TEST_F(BareKeystoreKeyProviderTest, LostKeystoreKeyNeedsRecoveryAndChangesNothing) {
+   LoadedKey first = Load();
+   ASSERT_TRUE(base::WriteFile(Store(), "old store"));
++  base::FilePath key_file = KeyFilePathForTesting(kKeyFile);
++  std::string wrapped = ReadStore(key_file);
+   DeleteWrappingKeyForTesting();
+ 
+   LoadedKey second = Load();
+-  EXPECT_EQ(second.state, KeyState::kReplaced);
+-  EXPECT_EQ(second.key.size(), 32u);
+-  EXPECT_NE(second.key, first.key);
+-  EXPECT_FALSE(base::PathExists(Store()));
+-  EXPECT_EQ(ReadStore(dir_.GetPath().Append("Login Data.unreadable")),
+-            "old store");
+-
+-  EXPECT_EQ(Load().state, KeyState::kLoaded);
++  EXPECT_EQ(second.state, KeyState::kRecoveryRequired);
++  EXPECT_EQ(second.reason, RecoveryReason::kKeyMissing);
++  EXPECT_TRUE(second.key.empty());
++  EXPECT_EQ(GetVaultStatus(), VaultStatus::kRecoveryRequired);
++  EXPECT_EQ(ReadStore(Store()), "old store");
++  EXPECT_FALSE(base::PathExists(dir_.GetPath().Append("Login Data.unreadable")));
++  EXPECT_EQ(ReadStore(key_file), wrapped);
++  // Asking again changes nothing either.
++  EXPECT_EQ(Load().state, KeyState::kRecoveryRequired);
+ }
+ 
+-TEST_F(BareKeystoreKeyProviderTest, DamagedKeyFileSetsStoreAside) {
+-  LoadedKey first = Load();
++TEST_F(BareKeystoreKeyProviderTest, DamagedKeyFileNeedsRecoveryAndChangesNothing) {
++  Load();
+   ASSERT_TRUE(base::WriteFile(Store(), "old store"));
+   base::FilePath key_file = KeyFilePathForTesting(kKeyFile);
+   std::string file = ReadStore(key_file);
+@@ -125,39 +160,193 @@ TEST_F(BareKeystoreKeyProviderTest, DamagedKeyFileSetsStoreAside) {
+   ASSERT_TRUE(base::WriteFile(key_file, file));
+ 
+   LoadedKey second = Load();
+-  EXPECT_EQ(second.state, KeyState::kReplaced);
+-  EXPECT_NE(second.key, first.key);
+-  EXPECT_TRUE(base::PathExists(dir_.GetPath().Append("Login Data.unreadable")));
++  EXPECT_EQ(second.state, KeyState::kRecoveryRequired);
++  EXPECT_EQ(second.reason, RecoveryReason::kKeyDoesNotOpen);
++  EXPECT_EQ(ReadStore(Store()), "old store");
++  EXPECT_EQ(ReadStore(key_file), file);
+ }
+ 
+-TEST_F(BareKeystoreKeyProviderTest, ShortKeyFileSetsStoreAside) {
++TEST_F(BareKeystoreKeyProviderTest, ShortKeyFileNeedsRecoveryAndChangesNothing) {
+   Load();
+   ASSERT_TRUE(base::WriteFile(Store(), "old store"));
+   ASSERT_TRUE(base::WriteFile(KeyFilePathForTesting(kKeyFile), "short"));
+ 
+-  EXPECT_EQ(Load().state, KeyState::kReplaced);
+-  EXPECT_TRUE(base::PathExists(dir_.GetPath().Append("Login Data.unreadable")));
++  LoadedKey second = Load();
++  EXPECT_EQ(second.state, KeyState::kRecoveryRequired);
++  EXPECT_EQ(second.reason, RecoveryReason::kKeyFileDamaged);
++  EXPECT_EQ(ReadStore(Store()), "old store");
+ }
+ 
+-TEST_F(BareKeystoreKeyProviderTest, StoreWithoutKeyFileIsSetAside) {
++TEST_F(BareKeystoreKeyProviderTest, WipeMarkerDeletesStoreAndStartsFresh) {
++  LoadedKey first = Load();
++  ASSERT_TRUE(base::WriteFile(Store(), "emptied store"));
++  base::FilePath aside = dir_.GetPath().Append("Login Data.unreadable");
++  ASSERT_TRUE(base::WriteFile(aside, "older store"));
++  base::FilePath marker = dir_.GetPath().Append(kWipeMarkerFileName);
++  ASSERT_TRUE(base::WriteFile(marker, ""));
++  // A journal left by a set-aside that was cut short before the wipe.
++  ASSERT_TRUE(base::WriteFile(Journal(), "pending"));
++  // What the wipe does in Java before the restart.
++  base::DeleteFile(KeyFilePathForTesting(kKeyFile));
++  DeleteWrappingKeyForTesting();
++
++  LoadedKey second = Load();
++  EXPECT_EQ(second.state, KeyState::kCreated);
++  EXPECT_NE(second.key, first.key);
++  EXPECT_FALSE(base::PathExists(Store()));
++  EXPECT_FALSE(base::PathExists(aside));
++  EXPECT_FALSE(base::PathExists(marker));
++  EXPECT_FALSE(base::PathExists(Journal()));
++  EXPECT_EQ(Load().state, KeyState::kLoaded);
++}
++
++TEST_F(BareKeystoreKeyProviderTest, StoreWithoutKeyFileNeedsRecoveryAndChangesNothing) {
+   ASSERT_TRUE(base::WriteFile(Store(), "copied from elsewhere"));
+ 
+-  EXPECT_EQ(Load().state, KeyState::kReplaced);
++  LoadedKey loaded = Load();
++  EXPECT_EQ(loaded.state, KeyState::kRecoveryRequired);
++  EXPECT_EQ(loaded.reason, RecoveryReason::kStoreWithoutKey);
++  EXPECT_EQ(ReadStore(Store()), "copied from elsewhere");
++  EXPECT_FALSE(base::PathExists(KeyFilePathForTesting(kKeyFile)));
++}
++
++// An empty file proves nothing: it may be a truncated store that held data.
++TEST_F(BareKeystoreKeyProviderTest, ZeroLengthStoreFileIsKeptAndNeedsRecovery) {
++  ASSERT_TRUE(base::WriteFile(Store(), ""));
++
++  LoadedKey loaded = Load();
++  EXPECT_EQ(loaded.state, KeyState::kRecoveryRequired);
++  EXPECT_TRUE(loaded.key.empty());
++  EXPECT_TRUE(base::PathExists(Store()));
++  EXPECT_FALSE(base::PathExists(dir_.GetPath().Append("Login Data.unreadable")));
++}
++
++// A store shown to be healthy and empty has nothing to lose: it is set aside,
++// not deleted, and a new key is made. Healthy means a Login Data schema this
++// build can read (meta.version in range), as the classifier requires.
++TEST_F(BareKeystoreKeyProviderTest, HealthyEmptyStoreIsSetAsideForANewKey) {
++  {
++    sql::Database db(sql::DatabaseOptions(), /*tag=*/"Passwords");
++    ASSERT_TRUE(db.Open(Store()));
++    ASSERT_TRUE(db.Execute("CREATE TABLE logins (origin_url VARCHAR)"));
++    ASSERT_TRUE(db.Execute(
++        "CREATE TABLE meta (key LONGVARCHAR NOT NULL UNIQUE PRIMARY KEY, "
++        "value LONGVARCHAR)"));
++    ASSERT_TRUE(db.Execute("INSERT INTO meta VALUES ('version', '43')"));
++  }
++  LoadedKey loaded = Load();
++  EXPECT_EQ(loaded.state, KeyState::kCreated);
++  EXPECT_EQ(loaded.key.size(), 32u);
+   EXPECT_FALSE(base::PathExists(Store()));
+-  EXPECT_EQ(ReadStore(dir_.GetPath().Append("Login Data.unreadable")),
+-            "copied from elsewhere");
++  EXPECT_TRUE(base::PathExists(dir_.GetPath().Append("Login Data.unreadable")));
++}
++
++// A key file that can't be opened is renamed, never overwritten, when a new key
++// has to be made.
++TEST_F(BareKeystoreKeyProviderTest, DamagedKeyFileIsKeptWhenANewKeyIsMade) {
++  Load();
++  base::FilePath key_file = KeyFilePathForTesting(kKeyFile);
++  ASSERT_TRUE(base::WriteFile(key_file, "short"));
++
++  LoadedKey loaded = Load();
++  EXPECT_EQ(loaded.state, KeyState::kCreated);
++  EXPECT_TRUE(base::PathExists(base::FilePath(key_file.value() + ".old")));
++}
++
++TEST_F(BareKeystoreKeyProviderTest, ProviderGivesNoKeyWhileRecoveryIsNeeded) {
++  Load();
++  ASSERT_TRUE(base::WriteFile(Store(), "old store"));
++  DeleteWrappingKeyForTesting();
++
++  scoped_refptr<os_crypt_async::Encryptor> encryptor = NewEncryptor();
++  EXPECT_FALSE(encryptor->IsEncryptionAvailable());
++  EXPECT_EQ(ReadStore(Store()), "old store");
+ }
+ 
+-TEST_F(BareKeystoreKeyProviderTest, EarlierUnreadableFileIsKept) {
+-  ASSERT_TRUE(base::WriteFile(dir_.GetPath().Append("Login Data.unreadable"),
+-                              "first loss"));
+-  ASSERT_TRUE(base::WriteFile(Store(), "second loss"));
++// test16: the journaled set-aside on the production start path.
++
++// A crash after the first of two renames: at the next start the moved file is
++// put back before the key is even read, and the vault opens as before.
++TEST_F(BareKeystoreKeyProviderTest, InterruptedSetAsideIsUndoneAtTheNextStart) {
++  LoadedKey first = Load();
++  ASSERT_EQ(first.state, KeyState::kCreated);
++  ASSERT_TRUE(base::WriteFile(Store(), "saved logins"));
++  ASSERT_TRUE(base::WriteFile(Codes(), "saved codes"));
++  ASSERT_EQ(SetAsideGeneration(dir_.GetPath(), {Store(), Codes()},
++                               MoveThenFail(1)),
++            PreservationResult::kRecoveryRequired);
++  ASSERT_FALSE(base::PathExists(Store()));
++  ASSERT_TRUE(base::PathExists(Journal()));
++
++  LoadedKey second = Load();
++  EXPECT_EQ(second.state, KeyState::kLoaded);
++  EXPECT_EQ(second.key, first.key);
++  EXPECT_EQ(ReadStore(Store()), "saved logins");
++  EXPECT_EQ(ReadStore(Codes()), "saved codes");
++  EXPECT_FALSE(base::PathExists(dir_.GetPath().Append("Login Data.unreadable")));
++  EXPECT_FALSE(base::PathExists(Journal()));
++}
++
++// The first rename happened, the rollback failed, and then a new file appeared
++// under the original name: which copy is the vault can't be told. The start
++// stops at recovery required before reading the key, makes none and moves
++// nothing.
++TEST_F(BareKeystoreKeyProviderTest, FailedRollbackStopsBeforeTheKey) {
++  Load();
++  base::FilePath key_file = KeyFilePathForTesting(kKeyFile);
++  std::string wrapped = ReadStore(key_file);
++  ASSERT_TRUE(base::WriteFile(Store(), "saved logins"));
++  ASSERT_TRUE(base::WriteFile(Codes(), "saved codes"));
++  // Move 0 (Store) succeeds; move 1 (Codes) and the undo of move 0 fail.
++  ASSERT_EQ(SetAsideGeneration(dir_.GetPath(), {Store(), Codes()},
++                               MoveThenFail(1)),
++            PreservationResult::kRecoveryRequired);
++  base::FilePath aside = dir_.GetPath().Append("Login Data.unreadable");
++  ASSERT_EQ(ReadStore(aside), "saved logins");
++  ASSERT_TRUE(base::WriteFile(Store(), "newer file"));
++
++  LoadedKey loaded = Load();
++  EXPECT_EQ(loaded.state, KeyState::kRecoveryRequired);
++  EXPECT_EQ(loaded.reason, RecoveryReason::kUnclassified);
++  EXPECT_TRUE(loaded.key.empty());
++  EXPECT_EQ(GetVaultStatus(), VaultStatus::kRecoveryRequired);
++  EXPECT_EQ(ReadStore(Store()), "newer file");
++  EXPECT_EQ(ReadStore(aside), "saved logins");
++  EXPECT_EQ(ReadStore(Codes()), "saved codes");
++  EXPECT_EQ(ReadStore(key_file), wrapped);
++  EXPECT_TRUE(base::PathExists(Journal()));
++  // And again at the following start.
++  EXPECT_EQ(Load().state, KeyState::kRecoveryRequired);
++  EXPECT_EQ(ReadStore(aside), "saved logins");
++}
++
++// A damaged journal is never guessed at.
++TEST_F(BareKeystoreKeyProviderTest, DamagedJournalStopsBeforeTheKey) {
++  Load();
++  ASSERT_TRUE(base::WriteFile(Journal(), "not a journal"));
++  LoadedKey loaded = Load();
++  EXPECT_EQ(loaded.state, KeyState::kRecoveryRequired);
++  EXPECT_TRUE(loaded.key.empty());
++  EXPECT_TRUE(base::PathExists(Journal()));
++}
++
++// A wrapper kept by an earlier reset is a generation that may open something:
++// losing the key again never silently makes another one.
++TEST_F(BareKeystoreKeyProviderTest, KeptWrapperBlocksASilentNewKey) {
++  Load();
++  base::FilePath key_file = KeyFilePathForTesting(kKeyFile);
++  ASSERT_TRUE(base::WriteFile(key_file, "short"));
++  ASSERT_EQ(Load().state, KeyState::kCreated);
++  base::FilePath kept(key_file.value() + ".old");
++  ASSERT_TRUE(base::PathExists(kept));
++  std::string kept_bytes = ReadStore(kept);
++  DeleteWrappingKeyForTesting();
+ 
+-  EXPECT_EQ(Load().state, KeyState::kReplaced);
+-  EXPECT_EQ(ReadStore(dir_.GetPath().Append("Login Data.unreadable")),
+-            "first loss");
+-  EXPECT_EQ(ReadStore(dir_.GetPath().Append("Login Data.unreadable.2")),
+-            "second loss");
++  LoadedKey loaded = Load();
++  EXPECT_EQ(loaded.state, KeyState::kRecoveryRequired);
++  EXPECT_EQ(loaded.reason, RecoveryReason::kKeyMissing);
++  EXPECT_TRUE(loaded.key.empty());
++  EXPECT_EQ(ReadStore(kept), kept_bytes);
+ }
+ 
+ }  // namespace
+diff --git a/chrome/browser/password_manager/BUILD.gn b/chrome/browser/password_manager/BUILD.gn
+index 6b6b36f1933..2ad26c992b3 100644
+--- a/chrome/browser/password_manager/BUILD.gn
++++ b/chrome/browser/password_manager/BUILD.gn
+@@ -275,6 +275,12 @@ source_set("impl") {
+       "//components/trusted_vault",
+     ]
+   }
++  if (is_android) {
++    deps += [
++      "//chrome/browser/bare/passwords",
++      "//chrome/browser/bare/passwords_core",
++    ]
++  }
+ }
+ 
+ if (!is_android) {
+diff --git a/chrome/browser/password_manager/chrome_password_manager_client.cc b/chrome/browser/password_manager/chrome_password_manager_client.cc
+index 36250c4fe06..2c9ce8f7d1e 100644
+--- a/chrome/browser/password_manager/chrome_password_manager_client.cc
++++ b/chrome/browser/password_manager/chrome_password_manager_client.cc
+@@ -4,6 +4,13 @@
+ 
+ #include "chrome/browser/password_manager/chrome_password_manager_client.h"
+ 
++#if BUILDFLAG(IS_ANDROID)
++#include "chrome/browser/bare/passwords/device_lock.h"
++#include "chrome/browser/bare/passwords_core/auth_session.h"
++#include "chrome/browser/bare/passwords_core/fill_gate.h"
++#include "chrome/browser/bare/passwords_core/session_authenticator.h"
++#endif
++
+ #include <memory>
+ #include <optional>
+ #include <string>
+@@ -170,6 +177,8 @@
+ #include "base/android/device_info.h"
+ #include "chrome/browser/android/tab_android.h"
+ #include "chrome/browser/ui/android/bare_code_fill.h"
++#include "chrome/browser/ui/android/bare_filling_watch.h"
++#include "chrome/browser/ui/android/bare_message_card.h"
+ #include "chrome/browser/android/tab_web_contents_delegate_android.h"
+ #include "chrome/browser/keyboard_accessory/android/manual_filling_controller.h"
+ #include "chrome/browser/keyboard_accessory/android/password_accessory_controller.h"
+@@ -294,7 +303,16 @@ bool ChromePasswordManagerClient::ReshowFillCard(
+   // The tap on the icon was also a tap on the field, whose request for the
+   // card was refused just before; show the card for that request. A field
+   // with no saved password for the site never asks for the card.
+-  if (!bare_refused_request_ || !bare_refused_driver_ ||
++  if (!bare_refused_request_ || !bare_refused_driver_) {
++    return false;
++  }
++  content::RenderFrameHost* asking = bare_refused_document_.AsRenderFrameHostIfValid();
++  if (!asking) {
++    // The frame moved on to another document, or is gone.
++    bare_refused_request_.reset();
++    return false;
++  }
++  if (asking != rfh || !rfh->IsActive() ||
+       bare_refused_request_->field.element_id.renderer_id != field_id) {
+     return false;
+   }
+@@ -327,6 +345,12 @@ bool ChromePasswordManagerClient::IsSavingAndFillingEnabled(
+          !IsOffTheRecord() && IsFillingEnabled(origin, url);
+ }
+ 
++#if BUILDFLAG(IS_ANDROID)
++void ChromePasswordManagerClient::ShowBareLockNotConfirmed() {
++  bare_passwords::ShowLockNotConfirmed(web_contents());
++}
++#endif
++
+ bool ChromePasswordManagerClient::IsFillingEnabled(
+     const url::Origin& origin,
+     base::optional_ref<const GURL> url) const {
+@@ -351,6 +375,11 @@ bool ChromePasswordManagerClient::IsFillingEnabled(
+       password_manager::prefs::kBarePasswordsOn) {
+     return false;
+   }
++  // Nor without a screen lock: what's saved stays encrypted and unused until
++  // one is set.
++  if (!bare_passwords::IsDeviceSecure()) {
++    return false;
++  }
+ #endif
+ 
+   // Filling is impossible if password store in unavailable.
+@@ -524,6 +553,12 @@ void ChromePasswordManagerClient::FocusedInputChanged(
+                               focused_field_type)) {
+     return;
+   }
++  // Filling that is off because Bare Passwords is undecided or the phone has
++  // no screen lock says so on a site with saved logins, instead of nothing.
++  if (auto* watch =
++          bare_passwords::BareFillingWatch::FromWebContents(web_contents())) {
++    watch->OnFieldFocused(content_driver, focused_field_type);
++  }
+ 
+   // Suppress keyboard accessory if password store is not available.
+   if (GetProfilePasswordStore() == nullptr) {
+@@ -655,6 +690,12 @@ void ChromePasswordManagerClient::ShowKeyboardReplacingSurface(
+     // right after this request and reopens the card from it.
+     bare_refused_request_ = request;
+     bare_refused_driver_ = driver->AsWeakPtr();
++    // On Android every driver is a ContentPasswordManagerDriver.
++    content::RenderFrameHost* asking =
++        static_cast<password_manager::ContentPasswordManagerDriver*>(driver)
++            ->render_frame_host();
++    bare_refused_document_ =
++        asking ? asking->GetWeakDocumentPtr() : content::WeakDocumentPtr();
+     return;
+   }
+ 
+@@ -751,6 +792,9 @@ void ChromePasswordManagerClient::ContinueShowKeyboardReplacingSurface(
+           form_to_fill, request.field.element_id.renderer_id,
+           TouchToFillPasswordManagerCredentialDelegate::ShowHybridOption(
+               should_show_hybrid_option));
++  // Bare: this request belongs to this frame's document and no other.
++  ttf_password_manager_credential_delegate->BindToDocument(
++      driver->render_frame_host());
+ 
+   base::span<const password_manager::UiCredential> password_credentials =
+       credential_cache_.GetCredentialStore(driver->GetLastCommittedOrigin())
+@@ -791,15 +835,32 @@ ChromePasswordManagerClient::GetDeviceAuthAvailabilityChecker() {
+ #endif
+ }
+ 
++
++
+ std::unique_ptr<device_reauth::DeviceAuthenticator>
+ ChromePasswordManagerClient::GetDeviceAuthenticator() {
+ #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || \
+     BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_ANDROID)
++  // Bare: the system's own "still valid" window is turned off (0 seconds), so
++  // every check it makes is a real prompt; Bare's session is what lets one tap
++  // fill. Every surface gets a SessionAuthenticator, never null and never the
++  // bare system one: it opens Bare's session only on a fresh check, ties the
++  // result to its attempt, refuses when no check can be made, and is cancelled
++  // when the session is revoked.
++  device_reauth::DeviceAuthParams params(
++      base::Seconds(0), device_reauth::DeviceAuthSource::kPasswordManager);
++  return std::make_unique<bare_passwords::SessionAuthenticator>(
++      ChromeDeviceAuthenticatorFactory::GetForProfile(
++          GetProfile(), web_contents()->GetTopLevelNativeWindow(), params),
++      bare_passwords::AuthSession::Get());
++#else
+   device_reauth::DeviceAuthParams params(
+       base::Seconds(60), device_reauth::DeviceAuthSource::kPasswordManager);
+ 
+   return ChromeDeviceAuthenticatorFactory::GetForProfile(
+       GetProfile(), web_contents()->GetTopLevelNativeWindow(), params);
++#endif
+ #else
+   return nullptr;
+ #endif
+@@ -1972,6 +2033,8 @@ ChromePasswordManagerClient::ChromePasswordManagerClient(
+ 
+ void ChromePasswordManagerClient::PrimaryPageChanged(content::Page& page) {
+ #if BUILDFLAG(IS_ANDROID)
++  bare_refused_request_.reset();
++  bare_refused_document_ = content::WeakDocumentPtr();
+   if (first_cct_page_load_metrics_recorder_) {
+     first_cct_page_load_metrics_recorder_.reset();
+   } else {
+@@ -2073,8 +2136,10 @@ bool ChromePasswordManagerClient::IsReauthBeforeFillingRequiredImpl(
+     CHECK(availability_provider);
+     return true;
+   }
++  // Bare: with nothing to ask, the answer is "authenticate first", which the
++  // SessionAuthenticator then refuses. Never "fill without a check".
+   if (!availability_provider || !GetPrefs()) {
+-    return false;
++    return true;
+   }
+ 
+   device_reauth::BiometricStatus biometric_status =
+@@ -2083,16 +2148,18 @@ bool ChromePasswordManagerClient::IsReauthBeforeFillingRequiredImpl(
+       "PasswordManager.BiometricAuthPwdFillAndroid."
+       "CanAuthenticateWithBiometricOrScreenLock",
+       biometric_status != device_reauth::BiometricStatus::kUnavailable);
+-  switch (biometric_status) {
+-    case device_reauth::BiometricStatus::kBiometricsAvailable:
+-    case device_reauth::BiometricStatus::kOnlyLskfAvailable:
+-      return base::FeatureList::IsEnabled(
+-                 password_manager::features::kBiometricTouchToFill) &&
+-             GetPrefs()->GetBoolean(password_manager::prefs::
+-                                        kBiometricAuthenticationBeforeFilling);
+-    case device_reauth::BiometricStatus::kUnavailable:
+-      return false;
+-  }
++  // Bare: one rule for every fill path. Inside a live screen lock session a
++  // tap fills; outside one the user must authenticate first. The "ask every
++  // time" setting only adds a check inside a session; it never removes the
++  // requirement outside one. kDeny (no screen lock) also answers "a check is
++  // needed": every caller then asks the SessionAuthenticator, which refuses,
++  // so the protected operation does not happen.
++  return bare_passwords::DecideFillGate(
++             bare_passwords::AuthSession::Get().IsValid(),
++             GetPrefs()->GetBoolean(
++                 password_manager::prefs::kBiometricAuthenticationBeforeFilling),
++             biometric_status != device_reauth::BiometricStatus::kUnavailable) !=
++         bare_passwords::FillGate::kProceed;
+ #else
+   return false;
+ #endif
+diff --git a/chrome/browser/password_manager/chrome_password_manager_client.h b/chrome/browser/password_manager/chrome_password_manager_client.h
+index d08d2179f69..fb5479febc7 100644
+--- a/chrome/browser/password_manager/chrome_password_manager_client.h
++++ b/chrome/browser/password_manager/chrome_password_manager_client.h
+@@ -46,6 +46,7 @@
+ #include "content/public/browser/render_frame_host_receiver_set.h"
+ #include "content/public/browser/web_contents_observer.h"
+ #include "content/public/browser/web_contents_user_data.h"
++#include "content/public/browser/weak_document_ptr.h"
+ #include "extensions/buildflags/buildflags.h"
+ #include "third_party/blink/public/mojom/loader/resource_load_info.mojom.h"
+ #include "url/origin.h"
+@@ -589,6 +590,9 @@ class ChromePasswordManagerClient
+   // icon tap that follows it.
+   std::optional<autofill::PasswordSuggestionRequest> bare_refused_request_;
+   base::WeakPtr<password_manager::PasswordManagerDriver> bare_refused_driver_;
++  // The document of the frame that asked, so a tap in another frame, or in a
++  // later document of the same frame, never reopens the card.
++  content::WeakDocumentPtr bare_refused_document_;
+ 
+   std::unique_ptr<PasswordManagerErrorMessageDelegate>
+       password_manager_error_message_delegate_;
+diff --git a/chrome/browser/ui/android/bare_codes_bridge.cc b/chrome/browser/ui/android/bare_codes_bridge.cc
+index 419b6b53363..f4504c1f362 100644
+--- a/chrome/browser/ui/android/bare_codes_bridge.cc
++++ b/chrome/browser/ui/android/bare_codes_bridge.cc
+@@ -6,10 +6,13 @@
+ // the key; the fill card gets account names, and native code fills the field.
+ 
+ #include <algorithm>
++#include <optional>
+ #include <string>
+ #include <utility>
+ #include <vector>
+ 
++#include <openssl/mem.h>
++
+ #include "base/android/jni_android.h"
+ #include "base/android/jni_array.h"
+ #include "base/android/callback_android.h"
+@@ -23,11 +26,18 @@
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/values.h"
++#include "chrome/browser/bare/passwords/credential_release_policy.h"
++#include "chrome/browser/bare/passwords_core/auth_session.h"
++#include "chrome/browser/bare/passwords_core/code_fill_policy.h"
++#include "chrome/browser/bare/passwords_core/delivery_gate.h"
+ #include "chrome/browser/bare/passwords/codes_store.h"
++#include "chrome/browser/bare/passwords_core/fill_policy.h"
++#include "chrome/browser/bare/passwords/device_lock.h"
+ #include "chrome/browser/bare/passwords/totp.h"
+ #include "chrome/browser/password_manager/chrome_password_manager_client.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/android/bare_code_fill.h"
++#include "chrome/browser/ui/android/bare_filling_watch.h"
+ #include "components/autofill/content/browser/content_autofill_client.h"
+ #include "components/autofill/content/browser/content_autofill_driver.h"
+ #include "components/autofill/core/browser/form_structure.h"
+@@ -37,6 +47,7 @@
+ #include "components/password_manager/core/common/bare_passwords_pref.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/viz/common/frame_sinks/copy_output_result.h"
++#include "content/public/browser/frame_tree_node_id.h"
+ #include "content/public/browser/global_routing_id.h"
+ #include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/render_frame_host.h"
+@@ -44,6 +55,8 @@
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_contents_observer.h"
+ #include "content/public/browser/web_contents_user_data.h"
++#include "content/public/browser/weak_document_ptr.h"
++#include "url/origin.h"
+ #include "ui/gfx/android/java_bitmap.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/geometry/size.h"
+@@ -52,6 +65,7 @@ using base::android::AttachCurrentThread;
+ using base::android::JavaRef;
+ using base::android::ScopedJavaGlobalRef;
+ using bare_passwords::CodeEntry;
++using bare_passwords::CodeRef;
+ using bare_passwords::CodesStore;
+ using bare_passwords::TotpParams;
+ 
+@@ -80,6 +94,18 @@ std::string WwwTwinRealm(const GURL& url) {
+       url.ReplaceComponents(replacements));
+ }
+ 
++void WipeKey(bare_passwords::TotpParams& params) {
++  OPENSSL_cleanse(params.secret.data(), params.secret.size());
++  params.secret.clear();
++}
++
++void WipeKeys(std::vector<CodeEntry>& entries) {
++  for (CodeEntry& entry : entries) {
++    WipeKey(entry.params);
++  }
++  entries.clear();
++}
++
+ std::u16string Grouped(const std::string& code) {
+   // "123 456", "1234 5678".
+   std::string out = code;
+@@ -98,18 +124,23 @@ class BareCodeFill : public content::WebContentsUserData<BareCodeFill>,
+   ~BareCodeFill() override;
+ 
+   // From Java, after the screen lock check.
+-  void Fill(JNIEnv* env, int32_t index);
++  void Fill(JNIEnv* env, int32_t index, int64_t generation);
+ 
+   // The key icon on a 2FA field: the card with every account for the site.
+   bool HasCodeField(autofill::FieldRendererId field_id) const;
+-  void ShowCard();
++  // Reads the codes again first: one may have been added since the page
++  // loaded.
++  void ReloadThenShowCard();
+ 
+   // The key icon in a login field with no saved password for the site:
+   // Bare's card with "Show all passwords". Fills into `frame`.
++  // The card names the receiving frame's own origin, and only a frame of the
++  // page's own origin may be filled; any other gets a card that says so.
+   void ShowNoPasswordCard(content::RenderFrameHost* frame);
+   void FillPassword(JNIEnv* env,
+                     std::u16string username,
+-                    std::u16string password);
++                    std::u16string password,
++                    int64_t generation);
+   void OnClosed(JNIEnv* env);
+   void OnSheetClosed(JNIEnv* env);
+ 
+@@ -120,22 +151,51 @@ class BareCodeFill : public content::WebContentsUserData<BareCodeFill>,
+ 
+   // content::WebContentsObserver:
+   void PrimaryPageChanged(content::Page& page) override;
++  void DidFinishNavigation(content::NavigationHandle* navigation) override;
++  void RenderFrameDeleted(content::RenderFrameHost* frame) override;
++
++  // True if the password card's frame is still the document it was shown
++  // for, active, and of the page's own origin.
++  bool CanFillPasswordInto(content::RenderFrameHost* frame) const;
++  void ClosePasswordCard();
+ 
+   void OnOtpFieldsDetected();
+-  void OnCodes(std::string realm, std::vector<CodeEntry> codes);
++  // The lists hold no keys: only which logins have a code.
++  void OnCodes(std::string realm, std::vector<CodeRef> codes);
++  void OnCodesForCard(std::string realm, std::vector<CodeRef> codes);
++  // Splits `codes` into the page's site and other sites.
++  void SetCodes(const GURL& url, std::vector<CodeRef> codes);
++  void ShowCard();
+   std::vector<autofill::FieldGlobalId> OtpFields(url::Origin* origin);
+-  void FillNow(size_t index);
++  // After the check: the picked code's site is read from the store, the one
++  // key is kept and the rest wiped.
++  void OnKeyForFill(size_t index,
++                    uint64_t generation,
++                    CodeRef picked,
++                    std::vector<CodeEntry> stored);
++  void FillNow(size_t index, uint64_t generation, int64_t entry_id);
++  void ForgetKey();
+ 
+   base::CallbackListSubscription subscription_;
+-  std::vector<CodeEntry> codes_;
++  std::vector<CodeRef> codes_;
+   // Codes for the page's site (with or without "www."), and for other sites.
+-  std::vector<CodeEntry> site_codes_;
+-  std::vector<CodeEntry> other_codes_;
++  std::vector<CodeRef> site_codes_;
++  std::vector<CodeRef> other_codes_;
++  // The one key read for the fill the person authorized, until it is filled
++  // or the page moves on. Wiped either way.
++  std::optional<bare_passwords::TotpParams> key_;
++  int64_t key_entry_id_ = 0;
+   std::vector<autofill::FieldRendererId> code_fields_;
+   bool offered_on_this_page_ = false;
+   ScopedJavaGlobalRef<jobject> sheet_;
+   ScopedJavaGlobalRef<jobject> password_card_;
+   content::GlobalRenderFrameHostId password_frame_;
++  content::FrameTreeNodeId password_frame_tree_node_id_;
++  // The receiving frame's origin and document, and the page's main document,
++  // as they were when the card was shown.
++  url::Origin password_origin_;
++  content::WeakDocumentPtr password_document_;
++  content::WeakDocumentPtr password_main_document_;
+   base::WeakPtrFactory<BareCodeFill> weak_factory_{this};
+ 
+   WEB_CONTENTS_USER_DATA_KEY_DECL();
+@@ -163,6 +223,7 @@ BareCodeFill::BareCodeFill(content::WebContents* web_contents)
+ }
+ 
+ BareCodeFill::~BareCodeFill() {
++  ForgetKey();
+   if (sheet_) {
+     Java_BareCodeFillSheet_close(AttachCurrentThread(), sheet_);
+   }
+@@ -171,11 +232,43 @@ BareCodeFill::~BareCodeFill() {
+   }
+ }
+ 
+-void BareCodeFill::PrimaryPageChanged(content::Page& page) {
+-  offered_on_this_page_ = false;
++void BareCodeFill::ClosePasswordCard() {
+   if (password_card_) {
+     Java_BareNoPasswordCard_close(AttachCurrentThread(), password_card_);
+   }
++  password_document_ = content::WeakDocumentPtr();
++  password_main_document_ = content::WeakDocumentPtr();
++  password_frame_ = content::GlobalRenderFrameHostId();
++}
++
++void BareCodeFill::DidFinishNavigation(
++    content::NavigationHandle* navigation) {
++  // The card's frame loaded another document: what it was shown for is gone.
++  if (password_card_ && navigation->HasCommitted() &&
++      !navigation->IsSameDocument() &&
++      navigation->GetFrameTreeNodeId() == password_frame_tree_node_id_) {
++    ClosePasswordCard();
++  }
++}
++
++void BareCodeFill::RenderFrameDeleted(content::RenderFrameHost* frame) {
++  if (password_card_ && frame->GetGlobalId() == password_frame_) {
++    ClosePasswordCard();
++  }
++}
++
++void BareCodeFill::ForgetKey() {
++  if (key_) {
++    WipeKey(*key_);
++  }
++  key_.reset();
++  key_entry_id_ = 0;
++}
++
++void BareCodeFill::PrimaryPageChanged(content::Page& page) {
++  ForgetKey();
++  offered_on_this_page_ = false;
++  ClosePasswordCard();
+   codes_.clear();
+   site_codes_.clear();
+   other_codes_.clear();
+@@ -196,16 +289,20 @@ void BareCodeFill::OnOtpFieldsDetected() {
+       password_manager::prefs::kBarePasswordsOn) {
+     return;
+   }
++  if (!bare_passwords::IsDeviceSecure()) {
++    return;
++  }
+   GURL url = web_contents()->GetPrimaryMainFrame()->GetLastCommittedURL();
+   if (!url.SchemeIsHTTPOrHTTPS()) {
+     return;
+   }
+   std::string realm = password_manager_util::GetSignonRealm(url);
+-  StoreFor(profile)->GetAll(base::BindOnce(
++  // Which logins have a code, never their keys: no check has happened yet.
++  StoreFor(profile)->GetAllRefs(base::BindOnce(
+       &BareCodeFill::OnCodes, weak_factory_.GetWeakPtr(), realm));
+ }
+ 
+-void BareCodeFill::OnCodes(std::string realm, std::vector<CodeEntry> codes) {
++void BareCodeFill::OnCodes(std::string realm, std::vector<CodeRef> codes) {
+   // The page may have moved on while the store answered.
+   GURL url = web_contents()->GetPrimaryMainFrame()->GetLastCommittedURL();
+   if (offered_on_this_page_ ||
+@@ -228,26 +325,14 @@ void BareCodeFill::OnCodes(std::string realm, std::vector<CodeEntry> codes) {
+       driver->SetBareFillIcon(field.renderer_id, true);
+     }
+   }
+-  std::string twin = WwwTwinRealm(url);
+-  for (CodeEntry& code : codes) {
+-    if (code.signon_realm == realm || code.signon_realm == twin) {
+-      site_codes_.push_back(std::move(code));
+-    } else {
+-      other_codes_.push_back(std::move(code));
+-    }
+-  }
++  SetCodes(url, std::move(codes));
+   if (site_codes_.empty()) {
+     return;
+   }
+   codes_ = site_codes_;
+   // Straight to the screen lock check for the code used most recently; the
+   // card with every account is for the field icon.
+-  size_t latest = 0;
+-  for (size_t i = 1; i < codes_.size(); ++i) {
+-    if (codes_[i].date_last_used > codes_[latest].date_last_used) {
+-      latest = i;
+-    }
+-  }
++  size_t latest = bare_passwords::MostRecentlyUsed(codes_).value_or(0);
+   sheet_.Reset(Java_BareCodeFillSheet_prompt(
+       AttachCurrentThread(), web_contents()->GetJavaWebContents(),
+       reinterpret_cast<intptr_t>(this), static_cast<int32_t>(latest)));
+@@ -276,28 +361,73 @@ std::vector<autofill::FieldGlobalId> BareCodeFill::OtpFields(
+   return fields;
+ }
+ 
+-void BareCodeFill::Fill(JNIEnv* env, int32_t index) {
++void BareCodeFill::Fill(JNIEnv* env, int32_t index, int64_t generation) {
+   if (index < 0 || static_cast<size_t>(index) >= codes_.size()) {
+     return;
+   }
+-  int left = bare_passwords::SecondsLeft(codes_[index].params,
+-                                         base::Time::Now());
++  // Authorized under the session `generation`; nothing is filled under another.
++  uint64_t authorized = static_cast<uint64_t>(generation);
++  if (!bare_passwords::AuthSession::Get().IsCurrent(authorized)) {
++    return;
++  }
++  ForgetKey();
++  // Only now, after the check, is a key read: the picked code's site, from
++  // which one row is kept.
++  CodeRef picked = codes_[index];
++  Profile* profile =
++      Profile::FromBrowserContext(web_contents()->GetBrowserContext());
++  std::string realm = picked.signon_realm;
++  StoreFor(profile)->GetForRealm(
++      realm, base::BindOnce(&BareCodeFill::OnKeyForFill,
++                            weak_factory_.GetWeakPtr(),
++                            static_cast<size_t>(index), authorized,
++                            std::move(picked)));
++}
++
++void BareCodeFill::OnKeyForFill(size_t index,
++                                uint64_t generation,
++                                CodeRef picked,
++                                std::vector<CodeEntry> stored) {
++  std::vector<CodeRef> rows;
++  for (const CodeEntry& entry : stored) {
++    rows.emplace_back(entry.id, entry.signon_realm, entry.username,
++                      entry.date_last_used);
++  }
++  std::optional<size_t> match = bare_passwords::MatchPickedCode(picked, rows);
++  // The session may have ended or the list moved on while the store answered.
++  if (!match || !bare_passwords::AuthSession::Get().IsCurrent(generation) ||
++      index >= codes_.size() || codes_[index].id != picked.id) {
++    WipeKeys(stored);
++    return;
++  }
++  key_ = stored[*match].params;
++  key_entry_id_ = picked.id;
++  WipeKeys(stored);
++  int64_t entry_id = picked.id;
++  int left = bare_passwords::SecondsLeft(*key_, base::Time::Now());
+   if (left < kMinSecondsLeft) {
+     base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+         FROM_HERE,
+         base::BindOnce(&BareCodeFill::FillNow, weak_factory_.GetWeakPtr(),
+-                       static_cast<size_t>(index)),
++                       index, generation, entry_id),
+         base::Seconds(left) + base::Milliseconds(200));
+     return;
+   }
+-  FillNow(index);
++  FillNow(index, generation, entry_id);
+ }
+ 
+-void BareCodeFill::FillNow(size_t index) {
+-  if (index >= codes_.size()) {
++void BareCodeFill::FillNow(size_t index,
++                           uint64_t generation,
++                           int64_t entry_id) {
++  // The wait for the next code can outlast the session, or the list can be
++  // another page's by now: fill only the entry that was authorized, under the
++  // session it was authorized in.
++  if (!bare_passwords::AuthSession::Get().IsCurrent(generation) ||
++      index >= codes_.size() || codes_[index].id != entry_id || !key_ ||
++      key_entry_id_ != entry_id) {
++    ForgetKey();
+     return;
+   }
+-  const CodeEntry& entry = codes_[index];
+   url::Origin origin;
+   std::vector<autofill::FieldGlobalId> fields = OtpFields(&origin);
+   // The fill call is public on the driver interface.
+@@ -305,10 +435,11 @@ void BareCodeFill::FillNow(size_t index) {
+       autofill::ContentAutofillDriver::GetForRenderFrameHost(
+           web_contents()->GetPrimaryMainFrame());
+   if (fields.empty() || !driver) {
++    ForgetKey();
+     return;
+   }
+-  std::string code =
+-      bare_passwords::GenerateTotp(entry.params, base::Time::Now());
++  std::string code = bare_passwords::GenerateTotp(*key_, base::Time::Now());
++  ForgetKey();
+   if (fields.size() == code.size()) {
+     // One box per digit.
+     for (size_t i = 0; i < fields.size(); ++i) {
+@@ -321,9 +452,14 @@ void BareCodeFill::FillNow(size_t index) {
+                              autofill::mojom::ActionPersistence::kFill,
+                              fields.front(), base::UTF8ToUTF16(code));
+   }
++  OPENSSL_cleanse(code.data(), code.size());
+   Profile* profile =
+       Profile::FromBrowserContext(web_contents()->GetBrowserContext());
+-  StoreFor(profile)->MarkUsed(entry.id);
++  // An Incognito tab leaves no trace in the vault: the code's last use isn't
++  // recorded.
++  if (!profile->IsOffTheRecord()) {
++    StoreFor(profile)->MarkUsed(entry_id);
++  }
+ }
+ 
+ void BareCodeFill::OnSheetClosed(JNIEnv* env) {
+@@ -334,6 +470,36 @@ bool BareCodeFill::HasCodeField(autofill::FieldRendererId field_id) const {
+   return std::ranges::find(code_fields_, field_id) != code_fields_.end();
+ }
+ 
++void BareCodeFill::SetCodes(const GURL& url, std::vector<CodeRef> codes) {
++  bare_passwords::SplitCodes split = bare_passwords::SplitCodesForPage(
++      std::move(codes), password_manager_util::GetSignonRealm(url),
++      WwwTwinRealm(url));
++  site_codes_ = std::move(split.site);
++  other_codes_ = std::move(split.other);
++}
++
++void BareCodeFill::ReloadThenShowCard() {
++  if (sheet_) {
++    return;
++  }
++  Profile* profile =
++      Profile::FromBrowserContext(web_contents()->GetBrowserContext());
++  GURL url = web_contents()->GetPrimaryMainFrame()->GetLastCommittedURL();
++  StoreFor(profile)->GetAllRefs(
++      base::BindOnce(&BareCodeFill::OnCodesForCard, weak_factory_.GetWeakPtr(),
++                     password_manager_util::GetSignonRealm(url)));
++}
++
++void BareCodeFill::OnCodesForCard(std::string realm,
++                                  std::vector<CodeRef> codes) {
++  GURL url = web_contents()->GetPrimaryMainFrame()->GetLastCommittedURL();
++  if (password_manager_util::GetSignonRealm(url) != realm) {
++    return;
++  }
++  SetCodes(url, std::move(codes));
++  ShowCard();
++}
++
+ void BareCodeFill::ShowCard() {
+   if (sheet_) {
+     return;
+@@ -344,7 +510,7 @@ void BareCodeFill::ShowCard() {
+   codes_ = other_sites ? other_codes_ : site_codes_;
+   std::vector<std::u16string> accounts;
+   std::vector<std::u16string> sites;
+-  for (const CodeEntry& code : codes_) {
++  for (const CodeRef& code : codes_) {
+     accounts.push_back(code.username);
+     sites.push_back(base::UTF8ToUTF16(GURL(code.signon_realm).host()));
+   }
+@@ -355,33 +521,76 @@ void BareCodeFill::ShowCard() {
+       accounts, sites, other_sites));
+ }
+ 
++bool BareCodeFill::CanFillPasswordInto(content::RenderFrameHost* frame) const {
++  content::RenderFrameHost* main = web_contents()->GetPrimaryMainFrame();
++  if (!frame || !frame->IsActive() || frame->GetMainFrame() != main) {
++    return false;
++  }
++  return bare_passwords::MayFillChosenCredential(
++      frame->GetLastCommittedOrigin(), main->GetLastCommittedOrigin());
++}
++
+ void BareCodeFill::ShowNoPasswordCard(content::RenderFrameHost* frame) {
+   if (password_card_ || sheet_) {
+     return;
+   }
++  // A frame that is prerendered, cached or on its way out gets nothing.
++  if (!frame->IsActive() ||
++      frame->GetMainFrame() != web_contents()->GetPrimaryMainFrame()) {
++    return;
++  }
++  // Fill only into a frame of the page's own origin. For any other frame the
++  // card says whose it is and fills nothing, so a frame from another site
++  // never gets a password under the page's name.
++  bool can_fill = CanFillPasswordInto(frame);
+   password_frame_ = frame->GetGlobalId();
+-  GURL url = web_contents()->GetPrimaryMainFrame()->GetLastCommittedURL();
++  password_frame_tree_node_id_ = frame->GetFrameTreeNodeId();
++  password_origin_ = frame->GetLastCommittedOrigin();
++  password_document_ = frame->GetWeakDocumentPtr();
++  password_main_document_ =
++      web_contents()->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+   password_card_.Reset(Java_BareNoPasswordCard_show(
+       AttachCurrentThread(), web_contents()->GetJavaWebContents(),
+-      reinterpret_cast<intptr_t>(this), base::UTF8ToUTF16(url.host())));
++      reinterpret_cast<intptr_t>(this),
++      base::UTF8ToUTF16(bare_passwords::OriginForConfirmation(password_origin_)),
++      !can_fill));
+ }
+ 
+ void BareCodeFill::FillPassword(JNIEnv* env,
+                                 std::u16string username,
+-                                std::u16string password) {
+-  content::RenderFrameHost* frame =
+-      content::RenderFrameHost::FromID(password_frame_);
+-  auto* driver =
+-      frame ? password_manager::ContentPasswordManagerDriver::
+-                  GetForRenderFrameHost(frame)
+-            : nullptr;
++                                std::u16string password,
++                                int64_t generation) {
++  // Checked again here, at delivery: the card may have sat open while the
++  // frame or the page moved on, or the session it was authorized in may have
++  // ended.
++  content::RenderFrameHost* frame = password_document_.AsRenderFrameHostIfValid();
++  if (!bare_passwords::AuthSession::Get().IsCurrent(
++          static_cast<uint64_t>(generation)) ||
++      !frame || frame->GetGlobalId() != password_frame_ ||
++      !password_main_document_.AsRenderFrameHostIfValid() ||
++      !CanFillPasswordInto(frame) ||
++      frame->GetLastCommittedOrigin() != password_origin_) {
++    return;
++  }
++  auto* driver = password_manager::ContentPasswordManagerDriver::
++      GetForRenderFrameHost(frame);
+   if (driver) {
++    // Arms the driver's delivery gate for this one fill, into this frame,
++    // under the grant the card's pick was authorized with.
++    content::GlobalRenderFrameHostId id = frame->GetGlobalId();
++    bare_passwords::ScopedDeliveryAuthorization delivery(
++        bare_passwords::DeliveryKind::kSavedCredential,
++        static_cast<uint64_t>(generation),
++        bare_passwords::FrameKey{id.child_id.GetUnsafeValue(), id.frame_routing_id});
+     driver->FillSuggestion(username, password, base::DoNothing());
+   }
+ }
+ 
+ void BareCodeFill::OnClosed(JNIEnv* env) {
+   password_card_.Reset();
++  password_document_ = content::WeakDocumentPtr();
++  password_main_document_ = content::WeakDocumentPtr();
++  password_frame_ = content::GlobalRenderFrameHostId();
+ }
+ 
+ namespace {
+@@ -395,9 +604,16 @@ void HandleFillIconTap(content::RenderFrameHost* rfh,
+   if (!web_contents) {
+     return;
+   }
++  // Filling went off after the icon was drawn (Bare Passwords undecided, or
++  // the screen lock removed): the card says why instead of offering logins.
++  if (auto* watch =
++          bare_passwords::BareFillingWatch::FromWebContents(web_contents);
++      watch && watch->HandleTapWhileOff()) {
++    return;
++  }
+   if (auto* fill = BareCodeFill::FromWebContents(web_contents);
+       fill && fill->HasCodeField(field_id)) {
+-    fill->ShowCard();
++    fill->ReloadThenShowCard();
+     return;
+   }
+   auto* client = ChromePasswordManagerClient::FromWebContents(web_contents);
+@@ -409,6 +625,16 @@ void HandleFillIconTap(content::RenderFrameHost* rfh,
+   }
+ }
+ 
++// The driver's last gate before a saved credential value reaches a page: one
++// delivery, armed by the surface that authorized it, into this exact frame,
++// under a grant that is still current. See delivery_gate.h.
++bool MayDeliverToFrame(content::RenderFrameHost* frame) {
++  content::GlobalRenderFrameHostId id = frame->GetGlobalId();
++  return bare_passwords::MayDeliver(
++      bare_passwords::AuthSession::Get(),
++      bare_passwords::FrameKey{id.child_id.GetUnsafeValue(), id.frame_routing_id});
++}
++
+ }  // namespace
+ 
+ namespace bare_passwords {
+@@ -416,24 +642,43 @@ namespace bare_passwords {
+ void AttachCodeFill(content::WebContents* web_contents) {
+   password_manager::ContentPasswordManagerDriver::SetBareFillIconTapHandler(
+       &HandleFillIconTap);
++  // Installed before any page of this web contents can ask for a fill. Both
++  // fail closed while not installed.
++  password_manager::ContentPasswordManagerDriver::SetBareFillGate(
++      &MayDeliverToFrame);
++  bare_passwords::InstallCredentialReleasePolicy();
+   BareCodeFill::CreateForWebContents(web_contents);
++  bare_passwords::BareFillingWatch::CreateForWebContents(web_contents);
+ }
+ 
+ }  // namespace bare_passwords
+ 
+ // Java calls for the Passwords screens.
+ 
++// `grant` names the screen lock session the code is asked under. The code is
++// computed only if that session is still the live one when the key comes back
++// from the store; otherwise the answer is "{}", as for a login with no code.
+ static void JNI_BareCodesBridge_GetCode(JNIEnv* env,
+                                         Profile* profile,
+                                         std::string realm,
+                                         std::u16string username,
++                                        int64_t grant,
+                                         const JavaRef<jobject>& callback) {
+   ScopedJavaGlobalRef<jobject> java_callback(callback);
++  if (!bare_passwords::AuthSession::Get().IsCurrent(
++          static_cast<uint64_t>(grant))) {
++    base::android::RunStringCallbackAndroid(java_callback, "{}");
++    return;
++  }
+   StoreFor(profile)->GetForRealm(
+       realm, base::BindOnce(
+-                 [](std::u16string username, ScopedJavaGlobalRef<jobject> cb,
++                 [](std::u16string username, uint64_t grant,
++                    ScopedJavaGlobalRef<jobject> cb,
+                     std::vector<CodeEntry> codes) {
+                    base::DictValue json;
++                   if (!bare_passwords::AuthSession::Get().IsCurrent(grant)) {
++                     codes.clear();
++                   }
+                    for (const CodeEntry& code : codes) {
+                      if (code.username != username) {
+                        continue;
+@@ -450,7 +695,8 @@ static void JNI_BareCodesBridge_GetCode(JNIEnv* env,
+                    base::android::RunStringCallbackAndroid(
+                        cb, base::WriteJson(json).value_or("{}"));
+                  },
+-                 std::move(username), std::move(java_callback)));
++                 std::move(username), static_cast<uint64_t>(grant),
++                 std::move(java_callback)));
+ }
+ 
+ static void JNI_BareCodesBridge_AddCode(JNIEnv* env,
+@@ -479,8 +725,14 @@ static void JNI_BareCodesBridge_RemoveCode(JNIEnv* env,
+                                            Profile* profile,
+                                            std::string realm,
+                                            std::u16string username,
++                                           int64_t grant,
+                                            const JavaRef<jobject>& callback) {
+   ScopedJavaGlobalRef<jobject> java_callback(callback);
++  if (!bare_passwords::AuthSession::Get().IsCurrent(
++          static_cast<uint64_t>(grant))) {
++    base::android::RunBooleanCallbackAndroid(java_callback, false);
++    return;
++  }
+   StoreFor(profile)->Remove(
+       realm, username,
+       base::BindOnce(
+diff --git a/chrome/browser/ui/android/bare_passwords_bridge.cc b/chrome/browser/ui/android/bare_passwords_bridge.cc
+index fb0a7d5a2e8..33d194cb7ac 100644
+--- a/chrome/browser/ui/android/bare_passwords_bridge.cc
++++ b/chrome/browser/ui/android/bare_passwords_bridge.cc
+@@ -13,17 +13,27 @@
+ #include <vector>
+ 
+ #include "base/android/jni_android.h"
++#include "base/android/callback_android.h"
+ #include "base/android/jni_string.h"
+ #include "base/android/scoped_java_ref.h"
++#include "base/files/file_util.h"
++#include "base/functional/bind.h"
+ #include "base/json/json_writer.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/scoped_observation.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/task/thread_pool.h"
+ #include "base/time/time.h"
+ #include "base/values.h"
++#include "chrome/browser/bare/passwords/codes_store.h"
++#include "chrome/browser/bare/passwords/keystore_key_provider.h"
++#include "chrome/browser/bare/passwords_core/auth_session.h"
++#include "chrome/browser/bare/passwords_core/secret_operations.h"
+ #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/android/bare_secret_operations.h"
+ #include "components/autofill/core/browser/proto/password_requirements.pb.h"
+ #include "components/keyed_service/core/service_access_type.h"
+ #include "components/password_manager/core/browser/generation/password_generator.h"
+@@ -91,13 +101,21 @@ class BarePasswordsBridge : public PasswordStoreInterface::Observer,
+     store_->GetAllLogins(weak_factory_.GetWeakPtr());
+   }
+ 
+-  std::u16string GetPassword(JNIEnv* env, int32_t generation, int32_t index) {
+-    const StoredCredential* login = Find(generation, index);
++  // Each call that releases or changes a saved login names the screen lock
++  // session it runs under; with no such live session, nothing is released.
++  std::u16string GetPassword(JNIEnv* env,
++                             int32_t generation,
++                             int32_t index,
++                             int64_t grant) {
++    const StoredCredential* login = FindAuthorized(generation, index, grant);
+     return login ? login->password_value.value() : std::u16string();
+   }
+ 
+-  std::u16string GetNote(JNIEnv* env, int32_t generation, int32_t index) {
+-    const StoredCredential* login = Find(generation, index);
++  std::u16string GetNote(JNIEnv* env,
++                         int32_t generation,
++                         int32_t index,
++                         int64_t grant) {
++    const StoredCredential* login = FindAuthorized(generation, index, grant);
+     return login ? login->GetPasswordNote() : std::u16string();
+   }
+ 
+@@ -146,8 +164,9 @@ class BarePasswordsBridge : public PasswordStoreInterface::Observer,
+                  int32_t index,
+                  std::u16string username,
+                  std::u16string password,
+-                 std::u16string note) {
+-    const StoredCredential* old_login = Find(generation, index);
++                 std::u16string note,
++                 int64_t grant) {
++    const StoredCredential* old_login = FindAuthorized(generation, index, grant);
+     if (!store_ || !old_login) {
+       return kStale;
+     }
+@@ -178,8 +197,11 @@ class BarePasswordsBridge : public PasswordStoreInterface::Observer,
+     return kAdded;
+   }
+ 
+-  jboolean Remove(JNIEnv* env, int32_t generation, int32_t index) {
+-    const StoredCredential* login = Find(generation, index);
++  jboolean Remove(JNIEnv* env,
++                  int32_t generation,
++                  int32_t index,
++                  int64_t grant) {
++    const StoredCredential* login = FindAuthorized(generation, index, grant);
+     if (!store_ || !login) {
+       return false;
+     }
+@@ -198,6 +220,16 @@ class BarePasswordsBridge : public PasswordStoreInterface::Observer,
+     return &logins_[index];
+   }
+ 
++  const StoredCredential* FindAuthorized(int32_t generation,
++                                         int32_t index,
++                                         int64_t grant) const {
++    if (!bare_passwords::AuthSession::Get().IsCurrent(
++            static_cast<uint64_t>(grant))) {
++      return nullptr;
++    }
++    return Find(generation, index);
++  }
++
+   // PasswordStoreConsumer:
+   void OnGetPasswordStoreResultsOrErrorFrom(
+       PasswordStoreInterface* store,
+@@ -282,8 +314,99 @@ static int64_t JNI_BarePasswordsBridge_Init(JNIEnv* env,
+   return reinterpret_cast<intptr_t>(new BarePasswordsBridge(caller, profile));
+ }
+ 
++// What WipeVault() answers. Kept in sync with BarePasswordsBridge.java.
++constexpr int kWipeRefused = -1;
++constexpr int kWipePartly = 0;
++constexpr int kWipeDone = 1;
++
++// "Delete my vault securely". Runs only for a wipe operation that a fresh
++// screen lock check, made for it, authorized (bare_passwords::SecretOperations,
++// spent here once); anything else is refused before a row, a file or the key
++// is touched. SQLite in Chromium is built with secure delete, so the rows'
++// space is overwritten as they go; then the Keystore key goes, whatever
++// happened to the rows, since without it nothing left can be read; the files
++// themselves go at the next start, see kWipeMarkerFileName.
++static void JNI_BarePasswordsBridge_WipeVault(JNIEnv* env,
++                                              Profile* profile,
++                                              int64_t operation,
++                                              const JavaRef<jobject>& callback) {
++  ScopedJavaGlobalRef<jobject> java_callback(callback);
++  if (!profile || !bare_passwords::SecretOperations::Get().Spend(
++                      static_cast<uint64_t>(operation),
++                      bare_passwords::SecretOperationKind::kVaultWipe,
++                      bare_passwords::SecretProfileId(profile),
++                      bare_passwords::kVaultBinding)) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(
++                       [](ScopedJavaGlobalRef<jobject> callback) {
++                         base::android::RunIntCallbackAndroid(callback,
++                                                              kWipeRefused);
++                       },
++                       std::move(java_callback)));
++    return;
++  }
++  Profile* original = profile->GetOriginalProfile();
++  base::FilePath marker =
++      original->GetPath().Append(bare_passwords::kWipeMarkerFileName);
++  scoped_refptr<PasswordStoreInterface> store =
++      ProfilePasswordStoreFactory::GetForProfile(
++          original, ServiceAccessType::EXPLICIT_ACCESS);
++  bare_passwords::CodesStore* codes =
++      bare_passwords::CodesStore::Get(original->GetPath());
++
++  struct Progress {
++    ScopedJavaGlobalRef<jobject> callback;
++    int left = 2;
++    bool ok = true;
++  };
++  auto progress = std::make_shared<Progress>();
++  progress->callback = java_callback;
++  auto one_done = base::BindRepeating(
++      [](std::shared_ptr<Progress> progress, bool ok) {
++        progress->ok &= ok;
++        if (--progress->left == 0) {
++          const bool key_gone = bare_passwords::DestroyVaultKey();
++          base::android::RunIntCallbackAndroid(
++              progress->callback,
++              progress->ok && key_gone ? kWipeDone : kWipePartly);
++        }
++      },
++      progress);
++
++  base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
++      base::BindOnce([](base::FilePath marker) { return base::WriteFile(marker, ""); },
++                     marker),
++      base::BindOnce(
++          [](scoped_refptr<PasswordStoreInterface> store,
++             bare_passwords::CodesStore* codes,
++             base::RepeatingCallback<void(bool)> one_done, bool marked) {
++            if (store) {
++              store->RemoveLoginsCreatedBetween(
++                  FROM_HERE, base::Time(), base::Time::Max(),
++                  base::BindOnce(
++                      [](base::RepeatingCallback<void(bool)> done, bool marked,
++                         bool removed) { done.Run(marked && removed); },
++                      one_done, marked));
++            } else {
++              one_done.Run(false);
++            }
++            codes->RemoveCreatedBetween(base::Time(), base::Time::Max(),
++                                        base::BindOnce(one_done, true));
++          },
++          store, codes, one_done));
++}
++
++static int JNI_BarePasswordsBridge_VaultReason(JNIEnv* env) {
++  return static_cast<int>(bare_passwords::GetRecoveryReason());
++}
++
++static int JNI_BarePasswordsBridge_VaultStatus(JNIEnv* env) {
++  return static_cast<int>(bare_passwords::GetVaultStatus());
++}
++
+ static std::u16string JNI_BarePasswordsBridge_GeneratePassword(JNIEnv* env) {
+-  return autofill::GeneratePassword(autofill::PasswordRequirementsSpec());
++  return autofill::GeneratePassword(autofill::PasswordRequirementsSpec()).value();
+ }
+ 
+ DEFINE_JNI(BarePasswordsBridge)
+diff --git a/components/autofill/content/renderer/autofill_agent.cc b/components/autofill/content/renderer/autofill_agent.cc
+index 7360111fa3a..778f121019c 100644
+--- a/components/autofill/content/renderer/autofill_agent.cc
++++ b/components/autofill/content/renderer/autofill_agent.cc
+@@ -118,6 +118,33 @@ using enum CallTimerState::CallSite;
+ // will be acted upon, instead of multiple in close succession (debounce time).
+ constexpr base::TimeDelta kWaitTimeForOptionsChanges = base::Milliseconds(50);
+ 
++#if BUILDFLAG(IS_ANDROID)
++// Bare: a password field, or the text field just before one, where Bare's key
++// sits. Form history and address suggestions stay off these.
++bool IsBareLoginField(const WebInputElement& input) {
++  constexpr auto kPassword = blink::mojom::FormControlType::kInputPassword;
++  if (input.FormControlTypeForAutofill() == kPassword) {
++    return true;
++  }
++  WebFormElement form = input.Form();
++  std::vector<WebFormControlElement> controls =
++      !form.IsNull() ? form.GetFormControlElements()
++           : input.GetDocument().UnassociatedFormControls();
++  bool after = false;
++  for (const WebFormControlElement& control : controls) {
++    WebInputElement other = control.DynamicTo<WebInputElement>();
++    if (other.IsNull() || !other.IsTextField()) {
++      continue;
++    }
++    if (after) {
++      return other.FormControlTypeForAutofill() == kPassword;
++    }
++    after = other == input;
++  }
++  return false;
++}
++#endif
++
+ void LogRendererExtractLabeledTextNodeValueLatency(base::TimeDelta latency,
+                                                    bool is_successful) {
+   base::UmaHistogramTimes(
+@@ -1744,6 +1771,17 @@ void AutofillAgent::ShowSuggestions(
+   if (!form_util::IsTextAreaElementOrTextInput(element)) {
+     return;
+   }
++#if BUILDFLAG(IS_ANDROID)
++  // Bare: on login fields only Bare Passwords offers anything, through its
++  // key; Chromium's form history bar doesn't open there.
++  if (!password_request) {
++    if (auto input = element.DynamicTo<WebInputElement>();
++        input && IsBareLoginField(input)) {
++      HidePopup();
++      return;
++    }
++  }
++#endif
+ 
+   const bool show_for_empty_value =
+       config_.uses_keyboard_accessory_for_suggestions ||

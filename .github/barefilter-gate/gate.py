@@ -20,6 +20,10 @@ from email.utils import parsedate_to_datetime
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 LOGIN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9\-\[\]_.]{0,60}$")
 STATE_RE = re.compile(r"<!-- barefilter-gate-state:(\{.*?\}) -->", re.S)
+COMMENT_RE = re.compile(r"!(?!#)[^\r\u2028\u2029]*\r?")   # a "!" line that is not "!#" and holds no inner line break
+# Header lines uBlock Origin acts on, not just reads: how long to wait before the next fetch, where
+# a diff update comes from, when the list says it changed, where the list moved to.
+HEADER_RE = re.compile(r"!\s*(expires|diff-path|diff-name|diff-expires|last[- ]modified|redirect)\s*:", re.I)
 BOT_LOGIN = "github-actions[bot]"
 MAX_COMMITS = 250          # the API lists at most 250 commits of a PR
 FILES_PER_PAGE = 100
@@ -63,16 +67,24 @@ def ceil_second(t):
 def patch_rule_lines(patch):
     """Count (added, removed) rule lines in a unified-diff patch.
 
-    A rule line is any changed line that is not blank and does not start with
-    "!". Whitespace inside a rule line counts, so a whitespace edit is a rule
-    edit. Comment lines, blank lines and hunk or no-newline markers do not.
+    A rule line is any changed line that is neither blank nor a comment. A
+    comment starts with "!" but not "!#" (uBlock Origin reads lines such as
+    "!#include" and "!#if" as preprocessor directives), is not one of the header
+    lines uBlock Origin acts on (Expires, Diff-Path, Diff-Name, Diff-Expires,
+    Last-Modified, Redirect) and holds no U+2028 or
+    U+2029, and no carriage return except one at its very end (a CRLF file):
+    uBlock Origin can start a new line at those. Whitespace inside a rule line
+    counts, so a whitespace edit is a rule edit. Comment lines, blank lines and
+    hunk or no-newline markers do not.
     """
     added = removed = 0
     for line in patch.split("\n"):
         if not line or line[0] not in "+-":
             continue
         body = line[1:]
-        if body.strip() == "" or body.startswith("!"):
+        if body.strip() == "":
+            continue
+        if COMMENT_RE.fullmatch(body) and not HEADER_RE.match(body):
             continue
         if line[0] == "+":
             added += 1
@@ -296,6 +308,10 @@ class Gate:
                 state["commits"][sha] = [fmt_time(now), rule, touched]
         if head not in current:
             raise GateError("head commit is not in the commit list")
+        # Keep only the commits in the pull request now, so force-pushes can't
+        # grow the record past MAX_COMMITS entries. A dropped commit that comes
+        # back is first seen again, which can only make the wait longer.
+        state["commits"] = {sha: state["commits"][sha] for sha in current}
 
         pr_files = self.api.paginate(self.r("/pulls/%d/files" % number))
         if len(pr_files) >= MAX_FILES:

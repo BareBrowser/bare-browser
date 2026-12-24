@@ -1,0 +1,153 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+index 7431ebff589..7b721313eb3 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+@@ -3327,6 +3327,11 @@ public class ToolbarManager
+     private @Nullable AdaptiveBarController mAdaptiveBar;
+     private @Nullable AdaptiveRowController mAdaptiveRow;
+ 
++    private void holdBottomStrip(boolean held) {
++        EdgeToEdgeController controller = mEdgeToEdgeControllerSupplier.get();
++        if (controller != null) controller.setBareHeld(held);
++    }
++
+     private void startAdaptiveBar(@Nullable Runnable openSwitcher) {
+         TabModelSelector selector = mTabModelSelectorSupplier.get();
+         if (mAdaptiveBar != null || selector == null || mIsCustomTab) return;
+@@ -3337,6 +3342,7 @@ public class ToolbarManager
+                         openSwitcher,
+                         () -> {
+                             if (mLayoutManager != null) {
++                                holdBottomStrip(true);
+                                 HubLayout.keepPageForNextShow();
+                                 mLayoutManager.showLayout(LayoutType.HUB, false);
+                             }
+@@ -3346,6 +3352,7 @@ public class ToolbarManager
+                                     && mLayoutManager.getActiveLayout() instanceof HubLayout hub) {
+                                 hub.hidePageNow();
+                                 mLayoutManager.refreshContentOverlay();
++                                holdBottomStrip(false);
+                             }
+                         },
+                         () -> {
+@@ -3353,6 +3360,7 @@ public class ToolbarManager
+                                 Layout shown = mLayoutManager.getActiveLayout();
+                                 mLayoutManager.showLayout(LayoutType.BROWSING, false);
+                                 if (shown instanceof HubLayout hub) hub.finishHidingNow();
++                                holdBottomStrip(false);
+                             }
+                         },
+                         () ->
+diff --git a/chrome/android/junit/src/org/chromium/chrome/browser/bare/adaptive/BareSiteNameUnitTest.java b/chrome/android/junit/src/org/chromium/chrome/browser/bare/adaptive/BareSiteNameUnitTest.java
+index 056c410fa8d..5b8954ecbc0 100644
+--- a/chrome/android/junit/src/org/chromium/chrome/browser/bare/adaptive/BareSiteNameUnitTest.java
++++ b/chrome/android/junit/src/org/chromium/chrome/browser/bare/adaptive/BareSiteNameUnitTest.java
+@@ -37,6 +37,16 @@ public class BareSiteNameUnitTest {
+                         "expired.badssl.com"));
+     }
+ 
++    // The verdict can arrive after the name is already up.
++    @Test
++    public void lateWarningBringsBackTheHost() {
++        String host = "expired.badssl.com";
++        assertEquals("badssl", https(host, "badssl.com", "badssl.com"));
++        assertEquals(
++                host,
++                BareSiteName.of(false, "https", "", host, "badssl.com", "badssl.com", host));
++    }
++
+     @Test
+     public void addressKeepsTheHost() {
+         assertEquals("93.184.216.34", https("93.184.216.34", "", ""));
+diff --git a/chrome/browser/ui/android/edge_to_edge/internal/java/src/org/chromium/chrome/browser/ui/edge_to_edge/EdgeToEdgeBottomChinMediator.java b/chrome/browser/ui/android/edge_to_edge/internal/java/src/org/chromium/chrome/browser/ui/edge_to_edge/EdgeToEdgeBottomChinMediator.java
+index 214bc9d0a3c..e9173d5f827 100644
+--- a/chrome/browser/ui/android/edge_to_edge/internal/java/src/org/chromium/chrome/browser/ui/edge_to_edge/EdgeToEdgeBottomChinMediator.java
++++ b/chrome/browser/ui/android/edge_to_edge/internal/java/src/org/chromium/chrome/browser/ui/edge_to_edge/EdgeToEdgeBottomChinMediator.java
+@@ -27,6 +27,7 @@ import org.chromium.chrome.browser.fullscreen.FullscreenManager;
+ import org.chromium.chrome.browser.fullscreen.FullscreenOptions;
+ import org.chromium.chrome.browser.layouts.LayoutManager;
+ import org.chromium.chrome.browser.layouts.LayoutStateProvider;
++import org.chromium.chrome.browser.layouts.LayoutType;
+ import org.chromium.chrome.browser.tab.Tab;
+ import org.chromium.ui.KeyboardVisibilityDelegate;
+ import org.chromium.ui.edge_to_edge.EdgeToEdgeSupplier;
+@@ -242,9 +243,13 @@ class EdgeToEdgeBottomChinMediator
+         // address bar has the keyboard the strip keeps its last height.
+         if (mKeepForOmnibox && newHeight == 0) newHeight = mModel.get(HEIGHT);
+         boolean isKeyboardVisible = mIsKeyboardVisible && mKeyboardInset > 0 && !mKeepForOmnibox;
++        int layoutType = mLayoutManager.getActiveLayoutType();
++        if (layoutType == LayoutType.HUB && mEdgeToEdgeController.isBareHeld()) {
++            layoutType = LayoutType.BROWSING;
++        }
+         boolean newVisibility =
+                 mIsDrawingToEdge
+-                        && isBottomChinAllowed(mLayoutManager.getActiveLayoutType(), newHeight)
++                        && isBottomChinAllowed(layoutType, newHeight)
+                         && !mFullscreenManager.getPersistentFullscreenMode()
+                         && !isKeyboardVisible;
+ 
+@@ -264,6 +269,11 @@ class EdgeToEdgeBottomChinMediator
+         }
+     }
+ 
++    /** Bare: the hand-over is done, so the strip follows the layout again. */
++    void onBareReleased() {
++        updateHeightAndVisibility();
++    }
++
+     // LayoutStateProvider.LayoutStateObserver
+ 
+     @Override
+diff --git a/chrome/browser/ui/android/edge_to_edge/internal/java/src/org/chromium/chrome/browser/ui/edge_to_edge/EdgeToEdgeControllerImpl.java b/chrome/browser/ui/android/edge_to_edge/internal/java/src/org/chromium/chrome/browser/ui/edge_to_edge/EdgeToEdgeControllerImpl.java
+index 03bf84bae6c..a95a1abc42f 100644
+--- a/chrome/browser/ui/android/edge_to_edge/internal/java/src/org/chromium/chrome/browser/ui/edge_to_edge/EdgeToEdgeControllerImpl.java
++++ b/chrome/browser/ui/android/edge_to_edge/internal/java/src/org/chromium/chrome/browser/ui/edge_to_edge/EdgeToEdgeControllerImpl.java
+@@ -146,6 +146,7 @@ public class EdgeToEdgeControllerImpl
+     private boolean mConsumeTopInset;
+     private boolean mIsDrawingFullTopEdgeToEdge;
+     private boolean mIsTabSwitcherShowing;
++    private boolean mBareHeld;
+     private boolean mStatusIndicatorVisible;
+     private @Nullable HomepageStateListener mHomepageStateListener;
+ 
+@@ -555,6 +556,21 @@ public class EdgeToEdgeControllerImpl
+         }
+     }
+ 
++    @Override
++    public void setBareHeld(boolean held) {
++        if (mBareHeld == held) return;
++        mBareHeld = held;
++        if (held) return;
++        for (var observer : mEdgeChangeObservers) {
++            if (observer instanceof EdgeToEdgeBottomChinMediator chin) chin.onBareReleased();
++        }
++    }
++
++    @Override
++    public boolean isBareHeld() {
++        return mBareHeld;
++    }
++
+     // LayoutStateProvider.LayoutStateObserver
+ 
+     @Override
+diff --git a/chrome/browser/ui/android/edge_to_edge/java/src/org/chromium/chrome/browser/ui/edge_to_edge/EdgeToEdgeController.java b/chrome/browser/ui/android/edge_to_edge/java/src/org/chromium/chrome/browser/ui/edge_to_edge/EdgeToEdgeController.java
+index 7e4ab24cda2..aaf2b55caec 100644
+--- a/chrome/browser/ui/android/edge_to_edge/java/src/org/chromium/chrome/browser/ui/edge_to_edge/EdgeToEdgeController.java
++++ b/chrome/browser/ui/android/edge_to_edge/java/src/org/chromium/chrome/browser/ui/edge_to_edge/EdgeToEdgeController.java
+@@ -92,4 +92,14 @@ public interface EdgeToEdgeController extends Destroyable, EdgeToEdgeSupplier, T
+      * @param visible Whether the status indicator is visible.
+      */
+     default void setStatusIndicatorVisible(boolean visible) {}
++
++    /**
++     * Bare: while held, a tab switcher waiting unseen under the Adaptive bar leaves the bottom strip
++     * in place. Hiding it would resize the page and then resize it back.
++     */
++    default void setBareHeld(boolean held) {}
++
++    default boolean isBareHeld() {
++        return false;
++    }
+ }

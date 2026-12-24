@@ -1,0 +1,89 @@
+diff --git a/components/browser_ui/widget/android/java/src/org/chromium/components/browser_ui/widget/RiseSheet.java b/components/browser_ui/widget/android/java/src/org/chromium/components/browser_ui/widget/RiseSheet.java
+index e5b63b9c0c1..118b2fe2ef8 100644
+--- a/components/browser_ui/widget/android/java/src/org/chromium/components/browser_ui/widget/RiseSheet.java
++++ b/components/browser_ui/widget/android/java/src/org/chromium/components/browser_ui/widget/RiseSheet.java
+@@ -28,6 +28,7 @@ import android.view.VelocityTracker;
+ import android.view.View;
+ import android.view.ViewConfiguration;
+ import android.view.ViewGroup;
++import android.view.ViewTreeObserver;
+ import android.view.WindowInsets;
+ import android.view.WindowManager;
+ import android.util.TypedValue;
+@@ -280,6 +281,7 @@ public final class RiseSheet {
+                     if (sheet.mOnDismissed != null) sheet.mOnDismissed.run();
+                 });
+         sheet.mPopup.showAtLocation(root, Gravity.NO_GRAVITY, frame.left, frame.top);
++        sheet.followToolbar(root, true, frame.left, frame.top, windowHeight + extra, bottom);
+         sheet.mFrame.post(
+                 () ->
+                         sheet.animateTo(
+@@ -437,6 +439,7 @@ public final class RiseSheet {
+         // The popup is only as tall as the card and sits on the toolbar, so the card rises from
+         // behind it and the page above stays as it is.
+         sheet.mPopup.showAtLocation(root, Gravity.NO_GRAVITY, frame.left, bottom - height);
++        sheet.followToolbar(root, false, frame.left, bottom - height, height, bottom);
+         sheet.mFrame.post(
+                 () ->
+                         sheet.animateTo(
+@@ -521,6 +524,8 @@ public final class RiseSheet {
+                     if (sheet.mOnDismissed != null) sheet.mOnDismissed.run();
+                 });
+         sheet.mPopup.showAtLocation(root, Gravity.NO_GRAVITY, frame.left, bottom - height);
++        sheet.followToolbar(
++                root, false, frame.left, bottom - height, height, toolbarTop(root, frame.bottom));
+         sheet.mFrame.post(
+                 () ->
+                         sheet.animateTo(
+@@ -583,6 +588,51 @@ public final class RiseSheet {
+         return sheet;
+     }
+ 
++    // The bottom toolbar moves while the card is up: when the keyboard closes it drops back to the
++    // screen bottom. The popup is sized and placed from the toolbar's top, so it follows it.
++    private ViewTreeObserver.@Nullable OnGlobalLayoutListener mFollowListener;
++    private int mFollowBottom;
++    private int mFollowY;
++    private int mFollowHeight;
++
++    private void followToolbar(
++            View root, boolean list, int left, int y, int popupHeight, int toolbarTopNow) {
++        mFollowBottom = toolbarTopNow;
++        mFollowY = y;
++        mFollowHeight = popupHeight;
++        ViewTreeObserver observer = root.getViewTreeObserver();
++        mFollowListener =
++                () -> {
++                    if (mClosing || !mPopup.isShowing()) {
++                        stopFollowing(root);
++                        return;
++                    }
++                    Rect visible = new Rect();
++                    root.getWindowVisibleDisplayFrame(visible);
++                    int now = toolbarTop(root, visible.bottom);
++                    int delta = now - mFollowBottom;
++                    if (Math.abs(delta) < 2) return;
++                    mFollowBottom = now;
++                    if (list) {
++                        // Same top, and the bottom edge goes where the toolbar went.
++                        mFollowHeight = Math.max(1, mFollowHeight + delta);
++                        mPopup.update(left, mFollowY, mPopup.getWidth(), mFollowHeight);
++                    } else {
++                        mFollowY += delta;
++                        mPopup.update(left, mFollowY, mPopup.getWidth(), mPopup.getHeight());
++                    }
++                };
++        observer.addOnGlobalLayoutListener(mFollowListener);
++    }
++
++    private void stopFollowing(View root) {
++        ViewTreeObserver.@Nullable OnGlobalLayoutListener listener = mFollowListener;
++        mFollowListener = null;
++        if (listener == null) return;
++        ViewTreeObserver observer = root.getViewTreeObserver();
++        if (observer.isAlive()) observer.removeOnGlobalLayoutListener(listener);
++    }
++
+     /** Folds the card away with its closing animation. */
+     public void fold() {
+         close();

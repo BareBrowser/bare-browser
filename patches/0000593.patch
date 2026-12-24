@@ -1,0 +1,106 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/compositor/layouts/LayoutManagerImpl.java b/chrome/android/java/src/org/chromium/chrome/browser/compositor/layouts/LayoutManagerImpl.java
+index f181be75bf6..1e9e4cba8f7 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/compositor/layouts/LayoutManagerImpl.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/compositor/layouts/LayoutManagerImpl.java
+@@ -1178,6 +1178,15 @@ public class LayoutManagerImpl
+         }
+     }
+ 
++    /** Bare: tells the host again whether the active layout shows the page's view. */
++    public void refreshContentOverlay() {
++        Layout layout = getActiveLayout();
++        if (layout == null) return;
++        mHost.setContentOverlayVisibility(
++                layout.shouldDisplayContentOverlay(), layout.canHostBeFocusable());
++        onViewportChanged();
++    }
++
+     /**
+      * @param layoutType A layout type to get the implementation for.
+      * @return The layout implementation for the provided type.
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/hub/HubLayout.java b/chrome/android/java/src/org/chromium/chrome/browser/hub/HubLayout.java
+index f1d11fcbdef..0cd0191a202 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/hub/HubLayout.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/hub/HubLayout.java
+@@ -314,6 +314,8 @@ public class HubLayout extends Layout implements HubLayoutController, AppHeaderO
+ 
+     @Override
+     public @ViewportMode int getViewportMode() {
++        // Bare: unseen under the Adaptive bar's stage, it must not resize the page either.
++        if (mKeepsPage || sBareKeepPage) return ViewportMode.DYNAMIC_BROWSER_CONTROLS;
+         // Hub has its own toolbar.
+         // TODO(crbug.com/40283200): Confirm this doesn't cause the toolbar to disappear too early
+         // or
+@@ -329,6 +331,7 @@ public class HubLayout extends Layout implements HubLayoutController, AppHeaderO
+         }
+         final boolean isXrFullSpaceMode = mXrFullSpaceModeSupplier.get();
+         if (isStartingToShow()) return;
++        mKeepsPage = sBareKeepPage;
+         if (isXrFullSpaceMode && animate && !ChromeFeatureList.sShowTabListAnimations.isEnabled()) {
+             animate = false;
+         }
+@@ -514,8 +517,18 @@ public class HubLayout extends Layout implements HubLayoutController, AppHeaderO
+         sBareKeepPage = true;
+     }
+ 
++    // Bare: true while this switcher waits unseen over a page that stays shown and focused.
++    private boolean mKeepsPage;
++
++    @Override
++    public boolean shouldDisplayContentOverlay() {
++        // Bare: taking the page's view away would take its focus, and the page would see a blur.
++        return mKeepsPage || super.shouldDisplayContentOverlay();
++    }
++
+     /** Bare: the unseen switcher is now the one on screen, so the page is hidden as usual. */
+     public void hidePageNow() {
++        mKeepsPage = false;
+         hideCurrentTab();
+     }
+ 
+@@ -533,6 +546,7 @@ public class HubLayout extends Layout implements HubLayoutController, AppHeaderO
+             HubContainerView containerView = mHubController.getContainerViewUnchecked();
+             containerView.setVisibility(View.INVISIBLE);
+             mRootView.removeView(containerView);
++            mKeepsPage = false;
+             mRootView.setVisibility(View.GONE);
+             mCurrentAnimationRunner = null;
+             mHubController.onHubLayoutDoneHiding();
+@@ -707,6 +721,7 @@ public class HubLayout extends Layout implements HubLayoutController, AppHeaderO
+ 
+     @Override
+     public boolean canHostBeFocusable() {
++        if (mKeepsPage) return true;
+         // TODO(crbug.com/40283200): Consider returning false here so that the omnibox doesn't steal
+         // focus.
+         return super.canHostBeFocusable();
+@@ -742,6 +757,8 @@ public class HubLayout extends Layout implements HubLayoutController, AppHeaderO
+ 
+     @Override
+     public boolean forceHideBrowserControlsAndroidView() {
++        // Bare: under the stage the toolbar stays as it was; hiding it resizes the page.
++        if (mKeepsPage) return false;
+         // Fixes being able to click the toolbar through the Hub on LFF devices see b/337616153.
+         // This is not always `true` because it results in a visible flicker when exiting the Hub
+         // into an NTP when using the expand animation.
+@@ -838,7 +855,7 @@ public class HubLayout extends Layout implements HubLayoutController, AppHeaderO
+     private void forceShowLayout() {
+         queueAnimation();
+         forceAnimationToFinish();
+-        if (!sBareKeepPage) hideCurrentTab();
++        if (!mKeepsPage) hideCurrentTab();
+         sBareKeepPage = false;
+         maybeUpdateLayout();
+     }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+index dee98fc34e9..8588fe7dab7 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+@@ -3345,6 +3345,7 @@ public class ToolbarManager
+                             if (mLayoutManager != null
+                                     && mLayoutManager.getActiveLayout() instanceof HubLayout hub) {
+                                 hub.hidePageNow();
++                                mLayoutManager.refreshContentOverlay();
+                             }
+                         },
+                         () -> {

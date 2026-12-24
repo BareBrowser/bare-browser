@@ -1,0 +1,168 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+index 4deb6ee8700..17e35750497 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+@@ -6,7 +6,9 @@ package org.chromium.chrome.browser.bare.adaptive;
+ 
+ import android.animation.ValueAnimator;
+ import android.app.Activity;
++import android.content.ComponentCallbacks;
+ import android.content.Context;
++import android.content.res.Configuration;
+ import android.graphics.Bitmap;
+ import android.os.Handler;
+ import android.os.Looper;
+@@ -19,7 +21,10 @@ import android.view.ViewConfiguration;
+ import android.view.ViewGroup;
+ import android.widget.FrameLayout;
+ 
++import androidx.activity.ComponentActivity;
++import androidx.activity.OnBackPressedCallback;
+ import androidx.annotation.Nullable;
++import androidx.core.view.ViewCompat;
+ 
+ import org.chromium.chrome.R;
+ import org.chromium.chrome.browser.tab.Tab;
+@@ -76,6 +81,26 @@ public final class AdaptiveBarController
+     private @Nullable ValueAnimator mPositionAnimator;
+     private @Nullable ValueAnimator mExpansionAnimator;
+     private @Nullable ValueAnimator mProgressAnimator;
++    private final OnBackPressedCallback mBackCallback =
++            new OnBackPressedCallback(false) {
++                @Override
++                public void handleOnBackPressed() {
++                    closeCarousel();
++                    scheduleCollapse();
++                }
++            };
++    private final ComponentCallbacks mConfigCallbacks =
++            new ComponentCallbacks() {
++                @Override
++                public void onConfigurationChanged(Configuration newConfig) {
++                    // Sizes change with rotation or a fold; start again from the resting bar.
++                    closeCarouselNow();
++                    collapseNow();
++                }
++
++                @Override
++                public void onLowMemory() {}
++            };
+ 
+     public AdaptiveBarController(
+             Context context,
+@@ -138,10 +163,68 @@ public final class AdaptiveBarController
+                     }
+                 };
+         selector.getCurrentTabModelSupplier().addSyncObserver(model -> refreshSoon());
++        if (context instanceof ComponentActivity) {
++            ((ComponentActivity) context).getOnBackPressedDispatcher().addCallback(mBackCallback);
++        }
++        context.registerComponentCallbacks(mConfigCallbacks);
++        mContainer.post(this::installAccessibilityActions);
++    }
++
++    /** TalkBack and switch users get the same moves as the gestures, as actions on the address. */
++    private void installAccessibilityActions() {
++        View locationBar = mContainer.findViewById(R.id.location_bar);
++        if (locationBar == null || mDestroyed) return;
++        ViewCompat.addAccessibilityAction(
++                locationBar,
++                mContext.getString(R.string.bare_adaptive_action_previous),
++                (view, args) -> {
++                    selectRelative(-1);
++                    return true;
++                });
++        ViewCompat.addAccessibilityAction(
++                locationBar,
++                mContext.getString(R.string.bare_adaptive_action_next),
++                (view, args) -> {
++                    selectRelative(1);
++                    return true;
++                });
++        ViewCompat.addAccessibilityAction(
++                locationBar,
++                mContext.getString(R.string.bare_adaptive_action_previews),
++                (view, args) -> {
++                    showPreviews();
++                    return true;
++                });
++        if (mOpenSwitcher != null) {
++            ViewCompat.addAccessibilityAction(
++                    locationBar,
++                    mContext.getString(R.string.bare_adaptive_action_all_tabs),
++                    (view, args) -> {
++                        mOpenSwitcher.run();
++                        return true;
++                    });
++        }
++    }
++
++    private void selectRelative(int delta) {
++        TabModel model = mSelector.getCurrentModel();
++        int next = model.index() + delta;
++        if (next < 0 || next >= model.getCount()) return;
++        selectTab(next);
++    }
++
++    private void showPreviews() {
++        TabModel model = mSelector.getCurrentModel();
++        if (model == null || model.getCount() == 0) return;
++        if (!mExpanded) expand();
++        prepareCarousel();
++        openCarousel();
+     }
+ 
+     public void destroy() {
+         mDestroyed = true;
++        mBackCallback.remove();
++        mContext.unregisterComponentCallbacks(mConfigCallbacks);
+         mHandler.removeCallbacksAndMessages(null);
+         cancelAnimators();
+         mModelObserver.destroy();
+@@ -373,6 +456,7 @@ public final class AdaptiveBarController
+     private void openCarousel() {
+         if (mCarousel.getParent() == null) prepareCarousel();
+         mCarouselOpen = true;
++        mBackCallback.setEnabled(true);
+         mMachine.setCarouselOpen(true);
+         mHandler.removeCallbacks(mCollapse);
+         animateProgress(1f);
+@@ -381,6 +465,7 @@ public final class AdaptiveBarController
+ 
+     private void closeCarousel() {
+         mCarouselOpen = false;
++        mBackCallback.setEnabled(false);
+         mMachine.setCarouselOpen(false);
+         animateProgress(0f);
+         mCarousel.clearPictures();
+@@ -388,6 +473,7 @@ public final class AdaptiveBarController
+ 
+     private void closeCarouselNow() {
+         mCarouselOpen = false;
++        mBackCallback.setEnabled(false);
+         mMachine.setCarouselOpen(false);
+         if (mProgressAnimator != null) mProgressAnimator.cancel();
+         mCarousel.setProgress(0f);
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 119ccc36593..a930a23a8ee 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -4861,6 +4861,18 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_BARE_ADDRESS_BAR_STYLE_ADAPTIVE_SUMMARY" desc="Explains the Adaptive address bar style.">
+         Switch between tabs and preview open pages directly from the address bar. Applies after a restart.
+       </message>
++      <message name="IDS_BARE_ADAPTIVE_ACTION_PREVIOUS" desc="Screen reader action on the Adaptive address bar: switch to the tab before this one. [CHAR_LIMIT=40]">
++        Previous tab
++      </message>
++      <message name="IDS_BARE_ADAPTIVE_ACTION_NEXT" desc="Screen reader action on the Adaptive address bar: switch to the tab after this one. [CHAR_LIMIT=40]">
++        Next tab
++      </message>
++      <message name="IDS_BARE_ADAPTIVE_ACTION_PREVIEWS" desc="Screen reader action on the Adaptive address bar: show previews of the open pages. [CHAR_LIMIT=40]">
++        Show page previews
++      </message>
++      <message name="IDS_BARE_ADAPTIVE_ACTION_ALL_TABS" desc="Screen reader action on the Adaptive address bar: open the full list of tabs. [CHAR_LIMIT=40]">
++        Show all tabs
++      </message>
+       <message name="IDS_BARE_INCOGNITO_BIOMETRIC_ONLY_TITLE" desc="Incognito lock option: unlock with fingerprint or face only. [CHAR_LIMIT=48]">
+         Unlock with fingerprint or face only
+       </message>

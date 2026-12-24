@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/language/android/BUILD.gn b/chrome/browser/language/android/BUILD.gn
-index 0f9ad09c714..48755209f93 100644
+index 0f9ad09c714..f52f4746302 100644
 --- a/chrome/browser/language/android/BUILD.gn
 +++ b/chrome/browser/language/android/BUILD.gn
 @@ -46,6 +46,7 @@ android_library("java") {
@@ -10,6 +10,25 @@ index 0f9ad09c714..48755209f93 100644
      "java/src/org/chromium/chrome/browser/translate/TranslationObserver.java",
    ]
    deps = [
+@@ -185,6 +186,7 @@ robolectric_library("junit") {
+     "java/src/org/chromium/chrome/browser/language/settings/LanguagesManagerTest.java",
+     "java/src/org/chromium/chrome/browser/language/settings/SelectLanguageFragmentTest.java",
+     "java/src/org/chromium/chrome/browser/translate/FakeTranslateBridgeJni.java",
++    "java/src/org/chromium/chrome/browser/translate/TranslateSessionTest.java",
+   ]
+ 
+   deps = [
+@@ -198,6 +200,10 @@ robolectric_library("junit") {
+     "//chrome/browser/language/android:java",
+     "//chrome/browser/preferences:java",
+     "//chrome/browser/profiles/android:java",
++    "//chrome/browser/tab:java",
++    "//components/embedder_support/android:util_java",
++    "//url:gurl_junit_test_support",
++    "//url:url_java",
+     "//chrome/test/android:chrome_java_unit_test_support",
+     "//content/public/android:content_java",
+     "//content/public/test/android:content_java_test_support",
 diff --git a/chrome/browser/language/android/java/src/org/chromium/chrome/browser/translate/TranslateBridge.java b/chrome/browser/language/android/java/src/org/chromium/chrome/browser/translate/TranslateBridge.java
 index 776f684d969..48eec392bcc 100644
 --- a/chrome/browser/language/android/java/src/org/chromium/chrome/browser/translate/TranslateBridge.java
@@ -86,5 +105,158 @@ index 00000000000..90d116fecec
 +    @Override
 +    public void destroy() {
 +        mTab.removeObserver(this);
++    }
++}
+diff --git a/chrome/browser/language/android/java/src/org/chromium/chrome/browser/translate/TranslateSessionTest.java b/chrome/browser/language/android/java/src/org/chromium/chrome/browser/translate/TranslateSessionTest.java
+new file mode 100644
+index 00000000000..e8d725f7a0c
+--- /dev/null
++++ b/chrome/browser/language/android/java/src/org/chromium/chrome/browser/translate/TranslateSessionTest.java
+@@ -0,0 +1,147 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.translate;
++
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.ArgumentMatchers.anyBoolean;
++import static org.mockito.ArgumentMatchers.anyString;
++import static org.mockito.Mockito.times;
++import static org.mockito.Mockito.verify;
++import static org.mockito.Mockito.when;
++
++import org.junit.Before;
++import org.junit.Rule;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.mockito.Mock;
++import org.mockito.junit.MockitoJUnit;
++import org.mockito.junit.MockitoRule;
++import org.robolectric.shadows.ShadowLooper;
++
++import org.chromium.base.UserDataHost;
++import org.chromium.base.test.BaseRobolectricTestRunner;
++import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.components.embedder_support.util.UrlUtilities;
++import org.chromium.content_public.browser.NavigationHandle;
++import org.chromium.content_public.browser.WebContents;
++import org.chromium.url.GURL;
++import org.chromium.url.JUnitTestGURLs;
++
++import java.util.concurrent.TimeUnit;
++
++/**
++ * Tests that {@link TranslateSession} sends its request once the page has loaded, not at commit,
++ * retries a bounded number of times, and drops the request when a new navigation starts.
++ */
++@RunWith(BaseRobolectricTestRunner.class)
++public class TranslateSessionTest {
++    @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
++
++    @Mock private Tab mTab;
++    @Mock private WebContents mWebContents;
++    @Mock private NavigationHandle mNavigation;
++    @Mock private TranslateBridge.Natives mTranslateNatives;
++    @Mock private UrlUtilities.Natives mUrlNatives;
++
++    private boolean mTranslated;
++
++    @Before
++    public void setUp() {
++        TranslateBridgeJni.setInstanceForTesting(mTranslateNatives);
++        UrlUtilities.setNativesForTesting(mUrlNatives);
++        when(mUrlNatives.getDomainAndRegistry(anyString(), anyBoolean())).thenReturn("example.com");
++        when(mTranslateNatives.isPageTranslated(any())).thenAnswer(i -> mTranslated);
++
++        GURL url = JUnitTestGURLs.EXAMPLE_URL;
++        when(mTab.getUserDataHost()).thenReturn(new UserDataHost());
++        when(mTab.getUrl()).thenReturn(url);
++        when(mTab.getWebContents()).thenReturn(mWebContents);
++        when(mTab.isDestroyed()).thenReturn(false);
++        when(mTab.isLoading()).thenReturn(false);
++
++        when(mNavigation.hasCommitted()).thenReturn(true);
++        when(mNavigation.isSameDocument()).thenReturn(false);
++        when(mNavigation.isErrorPage()).thenReturn(false);
++        when(mNavigation.getUrl()).thenReturn(url);
++    }
++
++    private TranslateSession startSession() {
++        TranslateSession.keepOn(mTab);
++        return mTab.getUserDataHost().getUserData(TranslateSession.class);
++    }
++
++    private void advance(long ms) {
++        ShadowLooper.idleMainLooper(ms, TimeUnit.MILLISECONDS);
++    }
++
++    private void verifyRequests(int count) {
++        verify(mTranslateNatives, times(count)).manualTranslateWhenReady(mWebContents);
++    }
++
++    @Test
++    public void commitDoesNotTranslateAtOnce() {
++        TranslateSession session = startSession();
++        session.onDidFinishNavigationInPrimaryMainFrame(mTab, mNavigation);
++        verifyRequests(0);
++        advance(700);
++        verifyRequests(0);
++        advance(200);
++        verifyRequests(1);
++    }
++
++    @Test
++    public void waitsForPageLoadWhenStillLoading() {
++        when(mTab.isLoading()).thenReturn(true);
++        TranslateSession session = startSession();
++        session.onDidFinishNavigationInPrimaryMainFrame(mTab, mNavigation);
++        advance(10_000);
++        verifyRequests(0);
++
++        session.onPageLoadFinished(mTab, JUnitTestGURLs.EXAMPLE_URL);
++        advance(900);
++        verifyRequests(1);
++    }
++
++    @Test
++    public void retriesAreBoundedAndStopWhenTranslated() {
++        TranslateSession session = startSession();
++        session.onDidFinishNavigationInPrimaryMainFrame(mTab, mNavigation);
++        advance(900);
++        verifyRequests(1);
++        advance(2_500);
++        verifyRequests(2);
++        mTranslated = true;
++        advance(5_000);
++        verifyRequests(2);
++    }
++
++    @Test
++    public void givesUpAfterThreeAttempts() {
++        TranslateSession session = startSession();
++        session.onDidFinishNavigationInPrimaryMainFrame(mTab, mNavigation);
++        advance(60_000);
++        verifyRequests(3);
++    }
++
++    @Test
++    public void newNavigationDropsThePendingRequest() {
++        TranslateSession session = startSession();
++        session.onDidFinishNavigationInPrimaryMainFrame(mTab, mNavigation);
++        advance(300);
++        session.onDidStartNavigationInPrimaryMainFrame(mTab, mNavigation);
++        advance(60_000);
++        verifyRequests(0);
++    }
++
++    @Test
++    public void otherSiteEndsTheSession() {
++        TranslateSession session = startSession();
++        when(mUrlNatives.getDomainAndRegistry(anyString(), anyBoolean())).thenReturn("other.org");
++        session.onDidFinishNavigationInPrimaryMainFrame(mTab, mNavigation);
++        advance(60_000);
++        verifyRequests(0);
++        verify(mTab).removeObserver(session);
 +    }
 +}

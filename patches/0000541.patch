@@ -1,0 +1,556 @@
+diff --git a/chrome/browser/bare/passwords_core/BUILD.gn b/chrome/browser/bare/passwords_core/BUILD.gn
+index f80089adbc1..08f3ff6c3de 100644
+--- a/chrome/browser/bare/passwords_core/BUILD.gn
++++ b/chrome/browser/bare/passwords_core/BUILD.gn
+@@ -25,10 +25,14 @@ source_set("passwords_core") {
+     "fill_gate.h",
+     "fill_policy.cc",
+     "fill_policy.h",
++    "login_fields.cc",
++    "login_fields.h",
+     "overwrite_delete.cc",
+     "overwrite_delete.h",
+     "restore_policy.cc",
+     "restore_policy.h",
++    "same_site.cc",
++    "same_site.h",
+     "secret_operations.cc",
+     "secret_operations.h",
+     "session_authenticator.cc",
+@@ -45,6 +49,7 @@ source_set("passwords_core") {
+   ]
+   deps = [
+     "//crypto",
++    "//net",
+     "//sql",
+   ]
+ }
+@@ -57,8 +62,10 @@ test("bare_passwords_core_tests") {
+     "export_authorization_unittest.cc",
+     "fill_gate_unittest.cc",
+     "fill_policy_unittest.cc",
++    "login_fields_unittest.cc",
+     "overwrite_delete_unittest.cc",
+     "restore_policy_unittest.cc",
++    "same_site_unittest.cc",
+     "secret_operations_unittest.cc",
+     "session_authenticator_unittest.cc",
+     "vault_classifier_unittest.cc",
+@@ -71,6 +78,7 @@ test("bare_passwords_core_tests") {
+     "//base/test:test_support",
+     "//components/device_reauth",
+     "//components/device_reauth:test_support",
++    "//net",
+     "//sql",
+     "//testing/gmock",
+     "//testing/gtest",
+diff --git a/chrome/browser/bare/passwords_core/DEPS b/chrome/browser/bare/passwords_core/DEPS
+index 7e89a66b4fe..2f343363d32 100644
+--- a/chrome/browser/bare/passwords_core/DEPS
++++ b/chrome/browser/bare/passwords_core/DEPS
+@@ -6,6 +6,7 @@ include_rules = [
+   "+components/sync_preferences",
+   "+components/version_info",
+   "+crypto",
++  "+net/base/registry_controlled_domains",
+   "+services/network",
+   "+sql",
+   "+third_party/boringssl/src/include",
+diff --git a/chrome/browser/bare/passwords_core/code_fill_policy.cc b/chrome/browser/bare/passwords_core/code_fill_policy.cc
+index 780692e9e22..c5208db5774 100644
+--- a/chrome/browser/bare/passwords_core/code_fill_policy.cc
++++ b/chrome/browser/bare/passwords_core/code_fill_policy.cc
+@@ -6,6 +6,8 @@
+ 
+ #include <utility>
+ 
++#include "chrome/browser/bare/passwords_core/same_site.h"
++
+ namespace bare_passwords {
+ 
+ CodeRef::CodeRef() = default;
+@@ -32,7 +34,8 @@ SplitCodes SplitCodesForPage(std::vector<CodeRef> codes,
+   SplitCodes split;
+   for (CodeRef& code : codes) {
+     if (!realm.empty() &&
+-        (code.signon_realm == realm || code.signon_realm == twin_realm)) {
++        (code.signon_realm == realm || code.signon_realm == twin_realm ||
++         IsSameSite(code.signon_realm, realm))) {
+       split.site.push_back(std::move(code));
+     } else {
+       split.other.push_back(std::move(code));
+diff --git a/chrome/browser/bare/passwords_core/delivery_gate_unittest.cc b/chrome/browser/bare/passwords_core/delivery_gate_unittest.cc
+index b24c753b420..6a2ba59de88 100644
+--- a/chrome/browser/bare/passwords_core/delivery_gate_unittest.cc
++++ b/chrome/browser/bare/passwords_core/delivery_gate_unittest.cc
+@@ -36,6 +36,27 @@ TEST_F(DeliveryGateTest, ArmedForTheFrameUnderTheCurrentGrantDeliversOnce) {
+   EXPECT_FALSE(MayDeliver(session_, kFrame));
+ }
+ 
++// A chosen login is filled by field id, with no fill data from a saved login
++// behind it. That call asks the same gate as every other delivery
++// (ContentPasswordManagerDriver::FillSuggestionById asks MayDeliverCredential
++// first), so it is refused with nothing armed, and once the scope that armed
++// it has ended.
++TEST_F(DeliveryGateTest, AFillByIdWithNothingArmedIsRefused) {
++  session_.MarkForTesting();
++  EXPECT_FALSE(MayDeliver(session_, kFrame));
++}
++
++TEST_F(DeliveryGateTest, AFillByIdAfterTheScopeEndedIsRefused) {
++  uint64_t grant = session_.MarkForTesting();
++  {
++    ScopedDeliveryAuthorization scope(DeliveryKind::kSavedCredential, grant,
++                                      kFrame);
++    ASSERT_TRUE(MayDeliver(session_, kFrame));
++  }
++  // The renderer call was made inside the scope; a later one is not covered.
++  EXPECT_FALSE(MayDeliver(session_, kFrame));
++}
++
+ TEST_F(DeliveryGateTest, AnotherFrameIsRefused) {
+   uint64_t grant = session_.MarkForTesting();
+   ScopedDeliveryAuthorization scope(DeliveryKind::kSavedCredential, grant,
+diff --git a/chrome/browser/bare/passwords_core/login_fields.cc b/chrome/browser/bare/passwords_core/login_fields.cc
+new file mode 100644
+index 00000000000..eea2fab83a6
+--- /dev/null
++++ b/chrome/browser/bare/passwords_core/login_fields.cc
+@@ -0,0 +1,48 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/bare/passwords_core/login_fields.h"
++
++#include <cstddef>
++
++namespace bare_passwords {
++
++std::optional<LoginFieldIds> PickLoginFields(
++    const std::vector<LoginField>& fields,
++    uint64_t tapped_id) {
++  size_t tapped = fields.size();
++  for (size_t i = 0; i < fields.size(); ++i) {
++    if (fields[i].id == tapped_id) {
++      tapped = i;
++      break;
++    }
++  }
++  if (tapped == fields.size()) {
++    return std::nullopt;
++  }
++  LoginFieldIds ids;
++  if (fields[tapped].is_password) {
++    ids.password = fields[tapped].id;
++    for (size_t i = tapped; i-- > 0;) {
++      if (fields[i].is_text && fields[i].is_focusable) {
++        ids.username = fields[i].id;
++        break;
++      }
++    }
++    return ids;
++  }
++  if (!fields[tapped].is_text) {
++    return std::nullopt;
++  }
++  ids.username = fields[tapped].id;
++  for (size_t i = tapped + 1; i < fields.size(); ++i) {
++    if (fields[i].is_password && fields[i].is_focusable) {
++      ids.password = fields[i].id;
++      break;
++    }
++  }
++  return ids;
++}
++
++}  // namespace bare_passwords
+diff --git a/chrome/browser/bare/passwords_core/login_fields.h b/chrome/browser/bare/passwords_core/login_fields.h
+new file mode 100644
+index 00000000000..23217efd6dc
+--- /dev/null
++++ b/chrome/browser/bare/passwords_core/login_fields.h
+@@ -0,0 +1,46 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_BARE_PASSWORDS_CORE_LOGIN_FIELDS_H_
++#define CHROME_BROWSER_BARE_PASSWORDS_CORE_LOGIN_FIELDS_H_
++
++#include <cstdint>
++#include <optional>
++#include <vector>
++
++namespace bare_passwords {
++
++// One field of a form, as far as choosing the login fields needs to know it.
++struct LoginField {
++  uint64_t id = 0;
++  bool is_password = false;
++  // A text, e-mail, phone or search box: a place a user name goes.
++  bool is_text = false;
++  bool is_focusable = true;
++};
++
++// The fields a hand-picked login is filled into. A username-only form has no
++// password id.
++struct LoginFieldIds {
++  std::optional<uint64_t> username;
++  std::optional<uint64_t> password;
++};
++
++// Picks the login fields of the form that holds `tapped_id`, `fields` in page
++// order. A tapped password field is the password and the closest visible text
++// field before it is the user name. A tapped text field is the user name and
++// the first visible password field after it is the password; with none, the
++// form is a user-name-only step. Nullopt when `tapped_id` is in no field, or
++// is neither a password nor a text field.
++//
++// A chosen login is filled by these ids because the renderer's own fill needs
++// fill data from a matching saved login, and a site with no such login has
++// none.
++std::optional<LoginFieldIds> PickLoginFields(
++    const std::vector<LoginField>& fields,
++    uint64_t tapped_id);
++
++}  // namespace bare_passwords
++
++#endif  // CHROME_BROWSER_BARE_PASSWORDS_CORE_LOGIN_FIELDS_H_
+diff --git a/chrome/browser/bare/passwords_core/login_fields_unittest.cc b/chrome/browser/bare/passwords_core/login_fields_unittest.cc
+new file mode 100644
+index 00000000000..d3b99003006
+--- /dev/null
++++ b/chrome/browser/bare/passwords_core/login_fields_unittest.cc
+@@ -0,0 +1,69 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/bare/passwords_core/login_fields.h"
++
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace bare_passwords {
++namespace {
++
++LoginField Text(uint64_t id, bool focusable = true) {
++  return {.id = id, .is_text = true, .is_focusable = focusable};
++}
++LoginField Password(uint64_t id, bool focusable = true) {
++  return {.id = id, .is_password = true, .is_focusable = focusable};
++}
++LoginField Other(uint64_t id) {
++  return {.id = id};
++}
++
++TEST(LoginFieldsTest, TappedPasswordTakesTheTextFieldBeforeIt) {
++  auto ids = PickLoginFields({Text(1), Text(2), Password(3), Other(4)}, 3);
++  ASSERT_TRUE(ids);
++  EXPECT_EQ(ids->password, 3u);
++  EXPECT_EQ(ids->username, 2u);
++}
++
++TEST(LoginFieldsTest, TappedUserNameTakesThePasswordAfterIt) {
++  auto ids = PickLoginFields({Text(1), Password(2), Password(3)}, 1);
++  ASSERT_TRUE(ids);
++  EXPECT_EQ(ids->username, 1u);
++  EXPECT_EQ(ids->password, 2u);
++}
++
++TEST(LoginFieldsTest, UserNameOnlyFormHasNoPassword) {
++  auto ids = PickLoginFields({Text(1), Other(2)}, 1);
++  ASSERT_TRUE(ids);
++  EXPECT_EQ(ids->username, 1u);
++  EXPECT_FALSE(ids->password);
++}
++
++TEST(LoginFieldsTest, PasswordWithNoTextBeforeItHasNoUserName) {
++  auto ids = PickLoginFields({Password(1), Text(2)}, 1);
++  ASSERT_TRUE(ids);
++  EXPECT_EQ(ids->password, 1u);
++  EXPECT_FALSE(ids->username);
++}
++
++TEST(LoginFieldsTest, HiddenFieldsAreSkipped) {
++  auto ids =
++      PickLoginFields({Text(1), Text(2, /*focusable=*/false), Password(3)}, 3);
++  ASSERT_TRUE(ids);
++  EXPECT_EQ(ids->username, 1u);
++  ids = PickLoginFields({Text(1), Password(2, /*focusable=*/false),
++                         Password(3)},
++                        1);
++  ASSERT_TRUE(ids);
++  EXPECT_EQ(ids->password, 3u);
++}
++
++TEST(LoginFieldsTest, UnknownOrOtherFieldGivesNothing) {
++  EXPECT_FALSE(PickLoginFields({Text(1), Password(2)}, 9));
++  EXPECT_FALSE(PickLoginFields({Text(1), Other(2)}, 2));
++  EXPECT_FALSE(PickLoginFields({}, 1));
++}
++
++}  // namespace
++}  // namespace bare_passwords
+diff --git a/chrome/browser/bare/passwords_core/same_site.cc b/chrome/browser/bare/passwords_core/same_site.cc
+new file mode 100644
+index 00000000000..86f3e1986af
+--- /dev/null
++++ b/chrome/browser/bare/passwords_core/same_site.cc
+@@ -0,0 +1,32 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/bare/passwords_core/same_site.h"
++
++#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
++#include "url/gurl.h"
++
++namespace bare_passwords {
++
++bool IsSameSite(const std::string& realm_a, const std::string& realm_b) {
++  if (realm_a == realm_b) {
++    return true;
++  }
++  GURL a(realm_a);
++  GURL b(realm_b);
++  if (!a.is_valid() || !b.is_valid() || !a.SchemeIsHTTPOrHTTPS() ||
++      !b.SchemeIsHTTPOrHTTPS()) {
++    return false;
++  }
++  if (a.scheme() != b.scheme() || a.EffectiveIntPort() != b.EffectiveIntPort()) {
++    return false;
++  }
++  using net::registry_controlled_domains::GetDomainAndRegistry;
++  using net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES;
++  std::string domain_a = GetDomainAndRegistry(a, INCLUDE_PRIVATE_REGISTRIES);
++  std::string domain_b = GetDomainAndRegistry(b, INCLUDE_PRIVATE_REGISTRIES);
++  return !domain_a.empty() && domain_a == domain_b;
++}
++
++}  // namespace bare_passwords
+diff --git a/chrome/browser/bare/passwords_core/same_site.h b/chrome/browser/bare/passwords_core/same_site.h
+new file mode 100644
+index 00000000000..ea0c9705c70
+--- /dev/null
++++ b/chrome/browser/bare/passwords_core/same_site.h
+@@ -0,0 +1,23 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_BARE_PASSWORDS_CORE_SAME_SITE_H_
++#define CHROME_BROWSER_BARE_PASSWORDS_CORE_SAME_SITE_H_
++
++#include <string>
++
++namespace bare_passwords {
++
++// Whether two signon realms or addresses belong to the same site: both are
++// http or https with the same scheme and port, and the same registrable
++// domain, private registries such as github.io counted as registries. This is
++// the rule upstream uses for public suffix matches, so "linkedin.com" and
++// "www.linkedin.com" are the same site and "evil-linkedin.com" and
++// "linkedin.com.evil.net" are not. Equal text is always the same site. Anything
++// that is not a valid http(s) address matches only itself.
++bool IsSameSite(const std::string& realm_a, const std::string& realm_b);
++
++}  // namespace bare_passwords
++
++#endif  // CHROME_BROWSER_BARE_PASSWORDS_CORE_SAME_SITE_H_
+diff --git a/chrome/browser/bare/passwords_core/same_site_unittest.cc b/chrome/browser/bare/passwords_core/same_site_unittest.cc
+new file mode 100644
+index 00000000000..dab12677e37
+--- /dev/null
++++ b/chrome/browser/bare/passwords_core/same_site_unittest.cc
+@@ -0,0 +1,49 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/bare/passwords_core/same_site.h"
++
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace bare_passwords {
++namespace {
++
++TEST(SameSiteTest, WwwAndBareDomainAreTheSameSite) {
++  EXPECT_TRUE(IsSameSite("https://linkedin.com/", "https://www.linkedin.com/"));
++  EXPECT_TRUE(IsSameSite("https://www.linkedin.com/", "https://linkedin.com/"));
++  EXPECT_TRUE(IsSameSite("https://m.facebook.com/", "https://www.facebook.com/"));
++}
++
++TEST(SameSiteTest, EqualTextIsTheSameSite) {
++  EXPECT_TRUE(IsSameSite("https://example.com/", "https://example.com/"));
++  EXPECT_TRUE(IsSameSite("android://abc/", "android://abc/"));
++}
++
++TEST(SameSiteTest, OtherRegistrableDomainsAreNot) {
++  EXPECT_FALSE(IsSameSite("https://linkedin.com/", "https://evil-linkedin.com/"));
++  EXPECT_FALSE(IsSameSite("https://linkedin.com/",
++                          "https://linkedin.com.evil.net/"));
++  EXPECT_FALSE(IsSameSite("https://example.com/", "https://example.org/"));
++}
++
++TEST(SameSiteTest, PrivateRegistriesAreRegistries) {
++  EXPECT_FALSE(IsSameSite("https://alice.github.io/", "https://bob.github.io/"));
++  EXPECT_TRUE(IsSameSite("https://a.alice.github.io/", "https://alice.github.io/"));
++}
++
++TEST(SameSiteTest, SchemeAndPortMustMatch) {
++  EXPECT_FALSE(IsSameSite("http://linkedin.com/", "https://www.linkedin.com/"));
++  EXPECT_FALSE(IsSameSite("https://linkedin.com:8443/", "https://linkedin.com/"));
++  EXPECT_TRUE(IsSameSite("https://linkedin.com:443/", "https://www.linkedin.com/"));
++}
++
++TEST(SameSiteTest, NotWebAddressesMatchOnlyThemselves) {
++  EXPECT_FALSE(IsSameSite("android://abc/", "android://abd/"));
++  EXPECT_FALSE(IsSameSite("", "https://example.com/"));
++  EXPECT_FALSE(IsSameSite("https://localhost/", "https://other/"));
++  EXPECT_FALSE(IsSameSite("https://192.168.0.1/", "https://192.168.0.2/"));
++}
++
++}  // namespace
++}  // namespace bare_passwords
+diff --git a/chrome/browser/ui/android/bare_codes_bridge.cc b/chrome/browser/ui/android/bare_codes_bridge.cc
+index f4504c1f362..b9fb3556092 100644
+--- a/chrome/browser/ui/android/bare_codes_bridge.cc
++++ b/chrome/browser/ui/android/bare_codes_bridge.cc
+@@ -20,6 +20,7 @@
+ #include "base/android/scoped_java_ref.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
++#include "base/logging.h"
+ #include "base/json/json_writer.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/strings/string_util.h"
+@@ -32,6 +33,7 @@
+ #include "chrome/browser/bare/passwords_core/delivery_gate.h"
+ #include "chrome/browser/bare/passwords/codes_store.h"
+ #include "chrome/browser/bare/passwords_core/fill_policy.h"
++#include "chrome/browser/bare/passwords_core/login_fields.h"
+ #include "chrome/browser/bare/passwords/device_lock.h"
+ #include "chrome/browser/bare/passwords/totp.h"
+ #include "chrome/browser/password_manager/chrome_password_manager_client.h"
+@@ -94,6 +96,42 @@ std::string WwwTwinRealm(const GURL& url) {
+       url.ReplaceComponents(replacements));
+ }
+ 
++// The login fields of the form that holds `field_id` in `frame`, from the
++// autofill cache. A chosen login is filled by these ids: the renderer's own fill
++// of a chosen login needs fill data from a matching saved login, and a site
++// with no matching login has none, so it filled nothing and said nothing.
++std::optional<bare_passwords::LoginFieldIds> FindLoginFields(
++    content::RenderFrameHost* frame,
++    autofill::FieldRendererId field_id) {
++  auto* driver = autofill::ContentAutofillDriver::GetForRenderFrameHost(frame);
++  if (!driver) {
++    return std::nullopt;
++  }
++  std::optional<bare_passwords::LoginFieldIds> picked;
++  driver->GetAutofillManager().ForEachCachedForm(
++      [&](const autofill::FormStructure& form) {
++        if (picked) {
++          return;
++        }
++        std::vector<bare_passwords::LoginField> fields;
++        bool holds_field = false;
++        for (const auto& field : form.fields()) {
++          bare_passwords::LoginField entry;
++          entry.id = static_cast<uint64_t>(field->renderer_id().value());
++          entry.is_password = field->IsPasswordInputElement();
++          entry.is_text = field->IsTextInputElement() && !entry.is_password;
++          entry.is_focusable = field->is_focusable();
++          holds_field |= field->renderer_id() == field_id;
++          fields.push_back(entry);
++        }
++        if (holds_field) {
++          picked = bare_passwords::PickLoginFields(
++              fields, static_cast<uint64_t>(field_id.value()));
++        }
++      });
++  return picked;
++}
++
+ void WipeKey(bare_passwords::TotpParams& params) {
+   OPENSSL_cleanse(params.secret.data(), params.secret.size());
+   params.secret.clear();
+@@ -136,7 +174,8 @@ class BareCodeFill : public content::WebContentsUserData<BareCodeFill>,
+   // Bare's card with "Show all passwords". Fills into `frame`.
+   // The card names the receiving frame's own origin, and only a frame of the
+   // page's own origin may be filled; any other gets a card that says so.
+-  void ShowNoPasswordCard(content::RenderFrameHost* frame);
++  void ShowNoPasswordCard(content::RenderFrameHost* frame,
++                          autofill::FieldRendererId field_id);
+   void FillPassword(JNIEnv* env,
+                     std::u16string username,
+                     std::u16string password,
+@@ -191,6 +230,8 @@ class BareCodeFill : public content::WebContentsUserData<BareCodeFill>,
+   ScopedJavaGlobalRef<jobject> password_card_;
+   content::GlobalRenderFrameHostId password_frame_;
+   content::FrameTreeNodeId password_frame_tree_node_id_;
++  // The field the key icon was tapped in: where the chosen login is filled.
++  autofill::FieldRendererId password_field_id_;
+   // The receiving frame's origin and document, and the page's main document,
+   // as they were when the card was shown.
+   url::Origin password_origin_;
+@@ -530,7 +571,8 @@ bool BareCodeFill::CanFillPasswordInto(content::RenderFrameHost* frame) const {
+       frame->GetLastCommittedOrigin(), main->GetLastCommittedOrigin());
+ }
+ 
+-void BareCodeFill::ShowNoPasswordCard(content::RenderFrameHost* frame) {
++void BareCodeFill::ShowNoPasswordCard(content::RenderFrameHost* frame,
++                                      autofill::FieldRendererId field_id) {
+   if (password_card_ || sheet_) {
+     return;
+   }
+@@ -545,6 +587,7 @@ void BareCodeFill::ShowNoPasswordCard(content::RenderFrameHost* frame) {
+   bool can_fill = CanFillPasswordInto(frame);
+   password_frame_ = frame->GetGlobalId();
+   password_frame_tree_node_id_ = frame->GetFrameTreeNodeId();
++  password_field_id_ = field_id;
+   password_origin_ = frame->GetLastCommittedOrigin();
+   password_document_ = frame->GetWeakDocumentPtr();
+   password_main_document_ =
+@@ -582,7 +625,29 @@ void BareCodeFill::FillPassword(JNIEnv* env,
+         bare_passwords::DeliveryKind::kSavedCredential,
+         static_cast<uint64_t>(generation),
+         bare_passwords::FrameKey{id.child_id.GetUnsafeValue(), id.frame_routing_id});
+-    driver->FillSuggestion(username, password, base::DoNothing());
++    std::optional<bare_passwords::LoginFieldIds> ids =
++        FindLoginFields(frame, password_field_id_);
++    // Counts only, never a value.
++    LOG(WARNING) << "Bare Passwords: filling a chosen login, form fields "
++                 << (ids ? "found" : "not found") << ", user name "
++                 << (ids && ids->username ? "yes" : "no") << ", password "
++                 << (ids && ids->password ? "yes" : "no");
++    if (ids && (ids->username || ids->password)) {
++      driver->FillSuggestionById(
++          ids->username ? autofill::FieldRendererId(*ids->username)
++                        : autofill::FieldRendererId(),
++          ids->password ? autofill::FieldRendererId(*ids->password)
++                        : autofill::FieldRendererId(),
++          username, password,
++          autofill::AutofillSuggestionTriggerSource::kFormControlElementClicked);
++    } else {
++      driver->FillSuggestion(username, password, base::BindOnce([](bool ok) {
++                               if (!ok) {
++                                 LOG(WARNING) << "Bare Passwords: the page took "
++                                                 "no chosen login";
++                               }
++                             }));
++    }
+   }
+ }
+ 
+@@ -621,7 +686,7 @@ void HandleFillIconTap(content::RenderFrameHost* rfh,
+     return;
+   }
+   if (auto* fill = BareCodeFill::FromWebContents(web_contents)) {
+-    fill->ShowNoPasswordCard(rfh);
++    fill->ShowNoPasswordCard(rfh, field_id);
+   }
+ }
+ 

@@ -1,0 +1,501 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+index 214c0f61a50..098989902fc 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+@@ -134,6 +134,8 @@ public final class AdaptiveBarController
+     private int mWaitingFor;
+     private int mScrolledTo = -1;
+     private int mChipCount;
++    // Set once the tab the toolbar picture was taken for has been closed.
++    private boolean mBarStale;
+     private @Nullable ValueAnimator mSettle;
+     private @Nullable ValueAnimator mSlide;
+     private @Nullable RecyclerView mList;
+@@ -620,10 +622,14 @@ public final class AdaptiveBarController
+     private static AdaptiveRailView.Chip chipFor(@Nullable Tab tab) {
+         String host = hostOf(tab);
+         // The short name only where the connection is known to be good, as in the resting pill.
+-        if (tab != null && !host.isEmpty() && tab.getWebContents() != null) {
++        // A restored tab has no verdict until it loads, so there https counts as secure.
++        if (tab != null && !host.isEmpty()) {
++            WebContents web = tab.getWebContents();
+             boolean secure =
+-                    SecurityStateModel.getSecurityLevelForWebContents(tab.getWebContents())
+-                            == ConnectionSecurityLevel.SECURE;
++                    web == null
++                            ? "https".equals(tab.getUrl().getScheme())
++                            : SecurityStateModel.getSecurityLevelForWebContents(web)
++                                    == ConnectionSecurityLevel.SECURE;
+             host = BareAdaptiveHostname.siteName(tab.getUrl(), host, secure);
+         }
+         String title = tab == null || tab.getTitle() == null ? "" : tab.getTitle();
+@@ -721,6 +727,7 @@ public final class AdaptiveBarController
+         mList = null;
+         mStage.setPageCopy(null);
+         mStage.setBar(null, 0, 0, null);
++        mBarStale = false;
+         mRail.setResting(0, false);
+         mCopyFailed = false;
+         mWaitingFor = 0;
+@@ -1119,6 +1126,7 @@ public final class AdaptiveBarController
+     }
+ 
+     private void cancelSettle() {
++        mStage.finishClosing();
+         if (mSettle != null) mSettle.cancel();
+         mSettle = null;
+         if (mSlide != null) mSlide.cancel();
+@@ -1161,7 +1169,7 @@ public final class AdaptiveBarController
+         AdaptiveStageView.Card card = cards.get(index);
+         if (index != currentCard(cards)) showCardPicture(card);
+         mStage.setPageCard(index);
+-        boolean same = index == currentCard(cards);
++        boolean same = index == currentCard(cards) && !mBarStale;
+         mStage.setBarPillShown(same);
+         mRail.setRevealsAddress(same);
+         settle(0f, card.mTabId);
+@@ -1202,6 +1210,73 @@ public final class AdaptiveBarController
+                 });
+     }
+ 
++    /**
++     * The X on a thumbnail: the switcher's own button does the closing, so groups, pinned tabs and
++     * undo behave as they do there, and the thumbnails stay.
++     */
++    private void closeCard(int index) {
++        if (mClosing || mSettle != null) return;
++        List<AdaptiveStageView.Card> cards = cards();
++        if (index < 0 || index >= cards.size()) return;
++        View view = cards.get(index).mView;
++        View button =
++                view == null
++                        ? null
++                        : view.findViewById(org.chromium.chrome.tab_ui.R.id.action_button);
++        if (button == null) return;
++        boolean wasCurrent = index == currentCard(cards);
++        boolean incognito = mSelector.getCurrentModel().isIncognito();
++        ActionHaptics.tick(mContainer);
++        boolean closed =
++                mStage.closeCard(
++                        index,
++                        button::performClick,
++                        mRail::setShift,
++                        () -> {
++                            if (mBarStale) showCurrentPage();
++                        });
++        if (!closed) return;
++        TabModel model = mSelector.getCurrentModel();
++        if (model.getCount() == 0 || model.isIncognito() != incognito) {
++            // The last one: go where the switcher goes.
++            mStage.finishClosing();
++            handOver();
++            return;
++        }
++        cards = cards();
++        setChips(cards);
++        mRail.setPosition(mStage.getPosition());
++        if (wasCurrent) {
++            // The toolbar picture still names the tab that went.
++            mBarStale = true;
++            mStage.setBarPillShown(false);
++            mRail.setRevealsAddress(false);
++        }
++        if (!cards.isEmpty()) mStage.setPageCard(currentCard(cards));
++    }
++
++    /** Puts the now current tab's picture in the place of the closed one's. */
++    private void showCurrentPage() {
++        if (!mStageActive) return;
++        List<AdaptiveStageView.Card> cards = cards();
++        if (cards.isEmpty()) return;
++        showCardPicture(cards.get(currentCard(cards)));
++    }
++
++    @Override
++    public CharSequence cardName(int tabId) {
++        return chipFor(mSelector.getCurrentModel().getTabById(tabId)).mLabel;
++    }
++
++    @Override
++    public void onCardAction(int index, boolean close) {
++        if (close) {
++            closeCard(index);
++        } else {
++            openCard(index);
++        }
++    }
++
+     // AdaptiveGestureMachine.Listener
+ 
+     @Override
+@@ -1212,7 +1287,14 @@ public final class AdaptiveBarController
+             return;
+         }
+         mStage.getLocationOnScreen(mTemp);
+-        int index = mStage.indexAt(rawX - mTemp[0], rawY - mTemp[1]);
++        float x = rawX - mTemp[0];
++        float y = rawY - mTemp[1];
++        int close = mStage.closeAt(x, y);
++        if (close >= 0) {
++            closeCard(close);
++            return;
++        }
++        int index = mStage.indexAt(x, y);
+         if (index >= 0) {
+             openCard(index);
+         } else {
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java
+index 927c7f6e041..183ff326596 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java
+@@ -44,6 +44,9 @@ final class AdaptiveRailView extends View {
+     private final float mDp;
+     private final boolean mNight;
+     private float mPosition;
++    private int mGapAt;
++    private float mShiftBefore;
++    private float mShiftAfter;
+     private float mExpansion;
+     private int mRestingFill;
+     private boolean mRevealsAddress;
+@@ -107,6 +110,14 @@ final class AdaptiveRailView extends View {
+         invalidate();
+     }
+ 
++    /** Chips still on their way into the place of a closed one, as the cards are. */
++    void setShift(int at, float before, float after) {
++        mGapAt = at;
++        mShiftBefore = before;
++        mShiftAfter = after;
++        invalidate();
++    }
++
+     float getPosition() {
+         return mPosition;
+     }
+@@ -169,7 +180,7 @@ final class AdaptiveRailView extends View {
+         }
+         int nearest = Math.round(mPosition);
+         for (int i = Math.max(0, nearest - 2); i <= Math.min(mChips.size() - 1, nearest + 2); i++) {
+-            float d = i - mPosition;
++            float d = i - mPosition + (i < mGapAt ? mShiftBefore : mShiftAfter);
+             float centre = centre() + d * step();
+             if (centre + mCardWidth / 2f < 0 || centre - mCardWidth / 2f > w) continue;
+             float ad = Math.min(1f, Math.abs(d));
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java
+index f40d74bb547..26f24956e7c 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java
+@@ -4,6 +4,9 @@
+ 
+ package org.chromium.chrome.browser.bare.adaptive;
+ 
++import android.animation.Animator;
++import android.animation.AnimatorListenerAdapter;
++import android.animation.ValueAnimator;
+ import android.content.Context;
+ import android.graphics.Bitmap;
+ import android.graphics.Canvas;
+@@ -11,12 +14,22 @@ import android.graphics.Paint;
+ import android.graphics.Path;
+ import android.graphics.Rect;
+ import android.graphics.RectF;
++import android.os.Bundle;
+ import android.view.MotionEvent;
+ import android.view.View;
++import android.view.ViewGroup;
++import android.view.animation.DecelerateInterpolator;
+ 
+ import androidx.annotation.Nullable;
++import androidx.core.view.ViewCompat;
++import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
++import androidx.customview.widget.ExploreByTouchHelper;
+ 
++import org.chromium.chrome.R;
++
++import java.util.HashMap;
+ import java.util.List;
++import java.util.Map;
+ 
+ /**
+  * The one set of cards that runs from the page to all tabs. {@code progress} 0 is the page, 1 the
+@@ -34,6 +47,12 @@ final class AdaptiveStageView extends View {
+         /** The switcher's own views that lie over its cards: the header and the new tab square. */
+         List<View> viewsOverCards();
+ 
++        /** The site's name on a card, for TalkBack. */
++        CharSequence cardName(int tabId);
++
++        /** TalkBack asked to open or close a card. */
++        void onCardAction(int index, boolean close);
++
+         /** Where the switcher's list shows its cards, or an empty rect while it has none. */
+         RectF listBounds();
+     }
+@@ -83,10 +102,118 @@ final class AdaptiveStageView extends View {
+     private long mCardsSince;
+     private float mAspect = 1.3f;
+     private static final float ARRIVE_MS = 160f;
++    private static final long CLOSE_MS = 250;
++
++    /** Told where the cards stand while the gap a closed one left is closing. */
++    interface Gap {
++        /** Cards before {@code at} are drawn {@code before} places off, the rest {@code after}. */
++        void shift(int at, float before, float after);
++    }
++
++    // Pictures of the cards while one closes: the switcher lays its own out again meanwhile.
++    private final Map<Integer, Bitmap> mStills = new HashMap<>();
++    private final RectF mGhostRect = new RectF();
++    private @Nullable Bitmap mGhost;
++    private @Nullable ValueAnimator mClosingCard;
++    private int mGapAt;
++    private float mShiftBefore;
++    private float mShiftAfter;
++    private float mGap;
+ 
+     AdaptiveStageView(Context context) {
+         super(context);
+         mDp = context.getResources().getDisplayMetrics().density;
++        ViewCompat.setAccessibilityDelegate(this, mCardNodes);
++    }
++
++    @Override
++    public boolean dispatchHoverEvent(MotionEvent event) {
++        return mCardNodes.dispatchHoverEvent(event) || super.dispatchHoverEvent(event);
++    }
++
++    // TalkBack sees each thumbnail and its X: node 2i opens card i, node 2i+1 closes it.
++    private final ExploreByTouchHelper mCardNodes =
++            new ExploreByTouchHelper(this) {
++                @Override
++                protected int getVirtualViewAt(float x, float y) {
++                    if (!resting()) return INVALID_ID;
++                    int close = closeAt(x, y);
++                    if (close >= 0) return close * 2 + 1;
++                    int card = indexAt(x, y);
++                    return card >= 0 ? card * 2 : INVALID_ID;
++                }
++
++                @Override
++                protected void getVisibleVirtualViews(List<Integer> ids) {
++                    if (!resting()) return;
++                    Rect bounds = new Rect();
++                    for (int i = 0; i < mHost.cards().size(); i++) {
++                        if (nodeBounds(i * 2, bounds)) ids.add(i * 2);
++                        if (nodeBounds(i * 2 + 1, bounds)) ids.add(i * 2 + 1);
++                    }
++                }
++
++                @Override
++                protected void onPopulateNodeForVirtualView(
++                        int id, AccessibilityNodeInfoCompat node) {
++                    Rect bounds = new Rect();
++                    CharSequence name = "";
++                    if (resting() && nodeBounds(id, bounds)) {
++                        name = mHost.cardName(mHost.cards().get(id / 2).mTabId);
++                        if (id % 2 == 1) {
++                            name =
++                                    getContext()
++                                            .getString(
++                                                    R.string.accessibility_tabstrip_btn_close_tab,
++                                                    name);
++                        }
++                    } else {
++                        bounds.set(0, 0, 1, 1);
++                    }
++                    node.setContentDescription(name);
++                    node.setClassName(android.widget.Button.class.getName());
++                    node.setBoundsInParent(bounds);
++                    node.addAction(AccessibilityNodeInfoCompat.ACTION_CLICK);
++                }
++
++                @Override
++                protected boolean onPerformActionForVirtualView(
++                        int id, int action, @Nullable Bundle arguments) {
++                    if (action != AccessibilityNodeInfoCompat.ACTION_CLICK || !resting()) {
++                        return false;
++                    }
++                    mHost.onCardAction(id / 2, id % 2 == 1);
++                    invalidateRoot();
++                    return true;
++                }
++            };
++
++    /** Whether the thumbnails are up and still. */
++    private boolean resting() {
++        return mHost != null && mClosingCard == null && Math.abs(mProgress - 1f) < 0.01f;
++    }
++
++    /** The part of card {@code id / 2}, or of its X, that is on screen. */
++    private boolean nodeBounds(int id, Rect out) {
++        List<Card> cards = mHost.cards();
++        if (id < 0 || id / 2 >= cards.size()) return false;
++        if (Math.abs(id / 2 - mPosition) > NEIGHBOURS) return false;
++        thumbnailRect(id / 2, mRect);
++        if (id % 2 == 1) {
++            View view = cards.get(id / 2).mView;
++            if (view == null || view.getWidth() == 0) return false;
++            View button = view.findViewById(org.chromium.chrome.tab_ui.R.id.action_button);
++            if (button == null || button.getVisibility() != VISIBLE) return false;
++            Rect at = new Rect(0, 0, button.getWidth(), button.getHeight());
++            ((ViewGroup) view).offsetDescendantRectToMyCoords(button, at);
++            float scale = mRect.width() / view.getWidth();
++            float x = mRect.left + at.exactCenterX() * scale;
++            float y = mRect.top + at.exactCenterY() * scale;
++            mRect.set(x - 24f * mDp, y - 24f * mDp, x + 24f * mDp, y + 24f * mDp);
++        }
++        if (!mRect.intersect(0, 0, getWidth(), getHeight())) return false;
++        mRect.round(out);
++        return true;
+     }
+ 
+     void setHost(Host host) {
+@@ -191,6 +318,99 @@ final class AdaptiveStageView extends View {
+         return -1;
+     }
+ 
++    /** The card whose close button is under a point, with 48 dp to touch it by, or -1. */
++    int closeAt(float x, float y) {
++        if (mHost == null) return -1;
++        List<Card> cards = mHost.cards();
++        float reach = 24f * mDp;
++        int found = -1;
++        float nearest = Float.MAX_VALUE;
++        for (int i = 0; i < cards.size(); i++) {
++            View view = cards.get(i).mView;
++            if (view == null || view.getWidth() == 0) continue;
++            View button = view.findViewById(org.chromium.chrome.tab_ui.R.id.action_button);
++            if (button == null || button.getVisibility() != VISIBLE) continue;
++            Rect at = new Rect(0, 0, button.getWidth(), button.getHeight());
++            ((ViewGroup) view).offsetDescendantRectToMyCoords(button, at);
++            thumbnailRect(i, mRect);
++            float scale = mRect.width() / view.getWidth();
++            float dx = Math.abs(x - (mRect.left + at.exactCenterX() * scale));
++            float dy = Math.abs(y - (mRect.top + at.exactCenterY() * scale));
++            if (dx <= reach && dy <= reach && dx + dy < nearest) {
++                found = i;
++                nearest = dx + dy;
++            }
++        }
++        return found;
++    }
++
++    /**
++     * Closes card {@code index} by running {@code close}: it shrinks and fades while the others
++     * move into its place. {@code done} runs once they have. False if nothing was removed.
++     */
++    boolean closeCard(int index, Runnable close, Gap gap, Runnable done) {
++        if (mHost == null) return false;
++        finishClosing();
++        List<Card> cards = mHost.cards();
++        if (index < 0 || index >= cards.size()) return false;
++        for (int i = 0; i < cards.size(); i++) {
++            View view = cards.get(i).mView;
++            if (view == null || view.getWidth() == 0 || Math.abs(i - mPosition) > 3f) continue;
++            Bitmap still =
++                    Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
++            view.draw(new Canvas(still));
++            mStills.put(cards.get(i).mTabId, still);
++        }
++        thumbnailRect(index, mGhostRect);
++        mGhost = mStills.get(cards.get(index).mTabId);
++        int count = cards.size();
++        int from = Math.round(mPosition);
++        close.run();
++        int left = mHost.cards().size();
++        if (left >= count) {
++            // Not a plain close, such as a group's menu.
++            mStills.clear();
++            mGhost = null;
++            return false;
++        }
++        int to = Math.max(0, Math.min(index < from ? from - 1 : from, left - 1));
++        mGapAt = index;
++        mShiftBefore = to - from;
++        mShiftAfter = 1 + to - from;
++        mPosition = to;
++        ValueAnimator a = ValueAnimator.ofFloat(1f, 0f);
++        a.setDuration(CLOSE_MS);
++        a.setInterpolator(new DecelerateInterpolator(1.6f));
++        a.addUpdateListener(
++                v -> {
++                    mGap = (float) v.getAnimatedValue();
++                    gap.shift(mGapAt, mShiftBefore * mGap, mShiftAfter * mGap);
++                    invalidate();
++                });
++        a.addListener(
++                new AnimatorListenerAdapter() {
++                    @Override
++                    public void onAnimationEnd(Animator animation) {
++                        mClosingCard = null;
++                        mGap = 0f;
++                        mGhost = null;
++                        mStills.clear();
++                        gap.shift(0, 0f, 0f);
++                        keepLive();
++                        mCardNodes.invalidateRoot();
++                        done.run();
++                    }
++                });
++        mClosingCard = a;
++        a.start();
++        return true;
++    }
++
++    /** Jumps a close still running to its end. */
++    void finishClosing() {
++        if (mClosingCard != null) mClosingCard.end();
++    }
++
+     @Override
+     public boolean onTouchEvent(MotionEvent event) {
+         return mHost != null && mHost.onStageTouch(event);
+@@ -229,7 +449,8 @@ final class AdaptiveStageView extends View {
+     }
+ 
+     private void thumbnailRect(int index, RectF out) {
+-        float d = clamp(index - mPosition, -NEIGHBOURS, NEIGHBOURS);
++        float shift = mGap * (index < mGapAt ? mShiftBefore : mShiftAfter);
++        float d = clamp(index - mPosition + shift, -NEIGHBOURS, NEIGHBOURS);
+         float left = getWidth() / 2f - mCardWidth / 2f + d * step();
+         float margin = 14f * mDp;
+         float top = mBarOnTop ? mAnchorY + margin : mAnchorY - margin - mCardHeight;
+@@ -277,6 +498,7 @@ final class AdaptiveStageView extends View {
+             }
+             drawCard(canvas, cards.get(top), top, p);
+         }
++        drawGhost(canvas);
+         canvas.restoreToCount(unclipped);
+         // The real cards pass under the header and the square, so these go back on top.
+         if (reveal > 0f) drawOver(canvas, mHost.viewsOverCards(), reveal);
+@@ -315,6 +537,12 @@ final class AdaptiveStageView extends View {
+             mRect.offset(from, 0);
+         }
+         if (mRect.right < 0 || mRect.left > getWidth()) return;
++        Bitmap still = mStills.get(card.mTabId);
++        if (still != null) {
++            mBitmap.setAlpha(Math.round(255 * alpha));
++            canvas.drawBitmap(still, null, mRect, mBitmap);
++            return;
++        }
+         if (view == null || view.getWidth() == 0) {
+             mFill.setColor(0x22808080);
+             mFill.setAlpha(Math.round(0x22 * alpha));
+@@ -342,6 +570,16 @@ final class AdaptiveStageView extends View {
+         }
+     }
+ 
++    private void drawGhost(Canvas canvas) {
++        Bitmap ghost = mGhost;
++        if (ghost == null || mGap <= 0f) return;
++        float inset = (1f - mGap) * 0.2f;
++        mRect.set(mGhostRect);
++        mRect.inset(mRect.width() * inset, mRect.height() * inset);
++        mBitmap.setAlpha(Math.round(255 * mGap));
++        canvas.drawBitmap(ghost, null, mRect, mBitmap);
++    }
++
+     private void drawOver(Canvas canvas, List<View> views, float alpha) {
+         getLocationOnScreen(mAt);
+         int stageX = mAt[0];

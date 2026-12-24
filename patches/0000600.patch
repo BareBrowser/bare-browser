@@ -1,0 +1,428 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+index c0a9e7c65fa..2355ae53c2b 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+@@ -13,6 +13,8 @@ import android.content.Context;
+ import android.content.res.Configuration;
+ import android.graphics.Bitmap;
+ import android.graphics.Canvas;
++import android.graphics.Color;
++import android.graphics.Paint;
+ import android.graphics.Rect;
+ import android.graphics.RectF;
+ import android.os.Handler;
+@@ -21,7 +23,6 @@ import android.os.SystemClock;
+ import android.view.Gravity;
+ import android.view.MotionEvent;
+ import android.view.PixelCopy;
+-import android.view.SurfaceView;
+ import android.view.View;
+ import android.view.ViewConfiguration;
+ import android.view.ViewGroup;
+@@ -45,6 +46,7 @@ import org.chromium.chrome.browser.tab.TabFavicon;
+ import org.chromium.chrome.browser.tabmodel.TabModel;
+ import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+ import org.chromium.chrome.browser.tabmodel.TabModelSelectorTabModelObserver;
++import org.chromium.chrome.browser.tab_ui.TabContentManager;
+ import org.chromium.chrome.browser.tabmodel.TabModelUtils;
+ import org.chromium.chrome.browser.tasks.tab_management.TabProperties;
+ import org.chromium.chrome.browser.toolbar.BareAdaptiveHostname;
+@@ -60,6 +62,7 @@ import org.chromium.components.browser_ui.widget.gesture.SwipeGestureListener.Sw
+ import org.chromium.components.security_state.ConnectionSecurityLevel;
+ import org.chromium.components.security_state.SecurityStateModel;
+ import org.chromium.components.url_formatter.UrlFormatter;
++import org.chromium.content_public.browser.WebContents;
+ import org.chromium.ui.modelutil.MVCListAdapter.ListItem;
+ import org.chromium.ui.modelutil.SimpleRecyclerViewAdapter;
+ import org.chromium.url.GURL;
+@@ -91,12 +94,13 @@ public final class AdaptiveBarController
+     static final float STEP_TWO_FROM_CARDS_MAX_SHARE = 0.22f;
+     static final float REVEAL_MAX_SHARE = 0.20f;
+     // The page is drawn by the compositor a little after the switcher is put away.
+-    private static final long PAGE_BACK_MS = 120;
+-    private static final long PAGE_COPY_WAIT_MS = 250;
++    private static final long PAGE_BACK_MS = 200;
++    private static final long PAGE_COPY_WAIT_MS = 1000;
+ 
+     private final Context mContext;
+     private final ToolbarControlContainer mContainer;
+     private final TabModelSelector mSelector;
++    private final TabContentManager mTabContentManager;
+     private final @Nullable Runnable mOpenSwitcher;
+     private final @Nullable Runnable mShowSwitcherNow;
+     private final @Nullable Runnable mHideSwitcher;
+@@ -125,6 +129,8 @@ public final class AdaptiveBarController
+     private float mStartProgress;
+     private float mDragBase;
+     private int mCopyToken;
++    private boolean mCopyFailed;
++    private int mWaitingFor;
+     private int mScrolledTo = -1;
+     private int mChipCount;
+     private @Nullable ValueAnimator mSettle;
+@@ -189,6 +195,7 @@ public final class AdaptiveBarController
+             Context context,
+             ToolbarControlContainer container,
+             TabModelSelector selector,
++            TabContentManager tabContentManager,
+             @Nullable Runnable openSwitcher,
+             @Nullable Runnable showSwitcherNow,
+             @Nullable Runnable keepSwitcher,
+@@ -199,6 +206,7 @@ public final class AdaptiveBarController
+         mContext = context;
+         mContainer = container;
+         mSelector = selector;
++        mTabContentManager = tabContentManager;
+         mOpenSwitcher = openSwitcher;
+         mShowSwitcherNow = showSwitcherNow;
+         mHideSwitcher = hideSwitcher;
+@@ -709,6 +717,8 @@ public final class AdaptiveBarController
+         mScrolledTo = -1;
+         mList = null;
+         mStage.setPageCopy(null);
++        mCopyFailed = false;
++        mWaitingFor = 0;
+         mStage.setLayoutOf(
+                 page,
+                 top ? barBottom : barTop,
+@@ -765,8 +775,9 @@ public final class AdaptiveBarController
+     }
+ 
+     /**
+-     * Copies the page as it is on screen: the web page from its own surface, anything Android draws
+-     * on top from the window. The copy lives in memory until the stage goes and nowhere else.
++     * Copies the page as it is on screen: the web page from its renderer, anything Android draws on
++     * top from the window. The copy lives in memory until the stage goes and nowhere else. Until it
++     * is here the stage draws nothing, so the live page stays up.
+      */
+     private void copyPage(Activity activity, View content, RectF page) {
+         final int token = ++mCopyToken;
+@@ -778,62 +789,132 @@ public final class AdaptiveBarController
+                         at[1] + (int) page.top,
+                         at[0] + (int) page.right,
+                         at[1] + (int) page.bottom);
+-        if (window.width() <= 0 || window.height() <= 0) return;
++        if (window.width() <= 0 || window.height() <= 0) {
++            mCopyFailed = true;
++            return;
++        }
+         Bitmap over = Bitmap.createBitmap(window.width(), window.height(), Bitmap.Config.ARGB_8888);
+-        View holder = activity.findViewById(R.id.compositor_view_holder);
+-        SurfaceView surface = holder == null ? null : liveSurface(holder);
+-        Bitmap under =
+-                surface == null
+-                        ? null
+-                        : Bitmap.createBitmap(
+-                                window.width(), window.height(), Bitmap.Config.ARGB_8888);
+-        int[] pending = {under == null ? 1 : 2};
+-        boolean[] good = {false, false};
++        Tab tab = mSelector.getCurrentTab();
++        WebContents web = tab == null ? null : tab.getWebContents();
++        int background = 0xFF000000;
++        if (web != null && web.getRenderWidgetHostView() != null) {
++            background |= web.getRenderWidgetHostView().getBackgroundColor();
++        }
++        final int fill = background;
++        Bitmap[] under = {null};
++        boolean[] overGood = {false};
++        int[] pending = {2};
+         Runnable done =
+                 () -> {
+-                    if (token != mCopyToken || !mStageActive || mStage.hasPageCopy()) return;
+-                    Bitmap page1 = under != null && good[0] ? under : null;
+-                    if (page1 == null) {
+-                        page1 = over;
+-                    } else if (good[1]) {
+-                        new Canvas(page1).drawBitmap(over, 0, 0, null);
++                    if (--pending[0] > 0 || !stillCopying(token)) return;
++                    if (under[0] != null) {
++                        pageCopied(composed(under[0], fill, over, overGood[0]));
++                    } else if (overGood[0] && opaque(over)) {
++                        // A native page: the window has all of it.
++                        pageCopied(over);
++                    } else {
++                        useThumbnail(token, tab, fill, over, overGood[0]);
+                     }
+-                    pageCopied(page1);
+                 };
++        if (web == null) {
++            done.run();
++        } else {
++            TabContentManager.copyPage(
++                    web,
++                    bitmap -> {
++                        under[0] = bitmap;
++                        done.run();
++                    });
++        }
+         try {
+-            if (under != null) {
+-                surface.getLocationInWindow(at);
+-                Rect source = new Rect(window);
+-                source.offset(-at[0], -at[1]);
+-                PixelCopy.request(
+-                        surface,
+-                        source,
+-                        under,
+-                        result -> {
+-                            good[0] = result == PixelCopy.SUCCESS;
+-                            if (--pending[0] == 0) done.run();
+-                        },
+-                        mHandler);
+-            }
+             PixelCopy.request(
+                     activity.getWindow(),
+                     window,
+                     over,
+                     result -> {
+-                        good[1] = result == PixelCopy.SUCCESS;
+-                        if (--pending[0] == 0) done.run();
++                        overGood[0] = result == PixelCopy.SUCCESS;
++                        done.run();
+                     },
+                     mHandler);
+         } catch (IllegalArgumentException e) {
+             done.run();
+         }
+-        // Never wait long: without a copy the stage still has to work.
+-        mHandler.postDelayed(done, PAGE_COPY_WAIT_MS);
++    }
++
++    /** The page could not be copied: the tab's last thumbnail stands in. */
++    private void useThumbnail(int token, @Nullable Tab tab, int fill, Bitmap over, boolean overGood) {
++        if (tab == null) {
++            copyFailed();
++            return;
++        }
++        mTabContentManager.getEtc1TabThumbnailWithCallback(
++                tab.getId(),
++                thumbnail -> {
++                    if (!stillCopying(token)) return;
++                    if (thumbnail == null) {
++                        copyFailed();
++                    } else {
++                        pageCopied(composed(thumbnail, fill, over, overGood));
++                    }
++                });
++    }
++
++    private boolean stillCopying(int token) {
++        return token == mCopyToken && mStageActive && !mStage.hasPageCopy();
++    }
++
++    /** A page-sized picture with no holes: the page at full width, then what was drawn over it. */
++    private static Bitmap composed(Bitmap under, int fill, Bitmap over, boolean overGood) {
++        Bitmap page =
++                Bitmap.createBitmap(over.getWidth(), over.getHeight(), Bitmap.Config.ARGB_8888);
++        Canvas canvas = new Canvas(page);
++        canvas.drawColor(fill);
++        float scale = page.getWidth() / (float) under.getWidth();
++        canvas.drawBitmap(
++                under,
++                null,
++                new RectF(0, 0, page.getWidth(), under.getHeight() * scale),
++                new Paint(Paint.FILTER_BITMAP_FLAG));
++        if (overGood) canvas.drawBitmap(over, 0, 0, null);
++        return page;
++    }
++
++    /** Whether nothing of the live page would show through {@code picture}. */
++    private static boolean opaque(Bitmap picture) {
++        for (int y = 0; y < 8; y++) {
++            for (int x = 0; x < 8; x++) {
++                int pixel =
++                        picture.getPixel(
++                                (picture.getWidth() - 1) * x / 7,
++                                (picture.getHeight() - 1) * y / 7);
++                if (Color.alpha(pixel) != 0xFF) return false;
++            }
++        }
++        return true;
+     }
+ 
+     private void pageCopied(Bitmap copy) {
+         mStage.setPageCopy(copy);
+-        if (mStage.getProgress() >= 1f) mHandler.post(this::showSwitcher);
++        if (mWaitingFor == 2) {
++            mWaitingFor = 0;
++            mHandler.post(this::handOver);
++        } else if (mStage.getProgress() >= 1f) {
++            mWaitingFor = 0;
++            mHandler.post(this::showSwitcher);
++        }
++    }
++
++    private void copyFailed() {
++        mCopyFailed = true;
++        if (mWaitingFor != 0) giveUp();
++    }
++
++    /** The finger is up and there are no cards to show: go to all tabs the plain way. */
++    private void giveUp() {
++        if (!mStageActive || mStage.hasPageCopy()) return;
++        mWaitingFor = 0;
++        resetStage();
++        if (mOpenSwitcher != null) mOpenSwitcher.run();
+     }
+ 
+     /**
+@@ -848,18 +929,6 @@ public final class AdaptiveBarController
+         mStage.keepLive();
+     }
+ 
+-    private static @Nullable SurfaceView liveSurface(View view) {
+-        if (view instanceof SurfaceView surface) {
+-            return surface.isShown() && surface.getHolder().getSurface().isValid() ? surface : null;
+-        }
+-        if (!(view instanceof ViewGroup group)) return null;
+-        for (int i = group.getChildCount() - 1; i >= 0; i--) {
+-            SurfaceView found = liveSurface(group.getChildAt(i));
+-            if (found != null) return found;
+-        }
+-        return null;
+-    }
+-
+     private void putSwitcherAway() {
+         if (!mSwitcherShown) return;
+         mSwitcherShown = false;
+@@ -875,6 +944,7 @@ public final class AdaptiveBarController
+         ViewGroup railParent = (ViewGroup) mRail.getParent();
+         if (railParent != null) railParent.removeView(mRail);
+         mStage.setPageCopy(null);
++        mWaitingFor = 0;
+         setToolbarCovered(false);
+         mBackCallback.setEnabled(false);
+         mStageActive = false;
+@@ -891,6 +961,7 @@ public final class AdaptiveBarController
+ 
+     /** The cards are where the real ones are: the switcher takes over. */
+     private void handOver() {
++        if (!mStageActive || mClosing) return;
+         showSwitcher();
+         if (mSwitcherShown && mKeepSwitcher != null) mKeepSwitcher.run();
+         mSwitcherShown = false;
+@@ -951,7 +1022,9 @@ public final class AdaptiveBarController
+                     public void onAnimationEnd(Animator animation) {
+                         if (mCancelled || !mStageActive) return;
+                         mSettle = null;
+-                        if (target == 0f) {
++                        if (target != 0f && !mStage.hasPageCopy()) {
++                            waitForCopy(Math.round(target));
++                        } else if (target == 0f) {
+                             returnToPage(openTabId);
+                         } else if (target == 2f) {
+                             handOver();
+@@ -964,6 +1037,21 @@ public final class AdaptiveBarController
+         a.start();
+     }
+ 
++    /** The finger is up before the copy is in: hold on for it, the page still live. */
++    private void waitForCopy(int target) {
++        mWaitingFor = target;
++        if (mCopyFailed) {
++            giveUp();
++            return;
++        }
++        int token = mCopyToken;
++        mHandler.postDelayed(
++                () -> {
++                    if (token == mCopyToken && mWaitingFor != 0) giveUp();
++                },
++                PAGE_COPY_WAIT_MS);
++    }
++
+     private void cancelSettle() {
+         if (mSettle != null) mSettle.cancel();
+         mSettle = null;
+@@ -1012,7 +1100,7 @@ public final class AdaptiveBarController
+                         Bitmap.createBitmap(
+                                 picture.getWidth(), picture.getHeight(), Bitmap.Config.ARGB_8888);
+                 picture.draw(new Canvas(copy));
+-                mStage.setPageCopy(copy);
++                if (opaque(copy)) mStage.setPageCopy(copy);
+             }
+         }
+         mStage.setPageCard(index);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+index 7b721313eb3..dd9bf4552c5 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+@@ -3339,6 +3339,7 @@ public class ToolbarManager
+                         mActivity,
+                         mControlContainer,
+                         selector,
++                        mTabContentManager,
+                         openSwitcher,
+                         () -> {
+                             if (mLayoutManager != null) {
+diff --git a/chrome/browser/android/compositor/tab_content_manager.cc b/chrome/browser/android/compositor/tab_content_manager.cc
+index 5d6a2379dc1..1e626afcffc 100644
+--- a/chrome/browser/android/compositor/tab_content_manager.cc
++++ b/chrome/browser/android/compositor/tab_content_manager.cc
+@@ -483,6 +483,35 @@ bool TabContentManager::IsTabCaptureInFlightForTesting(int32_t tab_id) {
+ // Native JNI methods
+ // ----------------------------------------------------------------------------
+ 
++// Bare: the page as drawn right now, at full size, kept in memory only. The
++// Adaptive bar turns it into the first card of its tab previews.
++static void JNI_TabContentManager_CopyPage(
++    JNIEnv* env,
++    content::WebContents* web_contents,
++    base::OnceCallback<void(const base::android::JavaRef<jobject>&)> callback) {
++  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
++  content::RenderWidgetHostView* rwhv =
++      web_contents ? web_contents->GetRenderWidgetHostView() : nullptr;
++  gfx::Size size = rwhv ? rwhv->GetNativeView()->GetSizeDevicePx() : gfx::Size();
++  if (!rwhv || !rwhv->IsSurfaceAvailableForCopy() || size.IsEmpty()) {
++    std::move(callback).Run(nullptr);
++    return;
++  }
++  rwhv->CopyFromSurface(
++      gfx::Rect(size), size, kTabReadbackTimeout,
++      base::BindOnce(
++          [](base::OnceCallback<void(const base::android::JavaRef<jobject>&)>
++                 callback,
++             const content::CopyFromSurfaceResult& result) {
++            base::android::ScopedJavaLocalRef<jobject> bitmap;
++            if (result.has_value() && !result->bitmap.drawsNothing()) {
++              bitmap = gfx::ConvertToJavaBitmap(result->bitmap);
++            }
++            std::move(callback).Run(bitmap);
++          },
++          std::move(callback)));
++}
++
+ static jni_zero::JniUniquePtr<TabContentManager> JNI_TabContentManager_Init(
+     JNIEnv* env,
+     const JavaRef<jobject>& obj,
+diff --git a/chrome/browser/tab_ui/android/java/src/org/chromium/chrome/browser/tab_ui/TabContentManager.java b/chrome/browser/tab_ui/android/java/src/org/chromium/chrome/browser/tab_ui/TabContentManager.java
+index ac1f2169359..f754bc82215 100644
+--- a/chrome/browser/tab_ui/android/java/src/org/chromium/chrome/browser/tab_ui/TabContentManager.java
++++ b/chrome/browser/tab_ui/android/java/src/org/chromium/chrome/browser/tab_ui/TabContentManager.java
+@@ -46,6 +46,7 @@ import org.chromium.chrome.browser.tabwindow.TabWindowManager;
+ import org.chromium.chrome.browser.ui.native_page.FrozenNativePage;
+ import org.chromium.chrome.browser.ui.native_page.NativePage;
+ import org.chromium.chrome.browser.ui.vertical_tabs.VerticalTabUtils;
++import org.chromium.content_public.browser.WebContents;
+ import org.chromium.ui.base.DeviceFormFactor;
+ import org.chromium.ui.display.DisplayAndroid;
+ import org.chromium.url.GURL;
+@@ -761,8 +762,18 @@ public class TabContentManager {
+         return tab != null && tab.isShowingCustomView();
+     }
+ 
++    /** Bare: the page as drawn right now, full size and never written to disk; null if it can't. */
++    public static void copyPage(WebContents webContents, Callback<@Nullable Bitmap> callback) {
++        TabContentManagerJni.get().copyPage(webContents, callback);
++    }
++
+     @NativeMethods
+     interface Natives {
++        void copyPage(
++                @JniType("content::WebContents*") WebContents webContents,
++                @JniType("base::OnceCallback<void(const base::android::JavaRef<jobject>&)>")
++                        Callback<@Nullable Bitmap> callback);
++
+         // Class Object Methods
+         JniUniquePtr<NativeTabContentManager> init(
+                 TabContentManager self,

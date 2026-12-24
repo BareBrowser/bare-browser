@@ -1,0 +1,268 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+index 17e35750497..7cb58604d05 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+@@ -577,9 +577,19 @@ public final class AdaptiveBarController
+         mHandler.postDelayed(mCollapse, delayMs);
+     }
+ 
++    private @Nullable View mLeftExtensions;
++
++    /** The pinned icons at the start of the bar; they fade with the end ones. */
++    public void setLeftExtensions(View view) {
++        mLeftExtensions = view;
++    }
++
+     private void setButtonsAlpha(float alpha) {
+         View buttons = mContainer.findViewById(R.id.toolbar_buttons);
+         if (buttons != null) buttons.animate().alpha(alpha).setDuration(180).start();
++        if (mLeftExtensions != null) {
++            mLeftExtensions.animate().alpha(alpha).setDuration(180).start();
++        }
+     }
+ 
+     private void animateExpansion(float to) {
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+index 7379fbe17fd..17fe9c87937 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+@@ -32,6 +32,7 @@ import android.view.View.OnClickListener;
+ import android.view.View.OnLayoutChangeListener;
+ import android.view.View.OnLongClickListener;
+ import android.view.ViewGroup;
++import android.widget.FrameLayout;
+ import android.view.ViewStub;
+ 
+ import androidx.activity.BackEventCompat;
+@@ -3071,17 +3072,9 @@ public class ToolbarManager
+                                                         /* isWebApp= */ false));
+                 if (mExtensionsToolbarCoordinator != null) {
+                     mToolbar.setExtensionsToolbarCoordinator(mExtensionsToolbarCoordinator);
+-                    // Bare: the Adaptive bar has room for the menu and one pinned icon at the
+-                    // end; the rest stay pinned and are reached from the menu.
++                    // Bare: the Adaptive bar keeps its pinned icons on both sides of the address.
+                     if (BottomBarConfigUtils.isAdaptiveLayout()) {
+                         startAdaptiveBar(openGridTabSwitcherHandler);
+-                        mExtensionsToolbarCoordinator
+-                                .getActionListWidthConsumer()
+-                                .updateVisibility(
+-                                        mActivity
+-                                                .getResources()
+-                                                .getDimensionPixelSize(
+-                                                        R.dimen.bare_extension_button_width));
+                     }
+                 }
+             }
+@@ -3331,6 +3324,23 @@ public class ToolbarManager
+         mAdaptiveBar = new AdaptiveBarController(
+                         mActivity, mControlContainer, selector, mTabContentManager, openSwitcher);
+         mControlContainer.setBareAdaptiveTouch(mAdaptiveBar);
++        View left =
++                mExtensionsToolbarCoordinator == null
++                        ? null
++                        : mExtensionsToolbarCoordinator.getBareLeftActionList();
++        ViewGroup toolbarView = mControlContainer.findViewById(R.id.toolbar);
++        if (left != null && toolbarView != null) {
++            int slot =
++                    mActivity.getResources().getDimensionPixelSize(R.dimen.bare_extension_button_width);
++            FrameLayout.LayoutParams lp =
++                    new FrameLayout.LayoutParams(
++                            ViewGroup.LayoutParams.WRAP_CONTENT,
++                            slot,
++                            android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
++            lp.setMarginStart(slot / 4);
++            toolbarView.addView(left, lp);
++            mAdaptiveBar.setLeftExtensions(left);
++        }
+     }
+ 
+     public void destroy() {
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/BUILD.gn b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/BUILD.gn
+index 1cf6620fbd7..aae47d41d8a 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/BUILD.gn
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/BUILD.gn
+@@ -46,6 +46,7 @@ android_library("java") {
+     "SitePermissionsPageViewBinder.java",
+   ]
+   deps = [
++    "//chrome/browser/ui/android/bottombar:config_java",
+     "//base:base_java",
+     "//base/version_info/android:version_constants_java",
+     "//build/android:build_java",
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListCoordinator.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListCoordinator.java
+index 348709b581d..8d094fab80e 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListCoordinator.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListCoordinator.java
+@@ -192,6 +192,11 @@ public class ExtensionActionListCoordinator implements Destroyable {
+      * @param availableWidth The maximum width available for the action list in pixels.
+      * @return The actual width of the action list after fitting the items.
+      */
++    /** Bare: which pinned icons this list shows. See the mediator's roles. */
++    public void setRole(int role, int limit) {
++        mMediator.setRole(role, limit);
++    }
++
+     public int fitActionsWithinWidth(int availableWidth) {
+         if (mIsDragging) {
+             // This method gets called when icons are being dragged, but we don't want width update
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java
+index 23db9479d4f..fe3174834c6 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java
+@@ -183,6 +183,34 @@ class ExtensionActionListMediator implements Destroyable {
+     // the toolbar requests us to be a certain size. Until then, we assume we have infinite space.
+     private @Nullable Integer mAvailableWidthForPinnedActions;
+ 
++    /** Bare: the Adaptive address bar splits the pinned icons over two lists. */
++    public static final int ROLE_ALL = 0;
++    /** The uBlock Origin icon only, at the end of the bar. */
++    public static final int ROLE_UBO = 1;
++    /** Every pinned icon but uBlock Origin, up to a limit, at the start of the bar. */
++    public static final int ROLE_OTHERS = 2;
++
++    private static final String UBO_ID = "fkgkibajhfbepljeaefdnfnegdcjomkh";
++    private int mRole = ROLE_ALL;
++    private int mRoleLimit = Integer.MAX_VALUE;
++
++    void setRole(int role, int limit) {
++        mRole = role;
++        mRoleLimit = limit;
++        reconcileActionItems();
++    }
++
++    private String[] applyRole(String[] pinnedIds) {
++        if (mRole == ROLE_ALL) return pinnedIds;
++        java.util.ArrayList<String> kept = new java.util.ArrayList<>();
++        for (String id : pinnedIds) {
++            boolean isUbo = id.contains(UBO_ID);
++            if (mRole == ROLE_UBO ? isUbo : !isUbo) kept.add(id);
++            if (kept.size() >= mRoleLimit) break;
++        }
++        return kept.toArray(new String[0]);
++    }
++
+     public ExtensionActionListMediator(
+             Context context,
+             WindowAndroid windowAndroid,
+@@ -254,7 +282,7 @@ class ExtensionActionListMediator implements Destroyable {
+      */
+     public int setCanShowPoppedOutAction(int availableWidth) {
+         int itemWidth = mContext.getResources().getDimensionPixelSize(R.dimen.bare_extension_button_width);
+-        if (hasPoppedOutAction() && itemWidth <= availableWidth) {
++        if (hasPoppedOutAction() && itemWidth <= availableWidth && mRole != ROLE_OTHERS) {
+             mCanShowPoppedOutAction = true;
+             return itemWidth;
+         } else {
+@@ -277,7 +305,7 @@ class ExtensionActionListMediator implements Destroyable {
+         // The pinned action IDs are a subset of all action IDs.
+         Set<String> allActionIdsSet =
+                 new HashSet<>(Arrays.asList(mExtensionsToolbarBridge.getAllActionIds()));
+-        String[] pinnedActionIds = mExtensionsToolbarBridge.getPinnedActionIds();
++        String[] pinnedActionIds = applyRole(mExtensionsToolbarBridge.getPinnedActionIds());
+ 
+         Tab currentTab = mCurrentTabSupplier.get();
+         WebContents webContents = currentTab != null ? currentTab.getWebContents() : null;
+@@ -421,7 +449,8 @@ class ExtensionActionListMediator implements Destroyable {
+                         .with(
+                                 ExtensionActionButtonProperties.IS_DRAGGABLE,
+                                 mExtensionsToolbarBridge.isActionDraggable(actionId)
+-                                        && !isPoppedOut)
++                                        && !isPoppedOut
++                                        && mRole == ROLE_ALL)
+                         .with(
+                                 ExtensionActionButtonProperties.ON_CLICK_LISTENER,
+                                 (view) -> onPrimaryClick(view, actionId))
+@@ -478,7 +507,7 @@ class ExtensionActionListMediator implements Destroyable {
+         model.set(ExtensionActionButtonProperties.ICON, icon);
+         model.set(
+                 ExtensionActionButtonProperties.IS_DRAGGABLE,
+-                mExtensionsToolbarBridge.isActionDraggable(actionId));
++                mExtensionsToolbarBridge.isActionDraggable(actionId) && mRole == ROLE_ALL);
+         model.set(ExtensionActionButtonProperties.ACCESSIBLE_NAME, action.getAccessibleName());
+     }
+ 
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinator.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinator.java
+index 3ba82278067..2ad6609032e 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinator.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinator.java
+@@ -11,6 +11,8 @@ import android.view.ViewStub;
+ 
+ import org.chromium.base.ServiceLoaderUtil;
+ import org.chromium.base.lifetime.Destroyable;
++import android.view.View;
++
+ import org.chromium.base.supplier.NullableObservableSupplier;
+ import org.chromium.build.annotations.Initializer;
+ import org.chromium.build.annotations.NullMarked;
+@@ -144,6 +146,14 @@ public interface ExtensionsToolbarCoordinator extends ChromeAndroidTaskFeature,
+     /** Returns the {@link ToolbarWidthConsumer} for the request access button. */
+     ToolbarWidthConsumer getRequestAccessButtonWidthConsumer();
+ 
++    /**
++     * Bare: the list of icons the Adaptive address bar shows at its start, or null when that bar is
++     * not in use.
++     */
++    default @Nullable View getBareLeftActionList() {
++        return null;
++    }
++
+     /** Returns the {@link ToolbarWidthConsumer} for the action list container. */
+     ToolbarWidthConsumer getActionListWidthConsumer();
+ }
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java
+index 99d0b082895..f6f5532dc72 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java
+@@ -25,6 +25,7 @@ import org.chromium.base.lifetime.LifetimeAssert;
+ import org.chromium.base.supplier.NullableObservableSupplier;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.browser.ui.bottombar.BottomBarConfigUtils;
+ import org.chromium.build.annotations.ServiceImpl;
+ import org.chromium.chrome.browser.layouts.toolbar.ToolbarWidthConsumer;
+ import org.chromium.chrome.browser.preferences.Pref;
+@@ -197,6 +198,29 @@ public class ExtensionsToolbarCoordinatorImpl
+                         tabModelSelector,
+                         modalDialogManager,
+                         clearOmniboxFocus);
++        if (BottomBarConfigUtils.isAdaptiveLayout()) {
++            // Bare: the Adaptive bar keeps uBlock Origin with the menu at the end, and shows the
++            // other pinned icons, up to two, at the start.
++            mExtensionActionListCoordinator.setRole(
++                    ExtensionActionListMediator.ROLE_UBO, /* limit= */ 1);
++            mBareLeftList = new ExtensionActionListRecyclerView(context);
++            mBareLeftCoordinator =
++                    new ExtensionActionListCoordinator(
++                            context,
++                            mBareLeftList,
++                            windowAndroid,
++                            task,
++                            profile,
++                            currentTabSupplier,
++                            mExtensionsToolbarBridge,
++                            rootView,
++                            contextMenuPopulatorFactory,
++                            selectionDropdownMenuDelegate,
++                            tabModelSelector,
++                            modalDialogManager,
++                            clearOmniboxFocus);
++            mBareLeftCoordinator.setRole(ExtensionActionListMediator.ROLE_OTHERS, /* limit= */ 2);
++        }
+         mToolbarModel = new PropertyModel.Builder(ExtensionsToolbarProperties.ALL_KEYS).build();
+         mMenuButtonChangeProcessor =
+                 PropertyModelChangeProcessor.create(
+@@ -590,6 +614,14 @@ public class ExtensionsToolbarCoordinatorImpl
+         return mActionListWidthConsumer;
+     }
+ 
++    private @Nullable ExtensionActionListRecyclerView mBareLeftList;
++    private @Nullable ExtensionActionListCoordinator mBareLeftCoordinator;
++
++    @Override
++    public @Nullable View getBareLeftActionList() {
++        return mBareLeftList;
++    }
++
+     private class PoppedOutActionWidthConsumer implements ToolbarWidthConsumer {
+         private boolean mHasSpaceToShow;
+ 

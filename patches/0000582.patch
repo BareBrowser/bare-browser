@@ -1,0 +1,131 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerView.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerView.java
+index e3af125ebd5..f2112bed3b3 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/player/BarePlayerView.java
+@@ -46,6 +46,7 @@ import android.widget.TextView;
+ import org.chromium.base.Log;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.browser.ui.actions.ActionHaptics;
+ import org.chromium.chrome.R;
+ import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
+ import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+@@ -170,6 +171,9 @@ final class BarePlayerView extends FrameLayout {
+     private double mDurationSeconds = -1;
+     private boolean mPaused = true;
+     private double mRate = 1;
++    /** Holding on the picture plays at 2x; the speed to go back to is kept here, apart from mRate. */
++    private boolean mHolding;
++    private double mRateBeforeHold = 1;
+ 
+     // Zoom: 1 is the whole picture; mFillScale covers the screen.
+     private double mScale = 1;
+@@ -614,7 +618,7 @@ final class BarePlayerView extends FrameLayout {
+                 scheduleHide();
+             }
+         }
+-        if (Math.abs(mRate - rate) > 0.001) {
++        if (!mHolding && Math.abs(mRate - rate) > 0.001) {
+             mRate = rate;
+             updateSpeedLabel();
+         }
+@@ -690,6 +694,7 @@ final class BarePlayerView extends FrameLayout {
+     }
+ 
+     private void setLocked(boolean locked) {
++        endHold();
+         mLocked = locked;
+         if (locked) {
+             showControls(false);
+@@ -734,6 +739,30 @@ final class BarePlayerView extends FrameLayout {
+         menu.show();
+     }
+ 
++    /** Holding a finger on the picture plays at 2x for as long as it stays down. */
++    private void startHold() {
++        if (mHolding || mLocked || mPaused || mClosing || mScaling) return;
++        // A live stream has no speed to change; at 2x or faster there is nothing to add.
++        if (mDurationSeconds < 0 || mRate >= 2 - 0.001) return;
++        if (mDrag != DRAG_NONE) return;
++        mHolding = true;
++        mRateBeforeHold = mRate;
++        mDelegate.onRate(2);
++        ActionHaptics.tick(this);
++        showBubble(rateLabel(2));
++        // The bubble stays up until the finger lifts.
++        mHandler.removeCallbacks(mHideBubble);
++    }
++
++    /** Back to the speed set before the hold. Safe to call when nothing is held. */
++    private void endHold() {
++        if (!mHolding) return;
++        mHolding = false;
++        mDelegate.onRate(mRateBeforeHold);
++        mHandler.removeCallbacks(mHideBubble);
++        mHandler.postDelayed(mHideBubble, 400);
++    }
++
+     private void updateSpeedLabel() {
+         mSpeed.setText(rateLabel(mRate));
+     }
+@@ -820,12 +849,14 @@ final class BarePlayerView extends FrameLayout {
+             return true;
+         }
+         if (event.getPointerCount() > 1 || mScaling) {
++            endHold();
+             handlePinch(event);
+             return true;
+         }
+         mGestures.onTouchEvent(event);
+         int action = event.getActionMasked();
+         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
++            endHold();
+             if (mDrag == DRAG_SEEK && action == MotionEvent.ACTION_UP) {
+                 mTime = mDragTargetTime;
+                 mDelegate.onSeekTo(mDragTargetTime);
+@@ -862,6 +893,11 @@ final class BarePlayerView extends FrameLayout {
+             return true;
+         }
+ 
++        @Override
++        public void onLongPress(MotionEvent e) {
++            startHold();
++        }
++
+         @Override
+         public boolean onSingleTapConfirmed(MotionEvent e) {
+             if (!mRevealed) return true;
+@@ -1135,6 +1171,7 @@ final class BarePlayerView extends FrameLayout {
+      * while the views are put back.
+      */
+     private void finishClose(float velocity) {
++        endHold();
+         mClosing = true;
+         mCloseArmed = false;
+         final float dx = mCloseDxNow;
+@@ -1349,6 +1386,7 @@ final class BarePlayerView extends FrameLayout {
+ 
+     @Override
+     protected void onDetachedFromWindow() {
++        endHold();
+         resetClose();
+         super.onDetachedFromWindow();
+     }
+@@ -1356,7 +1394,8 @@ final class BarePlayerView extends FrameLayout {
+     @Override
+     protected void onWindowVisibilityChanged(int visibility) {
+         super.onWindowVisibilityChanged(visibility);
+-        // The activity went away (home, another app): the browser is never left scaled.
++        // The activity went away (home, another app): the speed and the scale are put back.
++        if (visibility != VISIBLE) endHold();
+         if (visibility != VISIBLE && !mClosing) {
+             if (mDrag == DRAG_CLOSE) mDrag = DRAG_NONE;
+             resetClose();
+@@ -1368,6 +1407,7 @@ final class BarePlayerView extends FrameLayout {
+         super.onConfigurationChanged(newConfig);
+         // Picture in picture shows the video alone; the controls would not fit.
+         setVisibility(mActivity.isInPictureInPictureMode() ? INVISIBLE : VISIBLE);
++        endHold();
+         if (mDrag == DRAG_CLOSE) mDrag = DRAG_NONE;
+         resetClose();
+         mScale = 1;

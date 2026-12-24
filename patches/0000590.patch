@@ -1,0 +1,251 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+index 8ee0e8f4197..e21b5a8fc2c 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+@@ -96,6 +96,8 @@ public final class AdaptiveBarController
+     private final @Nullable Runnable mOpenSwitcher;
+     private final @Nullable Runnable mShowSwitcherNow;
+     private final @Nullable Runnable mHideSwitcher;
++    private final @Nullable Runnable mKeepSwitcher;
++    private @Nullable View mHub;
+     private final @Nullable Supplier<SwipeHandler> mSwipeSupplier;
+     private final AdaptiveRailView mRail;
+     private final AdaptiveStageView mStage;
+@@ -178,6 +180,7 @@ public final class AdaptiveBarController
+             TabModelSelector selector,
+             @Nullable Runnable openSwitcher,
+             @Nullable Runnable showSwitcherNow,
++            @Nullable Runnable keepSwitcher,
+             @Nullable Runnable hideSwitcher,
+             @Nullable Supplier<SwipeHandler> swipeSupplier) {
+         mContext = context;
+@@ -186,6 +189,7 @@ public final class AdaptiveBarController
+         mOpenSwitcher = openSwitcher;
+         mShowSwitcherNow = showSwitcherNow;
+         mHideSwitcher = hideSwitcher;
++        mKeepSwitcher = keepSwitcher;
+         mSwipeSupplier = swipeSupplier;
+         float dp = context.getResources().getDisplayMetrics().density;
+         mFirstPullPx = STEP_ONE_DP * dp;
+@@ -524,6 +528,12 @@ public final class AdaptiveBarController
+         if (mList != null && mList.isAttachedToWindow() && mList.isShown()) return mList;
+         if (!(mContext instanceof Activity)) return null;
+         View hub = findHub(((Activity) mContext).getWindow().getDecorView());
++        if (hub != null) {
++            // Unseen under the stage: TalkBack must not find it there.
++            mHub = hub;
++            hub.setImportantForAccessibility(
++                    View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
++        }
+         mList = hub == null ? null : findList(hub);
+         return mList;
+     }
+@@ -553,6 +563,8 @@ public final class AdaptiveBarController
+     }
+ 
+     private void showRealCards() {
++        if (mHub != null) mHub.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
++        mHub = null;
+         RecyclerView list = mList;
+         if (list == null) return;
+         for (int i = 0; i < list.getChildCount(); i++) list.getChildAt(i).setAlpha(1f);
+@@ -709,14 +721,19 @@ public final class AdaptiveBarController
+ 
+     private void pageCopied(Bitmap copy) {
+         mStage.setPageCopy(copy);
+-        // Covered now: the switcher can open underneath without being seen.
+-        mHandler.post(
+-                () -> {
+-                    if (!mStageActive || mClosing || mShowSwitcherNow == null) return;
+-                    mShowSwitcherNow.run();
+-                    mSwitcherShown = true;
+-                    mStage.keepLive();
+-                });
++        if (mStage.getProgress() >= 1f) mHandler.post(this::showSwitcher);
++    }
++
++    /**
++     * Opens the switcher unseen under the stage. Building its list takes a few frames with many
++     * tabs, so this waits for the first line, where the cards hold still.
++     */
++    private void showSwitcher() {
++        if (!mStageActive || mClosing || mSwitcherShown || mShowSwitcherNow == null) return;
++        if (!mStage.hasPageCopy()) return;
++        mShowSwitcherNow.run();
++        mSwitcherShown = true;
++        mStage.keepLive();
+     }
+ 
+     private static @Nullable SurfaceView liveSurface(View view) {
+@@ -762,6 +779,8 @@ public final class AdaptiveBarController
+ 
+     /** The cards are where the real ones are: the switcher takes over. */
+     private void handOver() {
++        showSwitcher();
++        if (mSwitcherShown && mKeepSwitcher != null) mKeepSwitcher.run();
+         mSwitcherShown = false;
+         showRealCards();
+         mList = null;
+@@ -857,6 +876,7 @@ public final class AdaptiveBarController
+ 
+     private void setProgress(float progress) {
+         mStage.setProgress(progress);
++        if (progress >= 0.999f && !mSwitcherShown) mHandler.post(this::showSwitcher);
+         TabModel model = mSelector.getCurrentModel();
+         int count = model == null ? 0 : model.getCount();
+         mRail.setExpansion(Math.max(0.001f, Math.min(1f, progress * 3f)));
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java
+index dc72bae0fbe..1078ffca24e 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java
+@@ -71,6 +71,10 @@ final class AdaptiveStageView extends View {
+     private float mCardWidth;
+     private float mCardHeight;
+     private long mLiveUntil;
++    // When the switcher's cards first showed up, to bring them in softly.
++    private long mCardsSince;
++    private float mAspect = 1.3f;
++    private static final float ARRIVE_MS = 160f;
+ 
+     AdaptiveStageView(Context context) {
+         super(context);
+@@ -88,6 +92,7 @@ final class AdaptiveStageView extends View {
+         mBarOnTop = barOnTop;
+         mBackdrop = backdrop;
+         mCardWidth = 0f;
++        mCardsSince = 0;
+         keepLive();
+     }
+ 
+@@ -172,7 +177,8 @@ final class AdaptiveStageView extends View {
+                 break;
+             }
+         }
+-        if (aspect == 0f) aspect = mCardHeight > 0 && mCardWidth > 0 ? mCardHeight / mCardWidth : 1.3f;
++        if (aspect == 0f) aspect = mAspect;
++        mAspect = aspect;
+         float width = getWidth() * 0.62f;
+         // Short windows: keep the card within the room between the bar and the far edge.
+         float room = (mBarOnTop ? getHeight() - mAnchorY : mAnchorY) * 0.7f;
+@@ -197,8 +203,11 @@ final class AdaptiveStageView extends View {
+         if (mPageCopy == null) return;
+         List<Card> cards = mHost.cards();
+         sizeCards(cards);
++        if (!cards.isEmpty() && mCardsSince == 0) {
++            mCardsSince = android.os.SystemClock.uptimeMillis();
++        }
+         // The backdrop goes near the end, so the switcher's own header and buttons come through.
+-        float reveal = smooth((p - 1.55f) / 0.45f);
++        float reveal = cards.isEmpty() ? 0f : smooth((p - 1.55f) / 0.45f);
+         mFill.setColor(mBackdrop);
+         mFill.setAlpha(Math.round(255 * (1f - reveal)));
+         canvas.drawRect(0, 0, getWidth(), getHeight(), mFill);
+@@ -215,7 +224,9 @@ final class AdaptiveStageView extends View {
+                     mix(getHeight(), list.bottom, t));
+         }
+         if (cards.isEmpty()) {
+-            if (p < 1f) drawPage(canvas, mPage, 0f, 1f);
++            // Before the switcher is there the page shrinks on its own.
++            thumbnailRect(Math.round(mPosition), mRect);
++            drawPageCard(canvas, null, Math.min(1f, p));
+         } else {
+             // The card being looked at last, so it lies over its neighbours.
+             int top = Math.round(clamp(mPosition, 0, cards.size() - 1));
+@@ -233,6 +244,7 @@ final class AdaptiveStageView extends View {
+         boolean far = Math.abs(d) > NEIGHBOURS;
+         boolean isPage = index == mBrowsedPage;
+         float alpha = far ? smooth((p - 1.25f) / 0.6f) : 1f;
++        if (!isPage) alpha *= arrived();
+         if (alpha <= 0f) return;
+         thumbnailRect(index, mRect);
+         View view = card.mView;
+@@ -276,8 +288,13 @@ final class AdaptiveStageView extends View {
+         canvas.restoreToCount(save);
+     }
+ 
++    private float arrived() {
++        float age = android.os.SystemClock.uptimeMillis() - mCardsSince;
++        return Math.min(1f, age / ARRIVE_MS);
++    }
++
+     /** The page shrinking into its card, or growing back out of it. */
+-    private void drawPageCard(Canvas canvas, Card card, float p) {
++    private void drawPageCard(Canvas canvas, @Nullable Card card, float p) {
+         float t = Math.max(0f, p);
+         float toLeft = mRect.left;
+         float toTop = mRect.top;
+@@ -289,14 +306,14 @@ final class AdaptiveStageView extends View {
+                 mix(mPage.right, toRight, t),
+                 mix(mPage.bottom, toBottom, t));
+         float radius = 16f * mDp * t;
+-        View view = card.mView;
++        View view = card == null ? null : card.mView;
+         float picture = 0f;
+         mPictureRect.set(mRect);
+         if (view != null && view.getWidth() > 0 && !card.mPicture.isEmpty()) {
+             float scale = mRect.width() / view.getWidth();
+             mClip.reset();
+             mClip.addRoundRect(mRect, radius, radius, Path.Direction.CW);
+-            int save = canvas.save();
++            int save = canvas.saveLayerAlpha(mRect, Math.round(255 * arrived()));
+             canvas.clipPath(mClip);
+             canvas.translate(mRect.left, mRect.top);
+             canvas.scale(scale, scale);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/hub/HubLayout.java b/chrome/android/java/src/org/chromium/chrome/browser/hub/HubLayout.java
+index 8ce45d80b3f..f1d11fcbdef 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/hub/HubLayout.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/hub/HubLayout.java
+@@ -503,6 +503,22 @@ public class HubLayout extends Layout implements HubLayoutController, AppHeaderO
+         }
+     }
+ 
++    // Bare: set for the one opening the Adaptive bar does under its stage.
++    private static boolean sBareKeepPage;
++
++    /**
++     * Bare: the next opening without animation leaves the page shown, so it gets no visibility
++     * change and its media plays on while the switcher waits unseen.
++     */
++    public static void keepPageForNextShow() {
++        sBareKeepPage = true;
++    }
++
++    /** Bare: the unseen switcher is now the one on screen, so the page is hidden as usual. */
++    public void hidePageNow() {
++        hideCurrentTab();
++    }
++
+     /**
+      * Bare: ends the leaving animation at once. The Adaptive bar puts away a switcher nobody has
+      * seen, and it has to be gone before Android saves what was on screen.
+@@ -822,7 +838,8 @@ public class HubLayout extends Layout implements HubLayoutController, AppHeaderO
+     private void forceShowLayout() {
+         queueAnimation();
+         forceAnimationToFinish();
+-        hideCurrentTab();
++        if (!sBareKeepPage) hideCurrentTab();
++        sBareKeepPage = false;
+         maybeUpdateLayout();
+     }
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+index 42563764754..a4eb578422c 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+@@ -3332,9 +3332,16 @@ public class ToolbarManager
+                         openSwitcher,
+                         () -> {
+                             if (mLayoutManager != null) {
++                                HubLayout.keepPageForNextShow();
+                                 mLayoutManager.showLayout(LayoutType.HUB, false);
+                             }
+                         },
++                        () -> {
++                            if (mLayoutManager != null
++                                    && mLayoutManager.getActiveLayout() instanceof HubLayout hub) {
++                                hub.hidePageNow();
++                            }
++                        },
+                         () -> {
+                             if (mLayoutManager != null) {
+                                 Layout shown = mLayoutManager.getActiveLayout();

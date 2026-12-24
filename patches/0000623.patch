@@ -1,0 +1,667 @@
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 141f3569ea5..8f62c4cf53b 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -338,6 +338,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java",
+   "java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java",
+   "java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java",
++  "java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveUndoPill.java",
+   "java/src/org/chromium/chrome/browser/bare/BareGoldenGateView.java",
+   "java/src/org/chromium/chrome/browser/bare/BareQuickStart.java",
+   "java/src/org/chromium/chrome/browser/bare/BareUboPanel.java",
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+index b3a47dff75a..2d16bbe1a57 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+@@ -24,6 +24,7 @@ import android.view.Gravity;
+ import android.view.MotionEvent;
+ import android.view.PixelCopy;
+ import android.view.View;
++import android.view.accessibility.AccessibilityManager;
+ import android.view.ViewConfiguration;
+ import android.view.ViewGroup;
+ import android.view.animation.DecelerateInterpolator;
+@@ -39,7 +40,6 @@ import androidx.recyclerview.widget.RecyclerView;
+ 
+ import org.chromium.base.ActivityState;
+ import org.chromium.base.ApplicationStatus;
+-import org.chromium.base.supplier.ObservableSuppliers;
+ import org.chromium.chrome.R;
+ import org.chromium.chrome.browser.hub.HubContainerView;
+ import org.chromium.chrome.browser.tab.Tab;
+@@ -48,6 +48,7 @@ import org.chromium.chrome.browser.tabmodel.TabModel;
+ import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+ import org.chromium.chrome.browser.tabmodel.TabModelSelectorTabModelObserver;
+ import org.chromium.chrome.browser.tab_ui.TabContentManager;
++import org.chromium.chrome.browser.tab_ui.undo_tab_close_snackbar.UndoBarController;
+ import org.chromium.chrome.browser.tabmodel.TabModelUtils;
+ import org.chromium.chrome.browser.tasks.tab_management.TabProperties;
+ import org.chromium.chrome.browser.toolbar.BareAdaptiveHostname;
+@@ -58,7 +59,6 @@ import org.chromium.chrome.browser.toolbar.top.ToolbarControlContainer;
+ import org.chromium.chrome.browser.toolbar.top.ToolbarPhone;
+ import org.chromium.chrome.browser.ui.actions.ActionHaptics;
+ import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
+-import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager.ParentOverrideSlot;
+ import org.chromium.components.browser_ui.styles.SemanticColorUtils;
+ import org.chromium.components.browser_ui.widget.RiseSheet;
+ import org.chromium.components.browser_ui.widget.gesture.SwipeGestureListener.ScrollDirection;
+@@ -73,6 +73,7 @@ import org.chromium.url.GURL;
+ 
+ import java.util.ArrayList;
+ import java.util.List;
++import java.util.Set;
+ import java.util.function.Supplier;
+ 
+ /**
+@@ -140,9 +141,16 @@ public final class AdaptiveBarController
+     // Set once the tab the toolbar picture was taken for has been closed.
+     private boolean mBarStale;
+     private boolean mClosingByCross;
++    // Tabs closed from the thumbnails that Undo can still bring back, oldest first.
++    private final List<Integer> mUndoIds = new ArrayList<>();
++    private @Nullable AdaptiveUndoPill mUndoPill;
++    private int mUndoCurrent = Tab.INVALID_TAB_ID;
++    private boolean mUndoing;
++    private boolean mKeepUndo;
++    private final Runnable mUndoTimeout = this::finishUndo;
++    private int mUndoAnchorY;
+     private boolean mStageIncognito;
+     // Holds the undo message over the thumbnails, above the stage that hides the switcher's own.
+-    private @Nullable FrameLayout mMessages;
+     private @Nullable ValueAnimator mSettle;
+     private @Nullable ValueAnimator mSlide;
+     private @Nullable RecyclerView mList;
+@@ -241,6 +249,8 @@ public final class AdaptiveBarController
+                 new TabModelSelectorTabModelObserver(selector) {
+                     @Override
+                     public void didSelectTab(Tab tab, int type, int lastId) {
++                        // A page opened from the switcher: the closes are final.
++                        if (!mStageActive && !mUndoing) finishUndo();
+                         if (mTickOnSelect) {
+                             mTickOnSelect = false;
+                             ActionHaptics.tick(mContainer);
+@@ -250,6 +260,7 @@ public final class AdaptiveBarController
+                     @Override
+                     public void didAddTab(
+                             Tab tab, int type, int creationState, boolean markedForSelection) {
++                        if (!mStageActive) finishUndo();
+                         // Something else opened a tab: give way to it.
+                         if (mStageActive && !mSelecting) resetForWindowChange();
+                     }
+@@ -265,7 +276,15 @@ public final class AdaptiveBarController
+                     @Override
+                     public void tabClosureUndone(Tab tab) {
+                         int id = tab.getId();
+-                        if (mStageActive && !mClosing) mHandler.post(() -> showRestored(id));
++                        forgetUndo(id);
++                        if (mStageActive && !mClosing && !mUndoing) {
++                            mHandler.post(() -> showRestored(id, /* grow= */ false));
++                        }
++                    }
++
++                    @Override
++                    public void tabClosureCommitted(Tab tab) {
++                        forgetUndo(tab.getId());
+                     }
+                 };
+         if (context instanceof ComponentActivity) {
+@@ -340,6 +359,7 @@ public final class AdaptiveBarController
+ 
+     public void destroy() {
+         resetStage();
++        finishUndo();
+         mDestroyed = true;
+         endPageSwipe();
+         if (mLastMove != null) mLastMove.recycle();
+@@ -760,6 +780,8 @@ public final class AdaptiveBarController
+                 top ? barBottom : barTop,
+                 top,
+                 BareBarColor.isSet() ? BareBarColor.get() : 0xFF888888);
++        mUndoAnchorY = top ? barBottom : barTop;
++        mStage.setClearance(model.isIncognito() ? 0 : undoPill().slotHeight() + 4 * density());
+         mStage.setProgress(0f);
+         mStage.setPosition(model.index());
+         mStage.setPageCard(model.index());
+@@ -1036,7 +1058,7 @@ public final class AdaptiveBarController
+ 
+     private void removeStage() {
+         mCopyToken++;
+-        hideMessages();
++        if (!mKeepUndo) finishUndo();
+         ViewGroup parent = (ViewGroup) mStage.getParent();
+         if (parent != null) parent.removeView(mStage);
+         ViewGroup railParent = (ViewGroup) mRail.getParent();
+@@ -1252,8 +1274,10 @@ public final class AdaptiveBarController
+         boolean wasCurrent = index == currentCard(cards);
+         boolean incognito = mSelector.getCurrentModel().isIncognito();
+         ActionHaptics.tick(mContainer);
+-        showMessages();
++        int tabId = cards.get(index).mTabId;
+         mClosingByCross = true;
++        // Always our own Undo, whatever the snackbar setting; private tabs have none.
++        if (!incognito) UndoBarController.setBareTaker(this::takeUndo);
+         boolean closed =
+                 mStage.closeCard(
+                         index,
+@@ -1263,12 +1287,20 @@ public final class AdaptiveBarController
+                             if (mBarStale) showCurrentPage();
+                         });
+         mClosingByCross = false;
++        UndoBarController.setBareTaker(null);
++        if (!mUndoIds.isEmpty()) {
++            if (wasCurrent && mUndoCurrent == Tab.INVALID_TAB_ID) mUndoCurrent = tabId;
++            offerUndo();
++        }
+         if (!closed) return;
+         TabModel model = mSelector.getCurrentModel();
+         if (model.getCount() == 0 || model.isIncognito() != incognito) {
+             // The last one: go where the switcher goes.
+             mStage.finishClosing();
++            mKeepUndo = true;
+             handOver();
++            mKeepUndo = false;
++            if (mUndoPill != null) mUndoPill.bringToFront();
+             return;
+         }
+         cards = cards();
+@@ -1283,51 +1315,110 @@ public final class AdaptiveBarController
+         if (!cards.isEmpty()) mStage.setPageCard(currentCard(cards));
+     }
+ 
+-    /**
+-     * Shows the message that follows a close, with its Undo, over the thumbnails. Whether there is
+-     * one at all is the user's setting, as in the switcher.
+-     */
+-    private void showMessages() {
+-        SnackbarManager snackbars = snackbarManager();
+-        if (mMessages != null || snackbars == null) return;
+-        ViewGroup content = (ViewGroup) mStage.getParent();
+-        if (content == null) return;
+-        mMessages = new FrameLayout(mContext);
+-        content.addView(
+-                mMessages,
+-                new FrameLayout.LayoutParams(
+-                        FrameLayout.LayoutParams.MATCH_PARENT,
+-                        mStage.roomForMessages(),
+-                        Gravity.TOP));
+-        snackbars.pushParentViewOverride(
+-                ParentOverrideSlot.ONE_OFF, mMessages, ObservableSuppliers.alwaysZero());
++    private AdaptiveUndoPill undoPill() {
++        if (mUndoPill == null) {
++            mUndoPill = new AdaptiveUndoPill(mContext, this::undoCloses, this::finishUndo);
++        }
++        return mUndoPill;
++    }
++
++    private float density() {
++        return mContext.getResources().getDisplayMetrics().density;
++    }
++
++    /** The switcher's undo bar hands the close over to us. */
++    private boolean takeUndo(Set<Integer> tabIds) {
++        mUndoIds.addAll(tabIds);
++        return true;
++    }
++
++    /** Shows the pill, or counts one more on it, and starts its time again. */
++    private void offerUndo() {
++        ViewGroup content =
++                mContext instanceof Activity activity
++                        ? activity.findViewById(android.R.id.content)
++                        : null;
++        if (content == null) {
++            finishUndo();
++            return;
++        }
++        AdaptiveUndoPill pill = undoPill();
++        pill.setCount(mUndoIds.size());
++        pill.show(content, mUndoAnchorY, ToolbarPositionController.isToolbarSetToTop());
++        int time = SnackbarManager.DEFAULT_SNACKBAR_DURATION_MS;
++        AccessibilityManager access =
++                (AccessibilityManager) mContext.getSystemService(Context.ACCESSIBILITY_SERVICE);
++        time =
++                access.getRecommendedTimeoutMillis(
++                        time,
++                        AccessibilityManager.FLAG_CONTENT_TEXT
++                                | AccessibilityManager.FLAG_CONTENT_CONTROLS);
++        mHandler.removeCallbacks(mUndoTimeout);
++        mHandler.postDelayed(mUndoTimeout, time);
++    }
++
++    /** Brings back everything the pill counts. */
++    private void undoCloses() {
++        if (mUndoIds.isEmpty()) return;
++        List<Integer> ids = new ArrayList<>(mUndoIds);
++        int current = mUndoCurrent;
++        clearUndo();
++        ActionHaptics.tick(mContainer);
++        TabModel model = mSelector.getModel(false);
++        mUndoing = true;
++        if (mStageActive) mStage.finishClosing();
++        for (int i = ids.size() - 1; i >= 0; i--) {
++            if (model.isClosurePending(ids.get(i))) model.cancelTabClosure(ids.get(i));
++        }
++        if (current != Tab.INVALID_TAB_ID) {
++            int index = TabModelUtils.getTabIndexById(model, current);
++            if (index >= 0) TabModelUtils.setIndex(model, index);
++        }
++        mUndoing = false;
++        if (!mStageActive) return;
++        int shown = current != Tab.INVALID_TAB_ID ? current : ids.get(ids.size() - 1);
++        boolean grow = ids.size() == 1;
++        mHandler.post(() -> showRestored(shown, grow));
++    }
++
++    /** The pill goes and the closes are final. */
++    private void finishUndo() {
++        if (mUndoIds.isEmpty()) return;
++        List<Integer> ids = new ArrayList<>(mUndoIds);
++        clearUndo();
++        TabModel model = mSelector.getModel(false);
++        for (int id : ids) {
++            if (model.isClosurePending(id)) model.commitTabClosure(id);
++        }
+     }
+ 
+-    /** Gives the message back to whatever is on screen next. */
+-    private void hideMessages() {
+-        SnackbarManager snackbars = snackbarManager();
+-        if (mMessages == null || snackbars == null) return;
+-        snackbars.popParentViewOverride(ParentOverrideSlot.ONE_OFF);
+-        ViewGroup parent = (ViewGroup) mMessages.getParent();
+-        if (parent != null) parent.removeView(mMessages);
+-        mMessages = null;
++    private void forgetUndo(int tabId) {
++        if (!mUndoIds.remove(Integer.valueOf(tabId))) return;
++        if (mUndoIds.isEmpty()) {
++            clearUndo();
++        } else {
++            undoPill().setCount(mUndoIds.size());
++        }
+     }
+ 
+-    private @Nullable SnackbarManager snackbarManager() {
+-        return mContext instanceof SnackbarManager.SnackbarManageable manageable
+-                ? manageable.getSnackbarManager()
+-                : null;
++    private void clearUndo() {
++        mUndoIds.clear();
++        mUndoCurrent = Tab.INVALID_TAB_ID;
++        mHandler.removeCallbacks(mUndoTimeout);
++        if (mUndoPill != null) mUndoPill.hide();
+     }
+ 
+     /** Undo brought a tab back: its card returns, in the middle. */
+-    private void showRestored(int tabId) {
++    private void showRestored(int tabId, boolean grow) {
+         if (!mStageActive || mClosing) return;
+         mStage.finishClosing();
+         List<AdaptiveStageView.Card> cards = cards();
+         setChips(cards);
+         for (int i = 0; i < cards.size(); i++) {
+             if (cards.get(i).mTabId != tabId) continue;
++            int from = Math.round(mStage.getPosition());
+             setPosition(i);
++            if (grow) mStage.restoreCard(i, tabId, from, mRail::setShift);
+             mStage.setPageCard(currentCard(cards));
+             break;
+         }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java
+index 75795fa459f..425ed437ddb 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java
+@@ -121,6 +121,11 @@ final class AdaptiveStageView extends View {
+     private float mShiftBefore;
+     private float mShiftAfter;
+     private float mGap;
++    // The card an Undo is growing back, or -1; and the pictures of the cards that were closed.
++    private int mGrowing = -1;
++    private final Map<Integer, Bitmap> mGone = new HashMap<>();
++    // Between the thumbnails and the bar.
++    private float mClearance;
+ 
+     AdaptiveStageView(Context context) {
+         super(context);
+@@ -230,6 +235,8 @@ final class AdaptiveStageView extends View {
+         mBackdrop = backdrop;
+         mCardWidth = 0f;
+         mCardsSince = 0;
++        mClearance = 14f * mDp;
++        mGone.clear();
+         keepLive();
+     }
+ 
+@@ -304,12 +311,6 @@ final class AdaptiveStageView extends View {
+         invalidate();
+     }
+ 
+-    /** How far down the space left of the thumbnails reaches: above them, or the whole height. */
+-    int roomForMessages() {
+-        float margin = 14f * mDp;
+-        return Math.round(mBarOnTop ? getHeight() - margin : mAnchorY - margin - mCardHeight);
+-    }
+-
+     /** Distance between the middles of two neighbouring thumbnails. */
+     float step() {
+         return mCardWidth + 14f * mDp;
+@@ -371,6 +372,7 @@ final class AdaptiveStageView extends View {
+         }
+         thumbnailRect(index, mGhostRect);
+         mGhost = mStills.get(cards.get(index).mTabId);
++        if (mGhost != null) mGone.put(cards.get(index).mTabId, mGhost);
+         int count = cards.size();
+         int from = Math.round(mPosition);
+         close.run();
+@@ -386,6 +388,37 @@ final class AdaptiveStageView extends View {
+         mShiftBefore = to - from;
+         mShiftAfter = 1 + to - from;
+         mPosition = to;
++        animateGap(gap, done);
++        return true;
++    }
++
++    /**
++     * The close run backwards, for the card at {@code index} that an Undo brought back while the
++     * thumbnail at {@code from} was in the middle. The others make room as it grows.
++     */
++    void restoreCard(int index, int tabId, int from, Gap gap) {
++        finishClosing();
++        Bitmap gone = mGone.remove(tabId);
++        mPosition = index;
++        if (gone == null) return;
++        thumbnailRect(index, mGhostRect);
++        mGhost = gone;
++        mGrowing = index;
++        mGapAt = index;
++        mShiftBefore = index - from;
++        mShiftAfter = index - from - 1;
++        animateGap(gap, () -> {});
++    }
++
++    /** Makes room below the thumbnails for the Undo, before they are first drawn. */
++    void setClearance(float px) {
++        mClearance = Math.max(14f * mDp, px);
++        keepLive();
++    }
++
++    private void animateGap(Gap gap, Runnable done) {
++        mGap = 1f;
++        gap.shift(mGapAt, mShiftBefore, mShiftAfter);
+         ValueAnimator a = ValueAnimator.ofFloat(1f, 0f);
+         a.setDuration(CLOSE_MS);
+         a.setInterpolator(new DecelerateInterpolator(1.6f));
+@@ -402,6 +435,7 @@ final class AdaptiveStageView extends View {
+                         mClosingCard = null;
+                         mGap = 0f;
+                         mGhost = null;
++                        mGrowing = -1;
+                         mStills.clear();
+                         gap.shift(0, 0f, 0f);
+                         keepLive();
+@@ -411,7 +445,6 @@ final class AdaptiveStageView extends View {
+                 });
+         mClosingCard = a;
+         a.start();
+-        return true;
+     }
+ 
+     /** Jumps a close still running to its end. */
+@@ -460,8 +493,7 @@ final class AdaptiveStageView extends View {
+         float shift = mGap * (index < mGapAt ? mShiftBefore : mShiftAfter);
+         float d = clamp(index - mPosition + shift, -NEIGHBOURS, NEIGHBOURS);
+         float left = getWidth() / 2f - mCardWidth / 2f + d * step();
+-        float margin = 14f * mDp;
+-        float top = mBarOnTop ? mAnchorY + margin : mAnchorY - margin - mCardHeight;
++        float top = mBarOnTop ? mAnchorY + mClearance : mAnchorY - mClearance - mCardHeight;
+         out.set(left, top, left + mCardWidth, top + mCardHeight);
+     }
+ 
+@@ -519,7 +551,7 @@ final class AdaptiveStageView extends View {
+         boolean isPage = index == mBrowsedPage;
+         float alpha = far ? smooth((p - 1.25f) / 0.6f) : 1f;
+         if (!isPage) alpha *= arrived();
+-        if (alpha <= 0f) return;
++        if (alpha <= 0f || index == mGrowing) return;
+         thumbnailRect(index, mRect);
+         View view = card.mView;
+         if (p > 1f) {
+@@ -580,11 +612,12 @@ final class AdaptiveStageView extends View {
+ 
+     private void drawGhost(Canvas canvas) {
+         Bitmap ghost = mGhost;
+-        if (ghost == null || mGap <= 0f) return;
+-        float inset = (1f - mGap) * 0.2f;
++        float there = mGrowing >= 0 ? 1f - mGap : mGap;
++        if (ghost == null || there <= 0f) return;
++        float inset = (1f - there) * 0.2f;
+         mRect.set(mGhostRect);
+         mRect.inset(mRect.width() * inset, mRect.height() * inset);
+-        mBitmap.setAlpha(Math.round(255 * mGap));
++        mBitmap.setAlpha(Math.round(255 * there));
+         canvas.drawBitmap(ghost, null, mRect, mBitmap);
+     }
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveUndoPill.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveUndoPill.java
+new file mode 100644
+index 00000000000..eb564b1d4b9
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveUndoPill.java
+@@ -0,0 +1,164 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.bare.adaptive;
++
++import android.annotation.SuppressLint;
++import android.content.Context;
++import android.content.res.Configuration;
++import android.graphics.drawable.GradientDrawable;
++import android.text.TextUtils;
++import android.view.Gravity;
++import android.view.MotionEvent;
++import android.view.ViewConfiguration;
++import android.view.ViewGroup;
++import android.widget.FrameLayout;
++import android.widget.LinearLayout;
++import android.widget.TextView;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.chrome.R;
++import org.chromium.components.browser_ui.styles.SemanticColorUtils;
++
++/**
++ * The Undo that follows a close from the thumbnails: a pill in the bar's colours that rises from
++ * behind the address bar. This view is the slot it moves in, which ends at the bar's inner edge.
++ */
++@NullMarked
++@SuppressLint("ViewConstructor")
++final class AdaptiveUndoPill extends FrameLayout {
++    private static final long MOVE_MS = 220;
++
++    private final LinearLayout mPill;
++    private final TextView mText;
++    private final Runnable mDismiss;
++    private final float mDp;
++    private final int mSlop;
++    private boolean mBarOnTop;
++    private boolean mLeaving;
++    private float mDownY;
++
++    AdaptiveUndoPill(Context context, Runnable undo, Runnable dismiss) {
++        super(context);
++        mDismiss = dismiss;
++        mDp = context.getResources().getDisplayMetrics().density;
++        mSlop = ViewConfiguration.get(context).getScaledTouchSlop();
++        boolean night =
++                (context.getResources().getConfiguration().uiMode
++                                & Configuration.UI_MODE_NIGHT_MASK)
++                        == Configuration.UI_MODE_NIGHT_YES;
++        mPill = new LinearLayout(context);
++        mPill.setGravity(Gravity.CENTER_VERTICAL);
++        mPill.setMinimumHeight(dp(48));
++        mPill.setClickable(true);
++        GradientDrawable back = new GradientDrawable();
++        back.setColor(night ? 0xFF3A3B42 : 0xFFFFFFFF);
++        back.setCornerRadius(100 * mDp);
++        mPill.setBackground(back);
++        mText = new TextView(context);
++        mText.setTextSize(14);
++        mText.setTextColor(night ? 0xFFEDEDF0 : 0xFF1B1B1F);
++        mText.setMaxLines(1);
++        mText.setEllipsize(TextUtils.TruncateAt.END);
++        mText.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
++        mText.setPaddingRelative(dp(20), dp(8), dp(8), dp(8));
++        mPill.addView(mText, new LinearLayout.LayoutParams(wrap(), wrap()));
++        TextView button = new TextView(context);
++        button.setText(R.string.undo);
++        button.setTextSize(14);
++        button.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
++        button.setTextColor(SemanticColorUtils.getDefaultTextColorLink(context));
++        button.setGravity(Gravity.CENTER);
++        button.setMinWidth(dp(64));
++        button.setMinHeight(dp(48));
++        button.setPaddingRelative(dp(12), dp(8), dp(20), dp(8));
++        button.setOnClickListener(v -> undo.run());
++        mPill.addView(button, new LinearLayout.LayoutParams(wrap(), wrap()));
++        FrameLayout.LayoutParams params =
++                new FrameLayout.LayoutParams(wrap(), wrap(), Gravity.CENTER);
++        params.leftMargin = dp(16);
++        params.rightMargin = dp(16);
++        addView(mPill, params);
++    }
++
++    private int dp(int value) {
++        return Math.round(value * mDp);
++    }
++
++    private static int wrap() {
++        return ViewGroup.LayoutParams.WRAP_CONTENT;
++    }
++
++    /** How tall the slot is, with the current font size. */
++    int slotHeight() {
++        mPill.measure(MeasureSpec.UNSPECIFIED, MeasureSpec.UNSPECIFIED);
++        return Math.max(dp(48), mPill.getMeasuredHeight()) + dp(8);
++    }
++
++    void setCount(int count) {
++        mText.setText(
++                count == 1
++                        ? getContext().getString(R.string.bare_adaptive_tab_closed)
++                        : getContext()
++                                .getString(
++                                        R.string.undo_bar_close_all_message,
++                                        String.valueOf(count)));
++    }
++
++    /** {@code anchorY} is the bar's inner edge in {@code content}. */
++    void show(ViewGroup content, int anchorY, boolean barOnTop) {
++        mBarOnTop = barOnTop;
++        boolean arriving = getParent() == null || mLeaving;
++        mLeaving = false;
++        if (getParent() == null) {
++            int height = slotHeight();
++            FrameLayout.LayoutParams params =
++                    new FrameLayout.LayoutParams(
++                            ViewGroup.LayoutParams.MATCH_PARENT, height, Gravity.TOP);
++            params.topMargin = barOnTop ? anchorY : anchorY - height;
++            content.addView(this, params);
++            mPill.setTranslationY(hidden(height));
++        }
++        bringToFront();
++        if (arriving) mPill.animate().translationY(0f).setDuration(MOVE_MS).withEndAction(null);
++    }
++
++    void hide() {
++        if (getParent() == null || mLeaving) return;
++        mLeaving = true;
++        mPill.animate()
++                .translationY(hidden(getHeight()))
++                .setDuration(MOVE_MS)
++                .withEndAction(this::remove);
++    }
++
++    private void remove() {
++        if (mLeaving && getParent() instanceof ViewGroup parent) parent.removeView(this);
++        mLeaving = false;
++    }
++
++    private float hidden(int height) {
++        return mBarOnTop ? -height : height;
++    }
++
++    // A swipe down on the pill puts it away.
++    @Override
++    public boolean onInterceptTouchEvent(MotionEvent event) {
++        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) mDownY = event.getRawY();
++        return event.getActionMasked() == MotionEvent.ACTION_MOVE
++                && event.getRawY() - mDownY > mSlop;
++    }
++
++    @Override
++    @SuppressLint("ClickableViewAccessibility")
++    public boolean onTouchEvent(MotionEvent event) {
++        if (event.getActionMasked() == MotionEvent.ACTION_UP
++                && event.getRawY() - mDownY > mSlop) {
++            mDismiss.run();
++        }
++        // Only a touch that began on the pill is ours; the rest of the slot lets them through.
++        return event.getActionMasked() != MotionEvent.ACTION_DOWN
++                || (event.getX() >= mPill.getLeft() && event.getX() <= mPill.getRight());
++    }
++}
+diff --git a/chrome/browser/tab_ui/android/java/src/org/chromium/chrome/browser/tab_ui/undo_tab_close_snackbar/UndoBarController.java b/chrome/browser/tab_ui/android/java/src/org/chromium/chrome/browser/tab_ui/undo_tab_close_snackbar/UndoBarController.java
+index 240876180fa..34b47723018 100644
+--- a/chrome/browser/tab_ui/android/java/src/org/chromium/chrome/browser/tab_ui/undo_tab_close_snackbar/UndoBarController.java
++++ b/chrome/browser/tab_ui/android/java/src/org/chromium/chrome/browser/tab_ui/undo_tab_close_snackbar/UndoBarController.java
+@@ -35,6 +35,7 @@ import java.util.ListIterator;
+ import java.util.Map;
+ import java.util.Map.Entry;
+ import java.util.Set;
++import java.util.function.Predicate;
+ 
+ /**
+  * A controller that listens to and visually represents cancelable tab closures. This is an abstract
+@@ -70,6 +71,14 @@ public abstract class UndoBarController
+         }
+     }
+ 
++    // Bare: whoever closed the tabs may offer its own undo instead of the snackbar.
++    private static @Nullable Predicate<Set<Integer>> sBareTaker;
++
++    /** Bare: set for the length of one close; {@code null} afterwards. */
++    public static void setBareTaker(@Nullable Predicate<Set<Integer>> taker) {
++        sBareTaker = taker;
++    }
++
+     private final TokenHolder mThrottle = new TokenHolder(this::maybeProcessEvents);
+     protected final TabModelSelector mTabModelSelector;
+     protected final SnackbarManager.SnackbarManageable mSnackbarManageable;
+@@ -193,6 +202,11 @@ public abstract class UndoBarController
+      * @param snapshot The immutable snapshot of the closed tabs and groups.
+      */
+     protected void queueUndoBar(UndoClosureSnapshot snapshot) {
++        if (sBareTaker != null && !snapshot.tabs.isEmpty()) {
++            Set<Integer> ids = new LinkedHashSet<>();
++            for (ClosedTab tab : snapshot.tabs) ids.add(tab.id);
++            if (sBareTaker.test(ids)) return;
++        }
+         mEventQueue.add(new UndoBarEntry(snapshot));
+         maybeProcessEvents();
+     }
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 2e28df87ba0..6afad5dc595 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -4935,6 +4935,9 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_BARE_ADAPTIVE_ACTION_ALL_TABS" desc="Screen reader action on the Adaptive address bar: open the full list of tabs. [CHAR_LIMIT=40]">
+         Show all tabs
+       </message>
++      <message name="IDS_BARE_ADAPTIVE_TAB_CLOSED" desc="Short message beside Undo after one tab was closed from the thumbnails of the Adaptive address bar. [CHAR_LIMIT=30]">
++        Tab closed
++      </message>
+       <message name="IDS_BARE_INCOGNITO_BIOMETRIC_ONLY_TITLE" desc="Incognito lock option: unlock with fingerprint or face only. [CHAR_LIMIT=48]">
+         Unlock with fingerprint or face only
+       </message>

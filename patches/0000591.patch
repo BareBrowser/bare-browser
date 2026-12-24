@@ -1,0 +1,111 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+index e21b5a8fc2c..bbdf8f6452c 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+@@ -390,6 +390,17 @@ public final class AdaptiveBarController
+         return onTouch(event);
+     }
+ 
++    @Override
++    public List<View> viewsOverCards() {
++        List<View> views = new ArrayList<>();
++        if (mHub == null) return views;
++        View header = mHub.findViewWithTag("bare_hub_header");
++        if (header != null) views.add(header);
++        View square = mHub.findViewWithTag("bare_new_tab_square");
++        if (square != null) views.add(square);
++        return views;
++    }
++
+     @Override
+     public RectF listBounds() {
+         RectF bounds = new RectF();
+@@ -404,6 +415,13 @@ public final class AdaptiveBarController
+                 mTemp[1] - stageY,
+                 mTemp[0] - stageX + list.getWidth(),
+                 mTemp[1] - stageY + list.getHeight());
++        View header = mHub == null ? null : mHub.findViewWithTag("bare_hub_header");
++        if (header != null && header.isShown()) {
++            // The list runs on under the header and the hairline below it.
++            header.getLocationOnScreen(mTemp);
++            float line = mContext.getResources().getDisplayMetrics().density;
++            bounds.top = Math.max(bounds.top, mTemp[1] - stageY + header.getHeight() + line);
++        }
+         return bounds;
+     }
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java
+index 1078ffca24e..4756bee73ed 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java
+@@ -31,6 +31,9 @@ final class AdaptiveStageView extends View {
+         /** The switcher's cards in order, as they are laid out right now. */
+         List<Card> cards();
+ 
++        /** The switcher's own views that lie over its cards: the header and the new tab square. */
++        List<View> viewsOverCards();
++
+         /** Where the switcher's list shows its cards, or an empty rect while it has none. */
+         RectF listBounds();
+     }
+@@ -59,6 +62,7 @@ final class AdaptiveStageView extends View {
+     private final RectF mPictureRect = new RectF();
+     private final Rect mSrc = new Rect();
+     private final RectF mPage = new RectF();
++    private final int[] mAt = new int[2];
+     private final float mDp;
+     private @Nullable Host mHost;
+     private @Nullable Bitmap mPageCopy;
+@@ -236,6 +240,8 @@ final class AdaptiveStageView extends View {
+             drawCard(canvas, cards.get(top), top, p);
+         }
+         canvas.restoreToCount(unclipped);
++        // The real cards pass under the header and the square, so these go back on top.
++        if (reveal > 0f) drawOver(canvas, mHost.viewsOverCards(), reveal);
+         if (android.os.SystemClock.uptimeMillis() < mLiveUntil) postInvalidateDelayed(32);
+     }
+ 
+@@ -288,6 +294,23 @@ final class AdaptiveStageView extends View {
+         canvas.restoreToCount(save);
+     }
+ 
++    private void drawOver(Canvas canvas, List<View> views, float alpha) {
++        getLocationOnScreen(mAt);
++        int stageX = mAt[0];
++        int stageY = mAt[1];
++        for (View view : views) {
++            if (!view.isShown() || view.getWidth() == 0) continue;
++            view.getLocationOnScreen(mAt);
++            float left = mAt[0] - stageX;
++            float top = mAt[1] - stageY;
++            mRect.set(left, top, left + view.getWidth(), top + view.getHeight());
++            int save = canvas.saveLayerAlpha(mRect, Math.round(255 * alpha));
++            canvas.translate(left, top);
++            view.draw(canvas);
++            canvas.restoreToCount(save);
++        }
++    }
++
+     private float arrived() {
+         float age = android.os.SystemClock.uptimeMillis() - mCardsSince;
+         return Math.min(1f, age / ARRIVE_MS);
+diff --git a/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubToolbarCoordinator.java b/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubToolbarCoordinator.java
+index d17c05877ee..eaa06f69c69 100644
+--- a/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubToolbarCoordinator.java
++++ b/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubToolbarCoordinator.java
+@@ -116,6 +116,7 @@ public class HubToolbarCoordinator {
+         }
+ 
+         mIsAnimatingSupplier.addSyncObserver(mIsAnimatingObserver);
++        hubToolbarView.setTag("bare_hub_header");
+         addBareNewTabSquare(activity, hubToolbarView, hubActionButton);
+     }
+ 
+@@ -145,6 +146,7 @@ public class HubToolbarCoordinator {
+                         org.chromium.components.browser_ui.styles.SemanticColorUtils
+                                 .getDefaultIconColor(activity)));
+         plus.setScaleType(android.widget.ImageView.ScaleType.CENTER);
++        plus.setTag("bare_new_tab_square");
+         plus.setOnClickListener(v -> actionButton.performClick());
+         int side = Math.round(52 * dp);
+         android.widget.FrameLayout.LayoutParams lp =

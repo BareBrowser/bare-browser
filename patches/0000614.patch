@@ -1,0 +1,116 @@
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareAdaptiveHostname.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareAdaptiveHostname.java
+index ae2c98a36b9..a14d81f30e5 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareAdaptiveHostname.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareAdaptiveHostname.java
+@@ -5,6 +5,7 @@
+ package org.chromium.chrome.browser.toolbar;
+ 
+ import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.browser.omnibox.UrlBar;
+ import org.chromium.chrome.browser.omnibox.UrlBarData;
+ import org.chromium.chrome.browser.ui.bottombar.BottomBarConfigUtils;
+@@ -13,6 +14,8 @@ import org.chromium.components.embedder_support.util.UrlConstants;
+ import org.chromium.components.embedder_support.util.UrlUtilities;
+ import org.chromium.components.security_state.ConnectionSecurityLevel;
+ 
++import java.util.function.Function;
++
+ /**
+  * The Adaptive address bar shows only the host of a web page, such as apple.com for
+  * https://www.apple.com/iphone/. What the bar shows when editing is left as it was, so the whole
+@@ -22,6 +25,13 @@ import org.chromium.components.security_state.ConnectionSecurityLevel;
+ public final class BareAdaptiveHostname {
+     private BareAdaptiveHostname() {}
+ 
++    private static @Nullable Function<String, @Nullable String> sExtensionNames;
++
++    /** How the name of an installed extension is found by its id. */
++    public static void setExtensionNames(@Nullable Function<String, @Nullable String> names) {
++        sExtensionNames = names;
++    }
++
+     /**
+      * The data the bar should show: on the Adaptive bar the site's name alone where the connection
+      * is secure, the host where it is not, and otherwise unchanged.
+@@ -34,6 +44,12 @@ public final class BareAdaptiveHostname {
+         GURL url = data.url;
+         if (url == null || GURL.isEmptyOrInvalid(url)) return data;
+         String scheme = url.getScheme();
++        if (UrlConstants.CHROME_EXTENSION_SCHEME.equals(scheme)) {
++            String name = sExtensionNames == null ? null : sExtensionNames.apply(url.getHost());
++            if (name == null || name.isEmpty()) return data;
++            return UrlBarData.create(
++                    url, name, 0, name.length(), data.getEditingOrDisplayText().toString());
++        }
+         if (!UrlConstants.HTTP_SCHEME.equals(scheme) && !UrlConstants.HTTPS_SCHEME.equals(scheme)) {
+             return data;
+         }
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java
+index da896d4ea20..5c4d68980e3 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java
+@@ -506,6 +506,12 @@ class ExtensionActionListMediator implements Destroyable {
+                         ? title.substring(open + 1, title.length() - 1)
+                         : "";
+         boolean off = state.equals("off");
++        // uBlock calls its own pages paused; they are not a site it was turned off for.
++        if (webContents != null
++                && "chrome-extension".equals(webContents.getVisibleUrl().getScheme())) {
++            off = false;
++            state = "";
++        }
+ 
+         DisplayMetrics metrics = mContext.getResources().getDisplayMetrics();
+         int size =
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java
+index c05b05136bf..5032a0a6dea 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java
+@@ -25,6 +25,8 @@ import org.chromium.base.lifetime.LifetimeAssert;
+ import org.chromium.base.supplier.NullableObservableSupplier;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.browser.toolbar.BareAdaptiveHostname;
++import org.chromium.chrome.browser.ui.extensions.ExtensionAction;
+ import org.chromium.chrome.browser.ui.bottombar.BottomBarConfigUtils;
+ import org.chromium.build.annotations.ServiceImpl;
+ import org.chromium.chrome.browser.layouts.toolbar.ToolbarWidthConsumer;
+@@ -57,6 +59,7 @@ import org.chromium.ui.modelutil.PropertyModel;
+ import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
+ import org.chromium.ui.widget.AnchoredPopupWindow.HorizontalOrientation;
+ 
++import java.util.Arrays;
+ import java.util.Collection;
+ 
+ /** The implementation of {@link extensionsToolbarCoordinator}. */
+@@ -185,6 +188,7 @@ public class ExtensionsToolbarCoordinatorImpl
+ 
+         mExtensionsToolbarBridge = new ExtensionsToolbarBridge(task, profile);
+         mExtensionsToolbarBridge.addObserver(mExtensionsToolbarBridgeObserver);
++        BareAdaptiveHostname.setExtensionNames(this::bareExtensionName);
+ 
+         mPrefService = UserPrefs.get(profile);
+ 
+@@ -283,6 +287,13 @@ public class ExtensionsToolbarCoordinatorImpl
+         destroy();
+     }
+ 
++    private @Nullable String bareExtensionName(String id) {
++        // Only known ids: native has no action to ask for any other.
++        if (!Arrays.asList(mExtensionsToolbarBridge.getAllActionIds()).contains(id)) return null;
++        ExtensionAction action = mExtensionsToolbarBridge.getAction(id, null);
++        return action == null ? null : action.getName();
++    }
++
+     @Override
+     public void destroy() {
+         if (mIsDestroyed) {
+@@ -319,6 +330,7 @@ public class ExtensionsToolbarCoordinatorImpl
+         mExtensionAccessControlButtonCoordinator.destroy();
+         mExtensionsMenuCoordinator.destroy();
+         mExtensionActionListCoordinator.destroy();
++        BareAdaptiveHostname.setExtensionNames(null);
+         mExtensionsToolbarBridge.destroy();
+         mBridge.destroy();
+         if (mCurrentTabSupplier != null) mCurrentTabSupplier.removeObserver(mCurrentTabCallback);

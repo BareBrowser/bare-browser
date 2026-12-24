@@ -1,0 +1,91 @@
+diff --git a/chrome/android/java/res/raw/bare_ubo_panel_js.js b/chrome/android/java/res/raw/bare_ubo_panel_js.js
+index 076fb02d7e9..6a550d7121c 100644
+--- a/chrome/android/java/res/raw/bare_ubo_panel_js.js
++++ b/chrome/android/java/res/raw/bare_ubo_panel_js.js
+@@ -28,9 +28,10 @@
+     pending = false;
+     const values = [...stats.querySelectorAll(':scope > span')].map(e => e.textContent.trim());
+     ready = values.length >= 6 && values[1] !== '' && values[1] !== '_';
+-    const hostname = (source('#hostname')?.textContent || '').replace(/\u00ad/g, '').trim();
++    const named = (source('#hostname')?.textContent || '').replace(/\u00ad/g, '').trim();
++    // uBlock 1.78 leaves the name empty for a one-word host such as localhost.
++    const hostname = named || (options.host.includes('.') ? '' : options.host);
+     const internal = /\.(?:chrome|about|chrome-extension|devtools)-scheme$/.test(hostname) || hostname === 'behind-the-scene';
+-    // uBlock can report no site after a cold start; its own popup is blank then too.
+     const unseen = ready && hostname === '';
+     supported = ready && !unseen && !internal;
+     const enabled = supported && !document.body.classList.contains('off');
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareUboPanel.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareUboPanel.java
+index cbc2c709634..4bc0c26e912 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareUboPanel.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareUboPanel.java
+@@ -29,7 +29,8 @@ import java.util.Locale;
+ public final class BareUboPanel {
+     private BareUboPanel() {}
+ 
+-    public static String script(Context context, @ColorInt int surface, boolean countShown) {
++    public static String script(
++            Context context, @ColorInt int surface, boolean countShown, String host) {
+         try {
+             JSONObject text = new JSONObject();
+             put(context, text, "protection", R.string.bare_panel_protection);
+@@ -65,6 +66,7 @@ public final class BareUboPanel {
+                     context.getResources().getConfiguration().getLayoutDirection()
+                             == View.LAYOUT_DIRECTION_RTL);
+             options.put("count", countShown);
++            options.put("host", host);
+             options.put("width", context.getResources().getConfiguration().screenWidthDp);
+             return "("
+                     + read(context, R.raw.bare_ubo_panel_js).trim()
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareUboCard.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareUboCard.java
+index 1adfaf4feb5..067910d4d8b 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareUboCard.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareUboCard.java
+@@ -15,7 +15,7 @@ import org.chromium.build.annotations.Nullable;
+ @NullMarked
+ public final class BareUboCard {
+     public interface Script {
+-        String build(Context context, @ColorInt int surface, boolean countShown);
++        String build(Context context, @ColorInt int surface, boolean countShown, String host);
+     }
+ 
+     private static @Nullable Script sScript;
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionPopup.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionPopup.java
+index 5fb0b402ece..b6425cb1533 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionPopup.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionPopup.java
+@@ -122,6 +122,9 @@ class ExtensionActionPopup implements Destroyable {
+     private BareUboCard.@Nullable Script mScript;
+     private int mScriptHeight;
+ 
++    /** The page the card is about: uBlock names no site for a one-word host. */
++    private String mPageHost = "";
++
+     private @Nullable RiseSheet mCard;
+     private @Nullable OnDismissListener mCardDismiss;
+     private int mCardTries;
+@@ -183,7 +186,11 @@ class ExtensionActionPopup implements Destroyable {
+                 };
+ 
+         mScript = uboCard && !inspectWithDevTools ? BareUboCard.getScript() : null;
+-        if (mScript != null) contents.setSizedByView();
++        if (mScript != null) {
++            contents.setSizedByView();
++            Tab page = tabModelSelector.getCurrentTab();
++            if (page != null) mPageHost = page.getUrl().getHost();
++        }
+ 
+         // Inspecting with DevTools opens a window of its own over this one, so it keeps the
+         // popup whatever the setting says.
+@@ -574,7 +581,10 @@ class ExtensionActionPopup implements Destroyable {
+                 View decor = mActivity.getWindow().getDecorView();
+                 mContents.runScript(
+                         mScript.build(
+-                                mActivity, RiseSheet.barColor(decor), BareBlockedCount.isShown()));
++                                mActivity,
++                                RiseSheet.barColor(decor),
++                                BareBlockedCount.isShown(),
++                                mPageHost));
+                 return;
+             }
+             showWindow();

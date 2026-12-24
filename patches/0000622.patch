@@ -1,0 +1,126 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+index e26f4b76dda..b3a47dff75a 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+@@ -139,6 +139,8 @@ public final class AdaptiveBarController
+     private int mChipCount;
+     // Set once the tab the toolbar picture was taken for has been closed.
+     private boolean mBarStale;
++    private boolean mClosingByCross;
++    private boolean mStageIncognito;
+     // Holds the undo message over the thumbnails, above the stage that hides the switcher's own.
+     private @Nullable FrameLayout mMessages;
+     private @Nullable ValueAnimator mSettle;
+@@ -252,6 +254,14 @@ public final class AdaptiveBarController
+                         if (mStageActive && !mSelecting) resetForWindowChange();
+                     }
+ 
++                    @Override
++                    public void didRemoveTabForClosure(Tab tab) {
++                        // Closed some other way, such as a group's menu: the thumbnails catch up.
++                        if (mStageActive && !mClosing && !mClosingByCross) {
++                            mHandler.postDelayed(() -> refreshCards(), PAGE_BACK_MS);
++                        }
++                    }
++
+                     @Override
+                     public void tabClosureUndone(Tab tab) {
+                         int id = tab.getId();
+@@ -548,6 +558,8 @@ public final class AdaptiveBarController
+             if (!item.model.containsKey(TabProperties.TAB_ID)) continue;
+             AdaptiveStageView.Card card =
+                     new AdaptiveStageView.Card(item.model.get(TabProperties.TAB_ID));
++            Tab tab = mSelector.getCurrentModel().getTabById(card.mTabId);
++            card.mPinned = tab != null && tab.getIsPinned();
+             RecyclerView.ViewHolder holder = list.findViewHolderForAdapterPosition(i);
+             if (holder != null && holder.itemView.getWidth() > 0) {
+                 View view = holder.itemView;
+@@ -732,6 +744,7 @@ public final class AdaptiveBarController
+                         : new RectF(0, statusBarBottom(content, contentY), content.getWidth(), barTop);
+ 
+         mStageActive = true;
++        mStageIncognito = model.isIncognito();
+         mClosing = false;
+         mCardsBound = false;
+         mScrolledTo = -1;
+@@ -1229,7 +1242,7 @@ public final class AdaptiveBarController
+     private void closeCard(int index) {
+         if (mClosing || mSettle != null) return;
+         List<AdaptiveStageView.Card> cards = cards();
+-        if (index < 0 || index >= cards.size()) return;
++        if (index < 0 || index >= cards.size() || cards.get(index).mPinned) return;
+         View view = cards.get(index).mView;
+         View button =
+                 view == null
+@@ -1240,6 +1253,7 @@ public final class AdaptiveBarController
+         boolean incognito = mSelector.getCurrentModel().isIncognito();
+         ActionHaptics.tick(mContainer);
+         showMessages();
++        mClosingByCross = true;
+         boolean closed =
+                 mStage.closeCard(
+                         index,
+@@ -1248,6 +1262,7 @@ public final class AdaptiveBarController
+                         () -> {
+                             if (mBarStale) showCurrentPage();
+                         });
++        mClosingByCross = false;
+         if (!closed) return;
+         TabModel model = mSelector.getCurrentModel();
+         if (model.getCount() == 0 || model.isIncognito() != incognito) {
+@@ -1325,6 +1340,24 @@ public final class AdaptiveBarController
+                 PAGE_BACK_MS);
+     }
+ 
++    private void refreshCards() {
++        if (!mStageActive || mClosing) return;
++        mStage.finishClosing();
++        TabModel model = mSelector.getCurrentModel();
++        if (model.getCount() == 0 || model.isIncognito() != mStageIncognito) {
++            handOver();
++            return;
++        }
++        List<AdaptiveStageView.Card> cards = cards();
++        if (cards.isEmpty()) return;
++        setChips(cards);
++        int current = currentCard(cards);
++        setPosition(current);
++        mStage.setPageCard(current);
++        mStage.keepLive();
++        showCurrentPage();
++    }
++
+     /** Puts the now current tab's picture in the place of the closed one's. */
+     private void showCurrentPage() {
+         if (!mStageActive) return;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java
+index be956af025a..75795fa459f 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveStageView.java
+@@ -61,6 +61,8 @@ final class AdaptiveStageView extends View {
+     static final class Card {
+         final int mTabId;
+         @Nullable View mView;
++        /** A pinned card shows a pin where the X would be; a tap there does nothing. */
++        boolean mPinned;
+         final RectF mGrid = new RectF();
+         /** Where the picture sits inside the card view. */
+         final Rect mPicture = new Rect();
+@@ -138,7 +140,7 @@ final class AdaptiveStageView extends View {
+                 protected int getVirtualViewAt(float x, float y) {
+                     if (!resting()) return INVALID_ID;
+                     int close = closeAt(x, y);
+-                    if (close >= 0) return close * 2 + 1;
++                    if (close >= 0 && !mHost.cards().get(close).mPinned) return close * 2 + 1;
+                     int card = indexAt(x, y);
+                     return card >= 0 ? card * 2 : INVALID_ID;
+                 }
+@@ -201,7 +203,7 @@ final class AdaptiveStageView extends View {
+         thumbnailRect(id / 2, mRect);
+         if (id % 2 == 1) {
+             View view = cards.get(id / 2).mView;
+-            if (view == null || view.getWidth() == 0) return false;
++            if (view == null || view.getWidth() == 0 || cards.get(id / 2).mPinned) return false;
+             View button = view.findViewById(org.chromium.chrome.tab_ui.R.id.action_button);
+             if (button == null || button.getVisibility() != VISIBLE) return false;
+             Rect at = new Rect(0, 0, button.getWidth(), button.getHeight());

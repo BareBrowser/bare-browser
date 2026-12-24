@@ -1,0 +1,263 @@
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index cd0e48b0111..141f3569ea5 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -239,6 +239,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/autofill/vcn/AutofillVcnEnrollBottomSheetView.java",
+   "java/src/org/chromium/chrome/browser/autofill/vcn/AutofillVcnEnrollBottomSheetViewBinder.java",
+   "java/src/org/chromium/chrome/browser/bare/BareImmersive.java",
++  "java/src/org/chromium/chrome/browser/bare/BareTabReturn.java",
+   "java/src/org/chromium/chrome/browser/bare/BareMediaRegistryBridge.java",
+   "java/src/org/chromium/chrome/browser/bare/BareCrxDownloadWatcher.java",
+   "java/src/org/chromium/chrome/browser/bare/BareMediaCandidates.java",
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+index beaa22fffd8..fef086ff65b 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -120,6 +120,7 @@ import org.chromium.chrome.browser.bare.BareClearOnExit;
+ import org.chromium.chrome.browser.bare.BareClearVeil;
+ import org.chromium.chrome.browser.bare.BareNewTabRise;
+ import org.chromium.chrome.browser.back_press.MinimizeAppAndCloseTabBackPressHandler;
++import org.chromium.chrome.browser.bare.BareTabReturn;
+ import org.chromium.chrome.browser.back_press.MinimizeAppAndCloseTabBackPressHandler.MinimizeAppAndCloseTabType;
+ import org.chromium.chrome.browser.bookmarks.BookmarkManagerOpenerImpl;
+ import org.chromium.chrome.browser.bare.BareUpdateCheck;
+@@ -779,6 +780,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
+     private @MonotonicNonNull TabbedModeTabDelegateFactory mTabDelegateFactory;
+     private @Nullable ReadingListBackPressHandler mReadingListBackPressHandler;
+     private @Nullable SendTabToSelfBackPressHandler mSendTabToSelfBackPressHandler;
++    private @Nullable BareTabReturn mBareTabReturn;
+     private @Nullable MinimizeAppAndCloseTabBackPressHandler
+             mMinimizeAppAndCloseTabBackPressHandler;
+     private @Nullable OnBackInvokedCallback mMoveTaskToBackCallback;
+@@ -5531,6 +5533,10 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
+             mBackPressManager.addHandler(
+                     mSendTabToSelfBackPressHandler, BackPressHandler.Type.SEND_TAB_TO_SELF);
+         }
++        mBareTabReturn =
++                new BareTabReturn(
++                        getActivityTabProvider().asObservable(), this::getTabModelSelector);
++        mBackPressManager.addHandler(mBareTabReturn, BackPressHandler.Type.BARE_TAB_RETURN);
+         // On desktop Android, OS back presses should not close tabs or minimize the Chrome app,
+         // so we skip creating and registering this handler.
+         if (!shouldUseDesktopBackConventions() && mMinimizeAppAndCloseTabBackPressHandler == null) {
+@@ -5906,6 +5912,11 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
+             mReadingListBackPressHandler.destroy();
+             mReadingListBackPressHandler = null;
+         }
++        if (mBareTabReturn != null) {
++            mBareTabReturn.destroy();
++            mBareTabReturn = null;
++        }
++
+         if (mSendTabToSelfBackPressHandler != null) {
+             mSendTabToSelfBackPressHandler.destroy();
+             mSendTabToSelfBackPressHandler = null;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareTabReturn.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareTabReturn.java
+new file mode 100644
+index 00000000000..cfc875d6e52
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareTabReturn.java
+@@ -0,0 +1,110 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.bare;
++
++import org.chromium.base.Callback;
++import org.chromium.base.lifetime.Destroyable;
++import org.chromium.base.supplier.NonNullObservableSupplier;
++import org.chromium.base.supplier.NullableObservableSupplier;
++import org.chromium.base.supplier.ObservableSuppliers;
++import org.chromium.base.supplier.SettableNonNullObservableSupplier;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.chrome.browser.tabmodel.TabClosureParams;
++import org.chromium.chrome.browser.tabmodel.TabModel;
++import org.chromium.chrome.browser.tabmodel.TabModelSelector;
++import org.chromium.chrome.browser.tabmodel.TabModelUtils;
++import org.chromium.components.browser_ui.widget.gesture.BackPressHandler;
++
++import java.util.function.Supplier;
++
++/**
++ * Back from a tab an extension opened or switched to, such as uBlock Origin's settings, returns to
++ * the page it was reached from and closes that tab instead of leaving Bare.
++ */
++@NullMarked
++public class BareTabReturn implements BackPressHandler, Destroyable {
++    private static final SettableNonNullObservableSupplier<Integer> sTarget =
++            ObservableSuppliers.createNonNull(Tab.INVALID_TAB_ID);
++
++    /** Called when a tab is opened or shown by an extension rather than by the user. */
++    public static void arrivedBy(Tab tab) {
++        sTarget.set(tab.getId());
++    }
++
++    private final NullableObservableSupplier<Tab> mActivityTab;
++    private final Supplier<TabModelSelector> mSelector;
++    private final SettableNonNullObservableSupplier<Boolean> mHandles =
++            ObservableSuppliers.createNonNull(false);
++    private final Callback<@Nullable Tab> mTabObserver = this::onTab;
++    private final Callback<Integer> mTargetObserver = id -> update();
++    private int mCurrent = Tab.INVALID_TAB_ID;
++    private int mPrevious = Tab.INVALID_TAB_ID;
++
++    public BareTabReturn(
++            NullableObservableSupplier<Tab> activityTab, Supplier<TabModelSelector> selector) {
++        mActivityTab = activityTab;
++        mSelector = selector;
++        activityTab.addSyncObserverAndPostIfNonNull(mTabObserver);
++        sTarget.addSyncObserver(mTargetObserver);
++    }
++
++    private void onTab(@Nullable Tab tab) {
++        // Null while the tab switcher or another full screen page is up.
++        if (tab != null && tab.getId() != mCurrent) {
++            if (mCurrent == sTarget.get()) sTarget.set(Tab.INVALID_TAB_ID);
++            mPrevious = mCurrent;
++            mCurrent = tab.getId();
++        }
++        update();
++    }
++
++    private void update() {
++        Tab tab = mActivityTab.get();
++        mHandles.set(tab != null && tab.getId() == sTarget.get());
++    }
++
++    @Override
++    public @BackPressResult int handleBackPress() {
++        Tab tab = mActivityTab.get();
++        if (tab == null) return BackPressResult.FAILURE;
++        TabModelSelector selector = mSelector.get();
++        Tab back = selector.getTabById(mPrevious);
++        if (back == null || back.isClosing()) back = lastUsed(selector.getCurrentModel(), tab);
++        sTarget.set(Tab.INVALID_TAB_ID);
++        if (back != null) {
++            TabModel model = selector.getModel(back.isIncognitoBranded());
++            selector.selectModel(back.isIncognitoBranded());
++            TabModelUtils.setIndex(model, model.indexOf(back));
++        }
++        selector.getModel(tab.isIncognitoBranded())
++                .getTabRemover()
++                .closeTabs(
++                        TabClosureParams.closeTab(tab).allowUndo(false).build(),
++                        /* allowDialog= */ false);
++        return BackPressResult.SUCCESS;
++    }
++
++    private static @Nullable Tab lastUsed(TabModel model, Tab except) {
++        Tab best = null;
++        for (Tab tab : model) {
++            if (tab == except || tab.isClosing()) continue;
++            if (best == null || tab.getTimestampMillis() > best.getTimestampMillis()) best = tab;
++        }
++        return best;
++    }
++
++    @Override
++    public NonNullObservableSupplier<Boolean> getHandleBackPressChangedSupplier() {
++        return mHandles;
++    }
++
++    @Override
++    public void destroy() {
++        mActivityTab.removeObserver(mTabObserver);
++        sTarget.removeObserver(mTargetObserver);
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabModelJniBridge.java b/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabModelJniBridge.java
+index e2c39340b69..60373bf6351 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabModelJniBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabModelJniBridge.java
+@@ -22,6 +22,7 @@ import org.jni_zero.NativeMethods;
+ import org.chromium.base.Token;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.browser.bare.BareTabReturn;
+ import org.chromium.chrome.browser.WarmupManager;
+ import org.chromium.chrome.browser.flags.ActivityType;
+ import org.chromium.chrome.browser.flags.CustomTabProfileType;
+@@ -260,6 +261,10 @@ public abstract class TabModelJniBridge implements TabModelInternal {
+      */
+     @CalledByNative
+     private void setIndex(int index) {
++        Tab tab = getTabAt(index);
++        if (tab != null && index != index() && tab.getUrl().getScheme().equals("chrome-extension")) {
++            BareTabReturn.arrivedBy(tab);
++        }
+         TabModelUtils.setIndex(this, index);
+     }
+ 
+@@ -346,14 +351,22 @@ public abstract class TabModelJniBridge implements TabModelInternal {
+             int index,
+             @TabLaunchType int type,
+             boolean shouldPin) {
+-        return getTabCreator(profile.isOffTheRecord())
+-                .createTabWithWebContents(
+-                        parent,
+-                        shouldPin,
+-                        webContents,
+-                        type,
+-                        index,
+-                        /* addTabToModel= */ CompletableFuture.completedFuture(true));
++        Tab tab =
++                getTabCreator(profile.isOffTheRecord())
++                        .createTabWithWebContents(
++                                parent,
++                                shouldPin,
++                                webContents,
++                                type,
++                                index,
++                                /* addTabToModel= */ CompletableFuture.completedFuture(true));
++        // A foreground tab with no opener comes from an extension, not from a page.
++        if (tab != null
++                && parent == null
++                && (type == TabLaunchType.FROM_CHROME_UI || type == TabLaunchType.FROM_LINK)) {
++            BareTabReturn.arrivedBy(tab);
++        }
++        return tab;
+     }
+ 
+     /**
+diff --git a/chrome/browser/back_press/android/java/src/org/chromium/chrome/browser/back_press/BackPressManager.java b/chrome/browser/back_press/android/java/src/org/chromium/chrome/browser/back_press/BackPressManager.java
+index 1fac47971b4..865da7e891b 100644
+--- a/chrome/browser/back_press/android/java/src/org/chromium/chrome/browser/back_press/BackPressManager.java
++++ b/chrome/browser/back_press/android/java/src/org/chromium/chrome/browser/back_press/BackPressManager.java
+@@ -86,9 +86,10 @@ public class BackPressManager implements Destroyable, BackPressHandlerRegistry {
+         map.put(Type.REALBOX, 28);
+         map.put(Type.TAB_SEARCH_OVERLAY, 29);
+         map.put(Type.SEND_TAB_TO_SELF, 30);
++        map.put(Type.BARE_TAB_RETURN, 31);
+ 
+         // Add new one here and update array size.
+-        sMetricsMaxValue = 31;
++        sMetricsMaxValue = 32;
+         sMetricsMap = map;
+     }
+ 
+diff --git a/components/browser_ui/widget/android/java/src/org/chromium/components/browser_ui/widget/gesture/BackPressHandler.java b/components/browser_ui/widget/android/java/src/org/chromium/components/browser_ui/widget/gesture/BackPressHandler.java
+index 76f1d6d3260..c998a7edee3 100644
+--- a/components/browser_ui/widget/android/java/src/org/chromium/components/browser_ui/widget/gesture/BackPressHandler.java
++++ b/components/browser_ui/widget/android/java/src/org/chromium/components/browser_ui/widget/gesture/BackPressHandler.java
+@@ -47,6 +47,7 @@ public interface BackPressHandler {
+         Type.BOTTOM_SHEET,
+         Type.SHOW_READING_LIST,
+         Type.SEND_TAB_TO_SELF,
++        Type.BARE_TAB_RETURN,
+         Type.MINIMIZE_APP_AND_CLOSE_TAB,
+         Type.ARCHIVED_TABS_DIALOG,
+         Type.NATIVE_PAGE,
+@@ -85,7 +86,8 @@ public interface BackPressHandler {
+         // Send tab to self must take precedence over minimize app and close tab
+         // to switch back to the parent tab instead of closing or minimizing.
+         int SEND_TAB_TO_SELF = 23;
+-        int MINIMIZE_APP_AND_CLOSE_TAB = 24;
++        int BARE_TAB_RETURN = 24;
++        int MINIMIZE_APP_AND_CLOSE_TAB = 25;
+         int NUM_TYPES = MINIMIZE_APP_AND_CLOSE_TAB + 1;
+     }
+ 

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Bare.
 #
 # Sign a Bare Browser release APK.
 #

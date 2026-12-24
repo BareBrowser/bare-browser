@@ -1,35 +1,8 @@
-From 31fc4d6a86a3142159d8a8c6a1bcb7303d0c18d3 Mon Sep 17 00:00:00 2001
-From: Bare <git@barebrowser.org>
-Date: Sat, 21 Nov 2026 03:45:36 +0000
-Subject: [PATCH] Patch 0000104
-
----
- chrome/android/chrome_java_sources.gni        |   1 +
- .../android/java/res/xml/main_preferences.xml |   4 +
- .../browser/bare/BareOpenInAppsMode.java      |  91 ++++++++
- .../ExternalNavigationDelegateImpl.java       |  32 ++-
- .../chrome/browser/settings/MainSettings.java |  54 +++++
- .../tabbed_mode/TabbedRootUiCoordinator.java  |  23 +-
- chrome/android/junit/BUILD.gn                 |   1 +
- .../bare/BareOpenInAppsModeUnitTest.java      | 162 ++++++++++++++
- chrome/browser/open_in_app/android/BUILD.gn   |   1 +
- .../MenuOnlyOpenInAppEntryPoint.java          |  26 +++
- .../browser/open_in_app/OpenInAppUtils.java   |  13 +-
- .../preferences/ChromePreferenceKeys.java     |   8 +
- .../strings/android_chrome_strings.grd        |  12 +
- .../strings/android/browser_ui_strings.grd    |  21 ++
- .../ExternalNavigationDelegate.java           |  15 ++
- .../ExternalNavigationHandler.java            | 206 +++++++++++++++++-
- 16 files changed, 638 insertions(+), 32 deletions(-)
- create mode 100644 chrome/android/java/src/org/chromium/chrome/browser/bare/BareOpenInAppsMode.java
- create mode 100644 chrome/android/junit/src/org/chromium/chrome/browser/bare/BareOpenInAppsModeUnitTest.java
- create mode 100644 chrome/browser/open_in_app/android/java/src/org/chromium/chrome/browser/open_in_app/MenuOnlyOpenInAppEntryPoint.java
-
 diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
-index 88e11ced450..685716af639 100644
+index eacdce818f4..8d6313debe2 100644
 --- a/chrome/android/chrome_java_sources.gni
 +++ b/chrome/android/chrome_java_sources.gni
-@@ -239,6 +239,7 @@ chrome_java_sources = [
+@@ -241,6 +241,7 @@ chrome_java_sources = [
    "java/src/org/chromium/chrome/browser/bare/settings/BareToolbarActionUi.java",
    "java/src/org/chromium/chrome/browser/bare/settings/BareToolbarPreviewPreference.java",
    "java/src/org/chromium/chrome/browser/bare/settings/BareToolbarSettingsFragment.java",
@@ -150,22 +123,25 @@ index 00000000000..194736086bd
 +    private BareOpenInAppsMode() {}
 +}
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/externalnav/ExternalNavigationDelegateImpl.java b/chrome/android/java/src/org/chromium/chrome/browser/externalnav/ExternalNavigationDelegateImpl.java
-index a054605c8ed..73e6775516c 100644
+index 783966d3601..ba6ff249566 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/externalnav/ExternalNavigationDelegateImpl.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/externalnav/ExternalNavigationDelegateImpl.java
-@@ -32,6 +32,7 @@ import org.chromium.build.annotations.Nullable;
+@@ -32,7 +32,7 @@ import org.chromium.build.annotations.Nullable;
  import org.chromium.chrome.browser.ChromeTabbedActivity2;
  import org.chromium.chrome.browser.IntentHandler;
  import org.chromium.chrome.browser.actor.ActorKeyedServiceFactory;
+-import org.chromium.chrome.browser.browserservices.TwaValidator;
 +import org.chromium.chrome.browser.bare.BareOpenInAppsMode;
  import org.chromium.chrome.browser.browserservices.intents.WebappConstants;
  import org.chromium.chrome.browser.document.ChromeLauncherActivity;
  import org.chromium.chrome.browser.glic.GlicEnabling;
-@@ -391,7 +392,36 @@ public class ExternalNavigationDelegateImpl implements ExternalNavigationDelegat
- 
+@@ -393,9 +393,39 @@ public class ExternalNavigationDelegateImpl implements ExternalNavigationDelegat
      @Override
-     public boolean allowExternalNavigationForHttpProtocols(GURL url) {
--        return !OpenInAppUtils.isOpenInAppAvailable() || !UrlUtilities.isHttpOrHttps(url);
+     public boolean allowExternalNavigationForHttpProtocols(
+             GURL url, Supplier<List<ResolveInfo>> resolveInfoSupplier) {
+-        return !OpenInAppUtils.isOpenInAppAvailable()
+-                || !UrlUtilities.isHttpOrHttps(url)
+-                || TwaValidator.isTwaInstalledForUrl(url, resolveInfoSupplier);
 +        // Where Open in App is unavailable, or the navigation is not one it covers, the answer is
 +        // the one this build has always given.
 +        if (!OpenInAppUtils.isOpenInAppAvailable() || !UrlUtilities.isHttpOrHttps(url)) return true;
@@ -180,6 +156,9 @@ index a054605c8ed..73e6775516c 100644
 +        // depends on how the URL happens to resolve, so it is stated here rather than relied on.
 +        if (mTab.isOffTheRecord()) return false;
 +
++        // A Trusted Web Activity installed for the URL does not override this: the incognito rule above and
++        // a Never setting both stay in force, and Ask and Always already allow it.
++        //
 +        // Otherwise the setting decides. Never keeps the page here and leaves the app menu item as
 +        // the way to reach the app, which is what upstream does unconditionally for this case.
 +        // Ask and Always hand the navigation back to the ordinary checks; neither is a decision to
@@ -200,18 +179,18 @@ index a054605c8ed..73e6775516c 100644
  
      /**
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
-index a05707990ba..ba5b2a9306a 100644
+index 2ce2c118f6a..09210d6ba20 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
-@@ -19,6 +19,7 @@ import android.provider.Settings;
+@@ -21,6 +21,7 @@ import android.provider.Settings;
  import android.view.View;
  
  import androidx.lifecycle.Lifecycle;
 +import androidx.preference.ListPreference;
  import androidx.preference.Preference;
+ import androidx.preference.PreferenceCategory;
  import androidx.recyclerview.widget.RecyclerView.LayoutManager;
- 
-@@ -52,6 +53,8 @@ import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
+@@ -55,6 +56,8 @@ import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
  import org.chromium.chrome.browser.password_manager.PasswordExportLauncher;
  import org.chromium.chrome.browser.password_manager.PasswordManagerHelper;
  import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
@@ -220,7 +199,7 @@ index a05707990ba..ba5b2a9306a 100644
  import org.chromium.chrome.browser.profiles.Profile;
  import org.chromium.chrome.browser.safety_hub.SafetyHubMetricUtils;
  import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
-@@ -114,6 +117,7 @@ public class MainSettings extends ChromeBaseSettingsFragment
+@@ -121,6 +124,7 @@ public class MainSettings extends ChromeBaseSettingsFragment
      public static final String PREF_SIGN_IN = "sign_in";
      public static final String PREF_GOOGLE_SERVICES = "google_services";
      public static final String PREF_BARE_UPDATES = "bare_check_for_updates";
@@ -228,7 +207,7 @@ index a05707990ba..ba5b2a9306a 100644
      public static final String PREF_BASICS_SECTION = "basics_section";
      public static final String PREF_SEARCH_ENGINE = "search_engine";
      public static final String PREF_TABS = "tabs";
-@@ -444,6 +448,7 @@ public class MainSettings extends ChromeBaseSettingsFragment
+@@ -472,6 +476,7 @@ public class MainSettings extends ChromeBaseSettingsFragment
          }
  
          setUpUpdateRow();
@@ -236,7 +215,7 @@ index a05707990ba..ba5b2a9306a 100644
  
          cachePreferences();
          updateAutofillPreferences();
-@@ -681,6 +686,55 @@ public class MainSettings extends ChromeBaseSettingsFragment
+@@ -770,6 +775,55 @@ public class MainSettings extends ChromeBaseSettingsFragment
          return preferenceInAllPreferences;
      }
  
@@ -293,10 +272,10 @@ index a05707990ba..ba5b2a9306a 100644
       * The update row. Its summary is the only place a manual-mode user learns anything, so it
       * says what is known rather than staying blank: the newest release seen, or that nothing has
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedRootUiCoordinator.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedRootUiCoordinator.java
-index b9376d9f235..2724bb4751d 100644
+index c65634c9822..e315a8f41eb 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedRootUiCoordinator.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedRootUiCoordinator.java
-@@ -171,8 +171,8 @@ import org.chromium.chrome.browser.omnibox.LocationBarEmbedder;
+@@ -174,8 +174,8 @@ import org.chromium.chrome.browser.omnibox.LocationBarEmbedder;
  import org.chromium.chrome.browser.omnibox.OmniboxChipManager;
  import org.chromium.chrome.browser.omnibox.OmniboxStub;
  import org.chromium.chrome.browser.omnibox.UrlFocusChangeListener;
@@ -306,7 +285,7 @@ index b9376d9f235..2724bb4751d 100644
  import org.chromium.chrome.browser.pdf.PdfPageIphController;
  import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
  import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
-@@ -900,10 +900,6 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
+@@ -917,10 +917,6 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
              mOpenInAppEntryPoint = null;
          }
  
@@ -317,7 +296,7 @@ index b9376d9f235..2724bb4751d 100644
          if (mSystemUiCoordinator != null) mSystemUiCoordinator.destroy();
  
          if (mOfflineIndicatorController != null) {
-@@ -1146,14 +1142,6 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
+@@ -1164,14 +1160,6 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
      @EnsuresNonNull("mToolbarManager")
      protected void initializeToolbar() {
          mControlContainer = mActivity.findViewById(R.id.control_container);
@@ -332,7 +311,7 @@ index b9376d9f235..2724bb4751d 100644
  
          super.initializeToolbar();
          if (mControlContainer != null) {
-@@ -1306,11 +1294,12 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
+@@ -1324,11 +1312,12 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
          }
  
          if (OpenInAppUtils.isOpenInAppAvailable()) {
@@ -350,10 +329,10 @@ index b9376d9f235..2724bb4751d 100644
  
          if (AndroidSidePanelEnabledFn.isEnabled()
 diff --git a/chrome/android/junit/BUILD.gn b/chrome/android/junit/BUILD.gn
-index ad667b2401a..614026e80c7 100644
+index 0f6619a7095..544ff265af8 100644
 --- a/chrome/android/junit/BUILD.gn
 +++ b/chrome/android/junit/BUILD.gn
-@@ -437,6 +437,7 @@ if (is_android) {
+@@ -439,6 +439,7 @@ if (is_android) {
        "//chrome/android/java/src/org/chromium/chrome/browser/bottombar/BottomBarContainerCoordinatorUnitTest.java",
        "//chrome/android/java/src/org/chromium/chrome/browser/bottombar/BottomBarEnabledChangeObserverUnitTest.java",
        "src/org/chromium/chrome/browser/bare/BareButtonDataActionAdapterUnitTest.java",
@@ -605,10 +584,10 @@ index 7bffc96c135..c51e4323265 100644
  
      private OpenInAppUtils() {}
 diff --git a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
-index eba9a62cfa0..211c7e6eb6f 100644
+index efd8a6435b3..dd56bc3ce1d 100644
 --- a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
 +++ b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
-@@ -450,6 +450,13 @@ public final class ChromePreferenceKeys {
+@@ -458,6 +458,13 @@ public final class ChromePreferenceKeys {
       */
      public static final String BARE_UPDATE_ACKED_TAG = "Chrome.Bare.UpdateAckedTag";
  
@@ -622,7 +601,7 @@ index eba9a62cfa0..211c7e6eb6f 100644
      public static final String DOWNLOAD_USE_EXTERNAL_DOWNLOAD_MANAGER =
              "Chrome.Download.UseExternalDownloadManager";
  
-@@ -1261,6 +1268,7 @@ public final class ChromePreferenceKeys {
+@@ -1279,6 +1286,7 @@ public final class ChromePreferenceKeys {
                  AUTOFILL_ASSISTANT_FIRST_TIME_LITE_SCRIPT_USER,
                  BARE_BUNDLED_AD_BLOCKER_ENABLED,
                  BARE_UPDATE_BADGE,
@@ -631,11 +610,11 @@ index eba9a62cfa0..211c7e6eb6f 100644
                  BARE_UPDATE_LATEST_TAG,
                  BARE_UPDATE_ACKED_TAG,
 diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-index 07b5c95fb93..3e2adf5808d 100644
+index 0c73bab275a..2ef28339873 100644
 --- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
 +++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-@@ -4294,6 +4294,18 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
-       <message name="IDS_ADDRESS_BAR_SHORTCUT" desc="Title for the address bar shortcut setting and toggle button in the adaptive toolbar button preference page." translateable="false">
+@@ -4402,6 +4402,18 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_ADDRESS_BAR_SHORTCUT" desc="Title for the address bar shortcut setting and toggle button in the adaptive toolbar button preference page.">
          Address bar shortcut
        </message>
 +      <message name="IDS_BARE_OPEN_LINKS_IN_APPS_TITLE" desc="Title of the setting for whether a link that an installed app can handle opens in that app.">
@@ -686,10 +665,10 @@ index a8e9acffa84..48125e2bece 100644
          Stay
        </message>
 diff --git a/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationDelegate.java b/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationDelegate.java
-index 51158a01768..238cb223f80 100644
+index 9202519fd5e..cb730c1bb41 100644
 --- a/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationDelegate.java
 +++ b/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationDelegate.java
-@@ -241,4 +241,19 @@ public interface ExternalNavigationDelegate {
+@@ -243,4 +243,19 @@ public interface ExternalNavigationDelegate {
  
      /** Reparents the tab associated with this delegate to a new instance of the same PWA. */
      default void reparentTabToSamePwa() {}
@@ -710,7 +689,7 @@ index 51158a01768..238cb223f80 100644
 +    }
  }
 diff --git a/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java b/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java
-index 6d6a2c65d76..f3019bdbcd4 100644
+index a165317bc21..ba91a8919bb 100644
 --- a/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java
 +++ b/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java
 @@ -718,6 +718,9 @@ public class ExternalNavigationHandler implements ExternalNavigationHelper {
@@ -742,7 +721,7 @@ index 6d6a2c65d76..f3019bdbcd4 100644
          Intent targetIntent;
          boolean isIntentUrl = UrlUtilities.hasIntentScheme(params.getUrl());
          // Perform generic parsing of the URI to turn it into an Intent.
-@@ -2163,6 +2154,24 @@ public class ExternalNavigationHandler implements ExternalNavigationHelper {
+@@ -2172,6 +2163,24 @@ public class ExternalNavigationHandler implements ExternalNavigationHelper {
              }
          }
  
@@ -767,7 +746,7 @@ index 6d6a2c65d76..f3019bdbcd4 100644
          return startActivity(
                  targetIntent,
                  params,
-@@ -2173,6 +2182,176 @@ public class ExternalNavigationHandler implements ExternalNavigationHelper {
+@@ -2182,6 +2191,176 @@ public class ExternalNavigationHandler implements ExternalNavigationHelper {
                  intentTargetUrl);
      }
  
@@ -944,7 +923,7 @@ index 6d6a2c65d76..f3019bdbcd4 100644
      private boolean shouldBlockExternalNavigationForHttpProtocols(
              boolean allowExternalNavigation,
              boolean shouldReturnAsResult,
-@@ -2302,6 +2481,9 @@ public class ExternalNavigationHandler implements ExternalNavigationHelper {
+@@ -2318,6 +2497,9 @@ public class ExternalNavigationHandler implements ExternalNavigationHelper {
                  && mDigitalCredentialsWarningDialogDelegate.isShowing()) {
              mDigitalCredentialsWarningDialogDelegate.cancelDialog();
          }

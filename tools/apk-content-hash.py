@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Bare.
 """Compare APK contents while ignoring signing metadata.
 
 Usage:

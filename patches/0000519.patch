@@ -1,0 +1,77 @@
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index cec51a7148f..e8657c7acd1 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -4886,8 +4886,11 @@ std::optional<blink::mojom::ViewportStyle> BareDesktopViewportStyle(
+       ua_override.ua_metadata_override->mobile) {
+     return std::nullopt;
+   }
+-  const int width = android::shared_preferences::GetChromeSharedPreferences()
+-                        .ReadInt(kBareDesktopLayoutWidthKey, 0);
++  // A copy: ReadInt is not const (the same way request_desktop_site_web_contents_observer
++  // reads these preferences).
++  base::android::SharedPreferencesManager shared_prefs =
++      android::shared_preferences::GetChromeSharedPreferences();
++  const int width = shared_prefs.ReadInt(kBareDesktopLayoutWidthKey, 0);
+   if (width == 1280) {
+     return blink::mojom::ViewportStyle::kTelevision;
+   }
+@@ -4897,6 +4900,26 @@ std::optional<blink::mojom::ViewportStyle> BareDesktopViewportStyle(
+   return std::nullopt;
+ }
+ 
++// With a width forced the page has to fit the screen: the minimum page scale is the Android
++// default (zoomed out far enough to fit), shrink-to-fit and starting at the minimum scale are
++// on, so no earlier value can keep the page at scale 1. Returns whether anything changed.
++bool ApplyBareFitDefaults(WebPreferences* web_prefs) {
++  bool changed = false;
++  auto set = [&changed](auto& field, auto value) {
++    if (field != value) {
++      field = value;
++      changed = true;
++    }
++  };
++  set(web_prefs->default_minimum_page_scale_factor,
++      WebPreferences::kDefaultMinimumPageScaleFactor);
++  set(web_prefs->default_maximum_page_scale_factor, 5.f);
++  set(web_prefs->shrinks_viewport_contents_to_fit,
++      WebPreferences::kShrinksViewportContentsToFit);
++  set(web_prefs->initialize_at_minimum_page_scale, true);
++  return changed;
++}
++
+ // The style WebContentsImpl::ComputeWebPreferences picks when nothing is forced: the tablet
+ // style (window width) from 600 dp up, the mobile style below, and the tablet style when the
+ // phone-width user agent switch is on.
+@@ -4937,6 +4960,7 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
+   if (std::optional<blink::mojom::ViewportStyle> forced =
+           BareDesktopViewportStyle(web_contents)) {
+     web_prefs->viewport_style = *forced;
++    ApplyBareFitDefaults(web_prefs);
+   }
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
+@@ -5363,6 +5387,7 @@ bool ChromeContentBrowserClient::OverrideWebPreferencesAfterNavigation(
+     if (std::optional<blink::mojom::ViewportStyle> forced =
+             BareDesktopViewportStyle(web_contents)) {
+       want = *forced;
++      prefs_changed |= ApplyBareFitDefaults(web_prefs);
+     } else if (want == blink::mojom::ViewportStyle::kTelevision ||
+                want == blink::mojom::ViewportStyle::kMobile) {
+       want = NaturalViewportStyle();
+diff --git a/third_party/blink/renderer/core/page/page.cc b/third_party/blink/renderer/core/page/page.cc
+index 68b71d7787e..a62d33979be 100644
+--- a/third_party/blink/renderer/core/page/page.cc
++++ b/third_party/blink/renderer/core/page/page.cc
+@@ -1105,6 +1105,11 @@ void Page::SettingsChanged(ChangeType change_type) {
+         break;
+       if (Document* doc = main_local_frame->GetDocument())
+         doc->GetStyleEngine().ViewportStyleSettingChanged();
++      // Bare: a new viewport style changes the layout width, and the initial scale that fits it
++      // is only worked out when the scale is reset (it is "auto" in the style's description,
++      // so the constraints see no change). Without this a style that arrives after the page
++      // committed keeps the old scale and the wider layout overflows the screen.
++      GetPageScaleConstraintsSet().SetNeedsReset(true);
+       break;
+     }
+     case ChangeType::kTextTrackKindUserPreference:

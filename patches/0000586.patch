@@ -1,0 +1,96 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+index e6fed617c7e..5531a54bfb8 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+@@ -97,6 +97,9 @@ public final class AdaptiveBarController
+     private long mHubDuration;
+     private @Nullable AnimatorSet mHubSet;
+     private @Nullable ValueAnimator mHubBackAnimator;
++    // If the switcher never hands over its animation, the request is dropped after this long.
++    private static final long HUB_WAIT_MS = 1500;
++    private final Runnable mHubTimeout = this::hubTimedOut;
+     private final Runnable mHoldRunnable = this::holdTimedOut;
+     private List<AdaptiveCarouselView.Card> mCardList = new ArrayList<>();
+     private boolean mPullFromCarousel;
+@@ -547,9 +550,16 @@ public final class AdaptiveBarController
+         mHubCancelling = false;
+         mHubSet = null;
+         BareHubDrive.arm(this::onHubAnimation);
++        mHandler.postDelayed(mHubTimeout, HUB_WAIT_MS);
+         mOpenSwitcher.run();
+     }
+ 
++    private void hubTimedOut() {
++        if (!mHubRequested || mHubSet != null) return;
++        cancelHub();
++        if (!mMachine.isGestureActive()) reopenCards();
++    }
++
+     /** The switcher's own opening animation is ready; it is held still and the finger runs it. */
+     private void onHubAnimation(AnimatorSet set) {
+         if (mDestroyed || !mHubRequested) {
+@@ -557,6 +567,7 @@ public final class AdaptiveBarController
+             if (mHideSwitcher != null) mHideSwitcher.run();
+             return;
+         }
++        mHandler.removeCallbacks(mHubTimeout);
+         mHubSet = set;
+         mHubDuration = Math.max(2L, set.getTotalDuration());
+         set.addListener(
+@@ -632,6 +643,7 @@ public final class AdaptiveBarController
+ 
+     /** Puts the switcher away with no animation; the thumbnails under it were never closed. */
+     private void cancelHub() {
++        mHandler.removeCallbacks(mHubTimeout);
+         mHubCancelling = true;
+         mHubRequested = false;
+         mHubSettling = false;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/hub/HubLayout.java b/chrome/android/java/src/org/chromium/chrome/browser/hub/HubLayout.java
+index 6a5854c30cb..9278722b8a2 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/hub/HubLayout.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/hub/HubLayout.java
+@@ -369,6 +369,13 @@ public class HubLayout extends Layout implements HubLayoutController, AppHeaderO
+                 bitmapPromise.then(thumbnailCallback);
+             }
+             updateEmptyLayerColor(mPaneManager.getFocusedPaneSupplier().get());
++            // Bare: when the finger runs the opening, nothing of the live page may show round the
++            // animation, so the root is filled with the Hub's own background until it is done.
++            mRootView.setBackgroundColor(
++                    BareHubDrive.isArmed()
++                            ? mHubController.getBackgroundColor(
++                                    mPaneManager.getFocusedPaneSupplier().get())
++                            : Color.TRANSPARENT);
+ 
+             assert mCurrentAnimationRunner == null;
+             mCurrentAnimationRunner = mHubLayoutAnimationRunnerFactory.apply(animatorProvider);
+@@ -415,6 +422,7 @@ public class HubLayout extends Layout implements HubLayoutController, AppHeaderO
+     public void doneShowing() {
+         try (TraceEvent _ = TraceEvent.scoped("HubLayout.doneShowing")) {
+             super.doneShowing();
++            mRootView.setBackgroundColor(Color.TRANSPARENT);
+             mCurrentSceneLayer = mEmptySceneLayer;
+             mCurrentAnimationRunner = null;
+             resetLayoutTabs(/* clearVisibleIds= */ true);
+@@ -509,6 +517,7 @@ public class HubLayout extends Layout implements HubLayoutController, AppHeaderO
+             HubContainerView containerView = mHubController.getContainerViewUnchecked();
+             containerView.setVisibility(View.INVISIBLE);
+             mRootView.removeView(containerView);
++            mRootView.setBackgroundColor(Color.TRANSPARENT);
+             mRootView.setVisibility(View.GONE);
+             mCurrentAnimationRunner = null;
+             mHubController.onHubLayoutDoneHiding();
+diff --git a/chrome/browser/hub/android/java/src/org/chromium/chrome/browser/hub/BareHubDrive.java b/chrome/browser/hub/android/java/src/org/chromium/chrome/browser/hub/BareHubDrive.java
+index 01df91d172b..31c4e53d0a7 100644
+--- a/chrome/browser/hub/android/java/src/org/chromium/chrome/browser/hub/BareHubDrive.java
++++ b/chrome/browser/hub/android/java/src/org/chromium/chrome/browser/hub/BareHubDrive.java
+@@ -33,6 +33,10 @@ public final class BareHubDrive {
+         sClient = null;
+     }
+ 
++    public static boolean isArmed() {
++        return sClient != null;
++    }
++
+     /**
+      * Called by the runner right after it started an opening animation. Returns true if the
+      * animation was taken, in which case it has been paused.

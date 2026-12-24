@@ -1,0 +1,254 @@
+diff --git a/chrome/browser/download/BUILD.gn b/chrome/browser/download/BUILD.gn
+index 7b03263df3e..9dd77497088 100644
+--- a/chrome/browser/download/BUILD.gn
++++ b/chrome/browser/download/BUILD.gn
+@@ -156,6 +156,7 @@ source_set("bare_handoff") {
+   public_deps = [
+     "//components/download/public/common:public",
+     "//net",
++    "//ui/base",
+     "//url",
+   ]
+ }
+diff --git a/chrome/browser/download/bare_download_handoff.cc b/chrome/browser/download/bare_download_handoff.cc
+index c3526715c32..a32f87fd551 100644
+--- a/chrome/browser/download/bare_download_handoff.cc
++++ b/chrome/browser/download/bare_download_handoff.cc
+@@ -14,8 +14,28 @@
+ 
+ namespace bare_download {
+ 
++bool IsBrowserInitiatedTransition(std::optional<ui::PageTransition> transition) {
++  if (!transition) {
++    return false;
++  }
++  // A page can run history.back() or history.go(n) with no tap. The browser
++  // then replays the entry's stored transition (TYPED, AUTO_BOOKMARK,
++  // LINK|FROM_API) with FORWARD_BACK added, so that entry looks like the
++  // user's own navigation. A history navigation is never one the user started
++  // for this download: it stays in Bare.
++  if (*transition & ui::PAGE_TRANSITION_FORWARD_BACK) {
++    return false;
++  }
++  if (*transition &
++      (ui::PAGE_TRANSITION_FROM_API | ui::PAGE_TRANSITION_FROM_ADDRESS_BAR)) {
++    return true;
++  }
++  return !ui::PageTransitionIsWebTriggerable(*transition);
++}
++
+ bool ShouldHandOffToExternalApp(download::DownloadSource source,
+                                 bool has_user_gesture,
++                                bool browser_initiated,
+                                 bool is_off_the_record,
+                                 bool has_web_contents) {
+   if (is_off_the_record || !has_web_contents) {
+@@ -32,7 +52,7 @@ bool ShouldHandOffToExternalApp(download::DownloadSource source,
+     case download::DownloadSource::OFFLINE_PAGE:
+       return false;
+     default:
+-      return has_user_gesture;
++      return has_user_gesture || browser_initiated;
+   }
+ }
+ 
+diff --git a/chrome/browser/download/bare_download_handoff.h b/chrome/browser/download/bare_download_handoff.h
+index 4d1d24e291f..3c9ae9ecc42 100644
+--- a/chrome/browser/download/bare_download_handoff.h
++++ b/chrome/browser/download/bare_download_handoff.h
+@@ -13,6 +13,7 @@
+ #include "net/base/isolation_info.h"
+ #include "net/cookies/cookie_options.h"
+ #include "net/cookies/cookie_partition_key_collection.h"
++#include "ui/base/page_transition_types.h"
+ #include "url/gurl.h"
+ #include "url/origin.h"
+ 
+@@ -20,12 +21,23 @@
+ // go along with it.
+ namespace bare_download {
+ 
++// True when the browser, not page script, started this navigation: a link opened
++// from another app (FROM_API), a typed address (FROM_ADDRESS_BAR), or any core
++// type a renderer is not allowed to send. A page cannot set these, whatever its
++// origin or sandbox. No transition means not browser started.
++bool IsBrowserInitiatedTransition(std::optional<ui::PageTransition> transition);
++
+ // Whether the user started this download, so it may go to another app: a tap
+-// (the request carries a user gesture), or the long-press or toolbar menu,
+-// which start downloads without one. Never from Incognito, never once the tab
+-// it came from is gone, never for an extension's download or a retry.
++// (the request carries a user gesture), the long-press or toolbar menu, which
++// start downloads without one, or the browser itself loading the address, as
++// when a link is opened from another app or typed in the address bar
++// (browser_initiated: the navigation's transition is one only the browser can set). A page that
++// starts a download by itself, with no tap, still stays in Bare. Never from
++// Incognito, never once the tab it came from is gone, never for an extension's
++// download or a retry.
+ bool ShouldHandOffToExternalApp(download::DownloadSource source,
+                                 bool has_user_gesture,
++                                bool browser_initiated,
+                                 bool is_off_the_record,
+                                 bool has_web_contents);
+ 
+diff --git a/chrome/browser/download/bare_download_handoff_unittest.cc b/chrome/browser/download/bare_download_handoff_unittest.cc
+index ee6bf7d8710..0d8f29a7255 100644
+--- a/chrome/browser/download/bare_download_handoff_unittest.cc
++++ b/chrome/browser/download/bare_download_handoff_unittest.cc
+@@ -4,8 +4,11 @@
+ 
+ #include "chrome/browser/download/bare_download_handoff.h"
+ 
++#include <optional>
++
+ #include "net/cookies/cookie_partition_key.h"
+ #include "net/cookies/site_for_cookies.h"
++#include "ui/base/page_transition_types.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ 
+ namespace bare_download {
+@@ -16,37 +19,109 @@ using Context = net::CookieOptions::SameSiteCookieContext::ContextType;
+ 
+ TEST(BareDownloadHandoffTest, OnlyWhatTheUserStarted) {
+   // A tap carries a gesture, whatever path the download takes.
+-  EXPECT_TRUE(ShouldHandOffToExternalApp(DownloadSource::NAVIGATION, true,
+-                                         false, true));
+-  EXPECT_TRUE(ShouldHandOffToExternalApp(DownloadSource::FROM_RENDERER, true,
+-                                         false, true));
+-  // Script with no tap.
+-  EXPECT_FALSE(ShouldHandOffToExternalApp(DownloadSource::NAVIGATION, false,
+-                                          false, true));
+-  EXPECT_FALSE(ShouldHandOffToExternalApp(DownloadSource::FROM_RENDERER, false,
+-                                          false, true));
++  EXPECT_TRUE(ShouldHandOffToExternalApp(DownloadSource::NAVIGATION,
++                                         true, false, false, true));
++  EXPECT_TRUE(ShouldHandOffToExternalApp(DownloadSource::FROM_RENDERER,
++                                         true, false, false, true));
++  // Script with no tap, started by a page.
++  EXPECT_FALSE(ShouldHandOffToExternalApp(DownloadSource::NAVIGATION,
++                                          false, false, false, true));
++  EXPECT_FALSE(ShouldHandOffToExternalApp(DownloadSource::FROM_RENDERER,
++                                          false, false, false, true));
+   // The menus start downloads without a gesture.
+-  EXPECT_TRUE(ShouldHandOffToExternalApp(DownloadSource::CONTEXT_MENU, false,
+-                                         false, true));
+-  EXPECT_TRUE(ShouldHandOffToExternalApp(DownloadSource::TOOLBAR_MENU, false,
+-                                         false, true));
++  EXPECT_TRUE(ShouldHandOffToExternalApp(DownloadSource::CONTEXT_MENU,
++                                         false, false, false, true));
++  EXPECT_TRUE(ShouldHandOffToExternalApp(DownloadSource::TOOLBAR_MENU,
++                                         false, false, false, true));
+   // Never these, gesture or not.
+   for (DownloadSource source :
+        {DownloadSource::EXTENSION_API, DownloadSource::EXTENSION_INSTALLER,
+         DownloadSource::RETRY, DownloadSource::RETRY_FROM_BUBBLE,
+         DownloadSource::OFFLINE_PAGE}) {
+-    EXPECT_FALSE(ShouldHandOffToExternalApp(source, true, false, true))
++    EXPECT_FALSE(ShouldHandOffToExternalApp(source, true, false, false, true))
+         << static_cast<int>(source);
+   }
+ }
+ 
++TEST(BareDownloadHandoffTest, BrowserLoadedAddressIsTheUsers) {
++  // A link opened from another app, or a typed address, loads without a
++  // gesture and without a page that started it. It follows the setting.
++  EXPECT_TRUE(ShouldHandOffToExternalApp(DownloadSource::NAVIGATION, false,
++                                         true, false, true));
++  EXPECT_TRUE(ShouldHandOffToExternalApp(DownloadSource::FROM_RENDERER, false,
++                                         true, false, true));
++  // A page's own script or redirect still stays in Bare.
++  EXPECT_FALSE(ShouldHandOffToExternalApp(DownloadSource::NAVIGATION, false,
++                                          false, false, true));
++  // Never from Incognito or without a tab, and never these sources.
++  EXPECT_FALSE(ShouldHandOffToExternalApp(DownloadSource::NAVIGATION, false,
++                                          true, true, true));
++  EXPECT_FALSE(ShouldHandOffToExternalApp(DownloadSource::NAVIGATION, false,
++                                          true, false, false));
++  for (DownloadSource source :
++       {DownloadSource::EXTENSION_API, DownloadSource::EXTENSION_INSTALLER,
++        DownloadSource::RETRY, DownloadSource::RETRY_FROM_BUBBLE,
++        DownloadSource::OFFLINE_PAGE}) {
++    EXPECT_FALSE(ShouldHandOffToExternalApp(source, false, true, false, true))
++        << static_cast<int>(source);
++  }
++}
++
++TEST(BareDownloadHandoffTest, OnlyTheBrowserCanSetABrowserTransition) {
++  using ui::PageTransitionFromInt;
++  auto t = [](int v) { return std::optional<ui::PageTransition>(PageTransitionFromInt(v)); };
++  // No transition recorded: not the browser's.
++  EXPECT_FALSE(IsBrowserInitiatedTransition(std::nullopt));
++  // What a page can send.
++  EXPECT_FALSE(IsBrowserInitiatedTransition(t(ui::PAGE_TRANSITION_LINK)));
++  EXPECT_FALSE(IsBrowserInitiatedTransition(t(ui::PAGE_TRANSITION_AUTO_SUBFRAME)));
++  EXPECT_FALSE(IsBrowserInitiatedTransition(t(ui::PAGE_TRANSITION_MANUAL_SUBFRAME)));
++  EXPECT_FALSE(IsBrowserInitiatedTransition(t(ui::PAGE_TRANSITION_FORM_SUBMIT)));
++  EXPECT_FALSE(IsBrowserInitiatedTransition(
++      t(ui::PAGE_TRANSITION_LINK | ui::PAGE_TRANSITION_CLIENT_REDIRECT)));
++  EXPECT_FALSE(IsBrowserInitiatedTransition(
++      t(ui::PAGE_TRANSITION_LINK | ui::PAGE_TRANSITION_SERVER_REDIRECT)));
++  // What only the browser can send.
++  EXPECT_TRUE(IsBrowserInitiatedTransition(
++      t(ui::PAGE_TRANSITION_LINK | ui::PAGE_TRANSITION_FROM_API)));
++  EXPECT_TRUE(IsBrowserInitiatedTransition(
++      t(ui::PAGE_TRANSITION_TYPED | ui::PAGE_TRANSITION_FROM_ADDRESS_BAR)));
++  EXPECT_TRUE(IsBrowserInitiatedTransition(t(ui::PAGE_TRANSITION_TYPED)));
++  EXPECT_TRUE(IsBrowserInitiatedTransition(t(ui::PAGE_TRANSITION_AUTO_BOOKMARK)));
++  EXPECT_TRUE(IsBrowserInitiatedTransition(t(ui::PAGE_TRANSITION_RELOAD)));
++}
++
++// A page can call history.back() or history.go(n) with no tap; the browser
++// replays the stored entry's transition with FORWARD_BACK added. Back and go(n)
++// both arrive that way, for every kind of entry: none is the user's own start.
++TEST(BareDownloadHandoffTest, HistoryNavigationIsNeverBrowserInitiated) {
++  auto t = [](int v) { return std::optional<ui::PageTransition>(ui::PageTransitionFromInt(v)); };
++  const int kBack = ui::PAGE_TRANSITION_FORWARD_BACK;
++  // An entry the user typed, bookmarked or opened from another app.
++  EXPECT_FALSE(IsBrowserInitiatedTransition(
++      t(ui::PAGE_TRANSITION_TYPED | ui::PAGE_TRANSITION_FROM_ADDRESS_BAR | kBack)));
++  EXPECT_FALSE(IsBrowserInitiatedTransition(t(ui::PAGE_TRANSITION_TYPED | kBack)));
++  EXPECT_FALSE(IsBrowserInitiatedTransition(
++      t(ui::PAGE_TRANSITION_AUTO_BOOKMARK | kBack)));
++  EXPECT_FALSE(IsBrowserInitiatedTransition(
++      t(ui::PAGE_TRANSITION_LINK | ui::PAGE_TRANSITION_FROM_API | kBack)));
++  // An entry started by a link or a reload.
++  EXPECT_FALSE(IsBrowserInitiatedTransition(t(ui::PAGE_TRANSITION_LINK | kBack)));
++  EXPECT_FALSE(IsBrowserInitiatedTransition(t(ui::PAGE_TRANSITION_RELOAD | kBack)));
++  // The same entries without FORWARD_BACK still count as the browser's.
++  EXPECT_TRUE(IsBrowserInitiatedTransition(
++      t(ui::PAGE_TRANSITION_LINK | ui::PAGE_TRANSITION_FROM_API)));
++  EXPECT_TRUE(IsBrowserInitiatedTransition(t(ui::PAGE_TRANSITION_TYPED)));
++  EXPECT_TRUE(IsBrowserInitiatedTransition(t(ui::PAGE_TRANSITION_AUTO_BOOKMARK)));
++}
++
+ TEST(BareDownloadHandoffTest, NeverFromIncognitoOrWithoutATab) {
+-  EXPECT_FALSE(ShouldHandOffToExternalApp(DownloadSource::NAVIGATION, true,
+-                                          true, true));
+-  EXPECT_FALSE(ShouldHandOffToExternalApp(DownloadSource::CONTEXT_MENU, false,
+-                                          true, true));
+-  EXPECT_FALSE(ShouldHandOffToExternalApp(DownloadSource::NAVIGATION, true,
+-                                          false, false));
++  EXPECT_FALSE(ShouldHandOffToExternalApp(DownloadSource::NAVIGATION,
++                                          true, false, true, true));
++  EXPECT_FALSE(ShouldHandOffToExternalApp(DownloadSource::CONTEXT_MENU,
++                                          false, false, true, true));
++  EXPECT_FALSE(ShouldHandOffToExternalApp(DownloadSource::NAVIGATION,
++                                          true, false, false, false));
+ }
+ 
+ net::IsolationInfo MainFrame(const url::Origin& top) {
+diff --git a/chrome/browser/download/chrome_download_manager_delegate.cc b/chrome/browser/download/chrome_download_manager_delegate.cc
+index 6148975adb1..5399b687e1d 100644
+--- a/chrome/browser/download/chrome_download_manager_delegate.cc
++++ b/chrome/browser/download/chrome_download_manager_delegate.cc
+@@ -1361,7 +1361,9 @@ bool ChromeDownloadManagerDelegate::InterceptDownloadForExternalApp(
+   // starts by itself is downloaded by Bare. Incognito downloads stay in Bare.
+   if (!bare_download::ShouldHandOffToExternalApp(
+           info.download_source, info.has_user_gesture,
+-          profile_->IsOffTheRecord(), web_contents != nullptr)) {
++          bare_download::IsBrowserInitiatedTransition(info.transition_type),
++          profile_->IsOffTheRecord(),
++          web_contents != nullptr)) {
+     return false;
+   }
+   if (ChromePolicyBlocklistServiceFactory::GetForProfile(profile_)

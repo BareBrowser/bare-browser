@@ -1,0 +1,56 @@
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/ToolbarPositionController.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/ToolbarPositionController.java
+index 99e9aaaaee5..e8922d09023 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/ToolbarPositionController.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/ToolbarPositionController.java
+@@ -188,6 +188,10 @@ public class ToolbarPositionController implements OnSharedPreferenceChangeListen
+     private @Nullable EdgeToEdgeController mEdgeToEdgeController;
+     private @Nullable Callback<EdgeToEdgeController> mEdgeToEdgeControllerCallback;
+     private int mTopInset;
++    // Bare: the top inset the toolbar would take at the top, whatever the position is now. The
++    // padding is for a toolbar at the top, under the status bar; Bare also keeps the bar at the
++    // bottom on the New tab page once it is tapped, where nothing else removes the padding.
++    private int mBareWantedTopInset;
+     private boolean mIsFirstPositionChange;
+ 
+     private final SettableNonNullObservableSupplier<Integer> mCurrentPosition;
+@@ -654,12 +658,24 @@ public class ToolbarPositionController implements OnSharedPreferenceChangeListen
+         }
+ 
+         if (newControlsPosition == ControlsPosition.TOP) {
++            // Bare: the padding that was dropped at the bottom comes back with the toolbar.
++            if (mBareWantedTopInset > 0 && mTopInset == 0) {
++                mTopInset = mBareWantedTopInset;
++                mToolbarLayout.onToEdgeChange(mTopInset);
++            }
+             newTopHeight = mBrowserControlsSizer.getTopControlsHeight() + controlContainerHeight;
+             updateLayerVisibility(animatingToTop);
+             mControlContainer.getView().setTranslationY(0);
+             mToolbarProgressBarContainer.setTranslationY(0);
+         } else {
+             maybeForceBottomToolbarLayoutUpdateAndCapture(ntpShowing);
++            // Bare: whatever the call above skipped, a bottom toolbar takes no top padding. Done
++            // before the layers are sized, like the call above.
++            if (mTopInset != 0) {
++                mTopInset = 0;
++                mToolbarLayout.onToEdgeChange(0);
++                mControlContainer.doSynchronousLayout(/* forceCaptureAfterLayout= */ true);
++            }
+ 
+             newTopHeight = mBrowserControlsSizer.getTopControlsHeight() - controlContainerHeight;
+             updateLayerVisibility(animatingToBottom);
+@@ -1056,6 +1072,15 @@ public class ToolbarPositionController implements OnSharedPreferenceChangeListen
+                                 || (mEdgeToEdgeController != null
+                                         && mEdgeToEdgeController.tabShouldDrawFullTopEdgeToEdge()));
+ 
++        mBareWantedTopInset = shouldToolbarConsumeTopInset ? systemTopInset : 0;
++        // Bare: no top padding on a toolbar at the bottom. It would be an empty band above the bar.
++        if (mCurrentPosition.get() == ControlsPosition.BOTTOM) {
++            if (mTopInset == 0) return false;
++            mTopInset = 0;
++            mToolbarLayout.onToEdgeChange(0);
++            return true;
++        }
++
+         // Exits early if the top padding doesn't need adjusting.
+         if (NtpCustomizationUtils.shouldSkipTopInsetsChange(
+                 mTopInset, systemTopInset, shouldToolbarConsumeTopInset)) {

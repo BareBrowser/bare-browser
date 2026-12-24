@@ -1,0 +1,89 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+index 2d16bbe1a57..508d18d7476 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+@@ -677,7 +677,8 @@ public final class AdaptiveBarController
+         }
+         String title = tab == null || tab.getTitle() == null ? "" : tab.getTitle();
+         Bitmap favicon = tab == null ? null : TabFavicon.getBitmap(tab);
+-        return new AdaptiveRailView.Chip(host.isEmpty() ? title : host, favicon);
++        return new AdaptiveRailView.Chip(
++                host.isEmpty() ? title : host, favicon, !host.isEmpty());
+     }
+ 
+     private static String hostOf(@Nullable Tab tab) {
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java
+index 183ff326596..0bcbb91da7a 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java
+@@ -30,9 +30,16 @@ final class AdaptiveRailView extends View {
+         final String mLabel;
+         final @Nullable Bitmap mFavicon;
+ 
++        final boolean mIsSite;
++
+         Chip(String label, @Nullable Bitmap favicon) {
++            this(label, favicon, false);
++        }
++
++        Chip(String label, @Nullable Bitmap favicon, boolean isSite) {
+             mLabel = label;
+             mFavicon = favicon;
++            mIsSite = isSite;
+         }
+     }
+ 
+@@ -239,9 +246,16 @@ final class AdaptiveRailView extends View {
+         // Centred on the chip as in the resting pill, unless that would run into the icon.
+         float textLeft = Math.max(start, -mText.measureText(label, 0, label.length()) / 2f);
+         float room = half - pad - textLeft;
+-        int fit = mText.breakText(label, 0, label.length(), true, room, null);
+-        String shown =
+-                fit < label.length() && fit > 1 ? label.subSequence(0, fit - 1) + "…" : label.subSequence(0, fit).toString();
++        // A site is cut at its start, so that its real ending stays in view; a title at its end.
++        int fit = mText.breakText(label, 0, label.length(), !chip.mIsSite, room, null);
++        String shown;
++        if (fit >= label.length() || fit <= 1) {
++            shown = label.subSequence(0, fit).toString();
++        } else if (chip.mIsSite) {
++            shown = "…" + label.subSequence(label.length() - fit + 1, label.length());
++        } else {
++            shown = label.subSequence(0, fit - 1) + "…";
++        }
+         Paint.FontMetrics fm = mText.getFontMetrics();
+         canvas.drawText(shown, textLeft, -(fm.ascent + fm.descent) / 2f, mText);
+         canvas.restore();
+diff --git a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java
+index 86cd1839c8a..25f3721061b 100644
+--- a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java
++++ b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java
+@@ -610,7 +610,7 @@ public class UrlBar extends AutocompleteEditText {
+ 
+     /**
+      * Bare: on the Adaptive bar the resting name, or the hint, sits in the middle of the whole
+-     * pill. One too long for that starts after the site icon.
++     * pill. A host too long for that shows its end, where the site's real domain is.
+      */
+     private void bareCentre() {
+         if (!sBareShortNames || isFocused() || mBareSlide != null) return;
+@@ -625,6 +625,10 @@ public class UrlBar extends AutocompleteEditText {
+         float pill = ((View) getParent()).getWidth();
+         float left = pill / 2f - getLeft() - getTranslationX() - width / 2f;
+         left = Math.max(start, Math.min(left, start + Math.max(0f, room - width)));
++        if (!empty && mOriginEndIndex > 0) {
++            float end = getPaint().measureText(text, 0, Math.min(mOriginEndIndex, text.length()));
++            if (end > room) left = start + room - end;
++        }
+         // Where the text begins inside the very wide layout of a single line.
+         float origin;
+         if (!empty) {
+@@ -659,7 +663,8 @@ public class UrlBar extends AutocompleteEditText {
+     protected float getRightFadingEdgeStrength() {
+         if (!sBareShortNames || isFocused() || getLayout() == null) return 0.0f;
+         float room = getWidth() - getCompoundPaddingLeft() - getCompoundPaddingRight();
+-        return getLayout().getLineWidth(0) - getScrollX() > room ? 1.0f : 0.0f;
++        // A pixel of slack, so that a name scrolled to its very end does not fade there.
++        return getLayout().getLineWidth(0) - getScrollX() > room + 1 ? 1.0f : 0.0f;
+     }
+ 
+     @Override

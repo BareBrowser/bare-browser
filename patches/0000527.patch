@@ -1,0 +1,450 @@
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 12415298bba..d434814fbea 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -1315,6 +1315,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/suggestions/tile/TileGroupDelegateImpl.java",
+   "java/src/org/chromium/chrome/browser/suggestions/tile/TileInteractionDelegateImpl.java",
+   "java/src/org/chromium/chrome/browser/suggestions/tile/TileMovement.java",
++  "java/src/org/chromium/chrome/browser/suggestions/tile/BarePageDots.java",
+   "java/src/org/chromium/chrome/browser/suggestions/tile/BareTileIcons.java",
+   "java/src/org/chromium/chrome/browser/suggestions/tile/TileRenderer.java",
+   "java/src/org/chromium/chrome/browser/suggestions/tile/TileUtils.java",
+diff --git a/chrome/android/java/res/layout/mv_tiles_layout.xml b/chrome/android/java/res/layout/mv_tiles_layout.xml
+index d80634adcea..2cf212ad507 100644
+--- a/chrome/android/java/res/layout/mv_tiles_layout.xml
++++ b/chrome/android/java/res/layout/mv_tiles_layout.xml
+@@ -4,30 +4,35 @@ Copyright 2022 The Chromium Authors
+ Use of this source code is governed by a BSD-style license that can be
+ found in the LICENSE file.
+ -->
+-
+-<!-- Bare: the shortcuts sit in a grid of four columns. Two rows show at a time and the
+-     rest scroll up and down inside the card. -->
+-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
++<!-- Bare: the shortcuts sit in pages of four columns and two rows. More pages go to the right,
++     reached by swiping sideways, with a row of dots under the grid. -->
++<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+     android:layout_width="match_parent"
+     android:layout_height="wrap_content"
++    android:orientation="vertical"
+     android:background="@drawable/home_surface_ui_background"
+     android:paddingStart="@dimen/bare_mvt_grid_padding_horizontal"
+     android:paddingEnd="@dimen/bare_mvt_grid_padding_horizontal"
+     android:paddingTop="@dimen/bare_mvt_grid_padding_top"
+     android:paddingBottom="@dimen/bare_mvt_grid_padding_bottom">
+-
+   <org.chromium.chrome.browser.suggestions.tile.MostVisitedTilesScrollView
+       android:id="@+id/mv_tiles_scroll_view"
+       android:layout_width="match_parent"
+       android:layout_height="wrap_content"
+       android:overScrollMode="never"
+-      android:scrollbars="vertical"
+-      android:scrollbarStyle="insideOverlay">
+-
++      android:scrollbars="none">
+     <org.chromium.chrome.browser.suggestions.tile.MostVisitedTilesLayout
+         android:id="@+id/mv_tiles_layout"
+-        android:layout_width="match_parent"
++        android:layout_width="wrap_content"
+         android:layout_height="wrap_content"
+         android:orientation="horizontal" />
+   </org.chromium.chrome.browser.suggestions.tile.MostVisitedTilesScrollView>
+-</FrameLayout>
++  <org.chromium.chrome.browser.suggestions.tile.BarePageDots
++      android:id="@+id/mv_tiles_page_dots"
++      android:layout_width="wrap_content"
++      android:layout_height="wrap_content"
++      android:layout_gravity="center_horizontal"
++      android:paddingTop="6dp"
++      android:paddingBottom="6dp"
++      android:visibility="gone" />
++</LinearLayout>
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/suggestions/SuggestionsConfig.java b/chrome/android/java/src/org/chromium/chrome/browser/suggestions/SuggestionsConfig.java
+index 94533e0e26a..12ad3463a8b 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/suggestions/SuggestionsConfig.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/suggestions/SuggestionsConfig.java
+@@ -26,10 +26,10 @@ public final class SuggestionsConfig {
+      * Maximum number of tiles that is explicitly supported. UMA relies on this value, so even if
+      * the UI supports it, getting more can raise unexpected issues.
+      */
+-    public static final int MAX_TILE_COUNT = 16;
++    public static final int MAX_TILE_COUNT = 32;
+ 
+     /** Maximum number of custom tiles supported. In C++ backend this is `kMaxNumCustomLinks`. */
+-    public static final int MAX_NUM_CUSTOM_LINKS = 16;
++    public static final int MAX_NUM_CUSTOM_LINKS = 32;
+ 
+     /** Maximum length of Custom Tiles name. */
+     public static final int MAX_CUSTOM_TILES_NAME_LENGTH = 50;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/BarePageDots.java b/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/BarePageDots.java
+new file mode 100644
+index 00000000000..1a1fb6fa554
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/BarePageDots.java
+@@ -0,0 +1,75 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.suggestions.tile;
++
++import android.content.Context;
++import android.content.res.TypedArray;
++import android.graphics.Canvas;
++import android.graphics.Paint;
++import android.util.AttributeSet;
++import android.view.View;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++
++/** Bare: the dots under the shortcut grid. The page in view is the bright one. */
++@NullMarked
++public class BarePageDots extends View {
++    private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final float mRadius;
++    private final float mGap;
++    private final int mColor;
++    private int mCount = 1;
++    private float mPosition;
++
++    public BarePageDots(Context context, @Nullable AttributeSet attrs) {
++        super(context, attrs);
++        float density = context.getResources().getDisplayMetrics().density;
++        mRadius = 3 * density;
++        mGap = 8 * density;
++        TypedArray array = context.obtainStyledAttributes(new int[] {android.R.attr.textColorPrimary});
++        mColor = array.getColor(0, 0xFFFFFFFF);
++        array.recycle();
++        setVisibility(GONE);
++    }
++
++    /** {@code position} counts pages, so 1.5 is half way between the second and the third. */
++    void setState(int count, float position) {
++        boolean visible = count > 1;
++        if (visible != (getVisibility() == VISIBLE)) setVisibility(visible ? VISIBLE : GONE);
++        if (count != mCount) {
++            mCount = count;
++            mPosition = position;
++            requestLayout();
++            invalidate();
++        } else if (Math.abs(position - mPosition) > 0.001f) {
++            mPosition = position;
++            invalidate();
++        }
++    }
++
++    @Override
++    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
++        float width = mCount * 2 * mRadius + Math.max(0, mCount - 1) * mGap;
++        setMeasuredDimension(
++                resolveSize((int) Math.ceil(width) + getPaddingLeft() + getPaddingRight(), widthMeasureSpec),
++                resolveSize((int) Math.ceil(2 * mRadius) + getPaddingTop() + getPaddingBottom(), heightMeasureSpec));
++    }
++
++    @Override
++    protected void onDraw(Canvas canvas) {
++        float total = mCount * 2 * mRadius + Math.max(0, mCount - 1) * mGap;
++        float x = (getWidth() - total) / 2f + mRadius;
++        float y = getHeight() / 2f;
++        for (int i = 0; i < mCount; i++) {
++            // The dot nearest the position is bright, and a dot fades as the position leaves it.
++            float near = Math.max(0f, 1f - Math.abs(i - mPosition));
++            mPaint.setColor(mColor);
++            mPaint.setAlpha(Math.round(70 + 185 * near));
++            canvas.drawCircle(x, y, mRadius, mPaint);
++            x += 2 * mRadius + mGap;
++        }
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/MostVisitedTilesLayout.java b/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/MostVisitedTilesLayout.java
+index 4ecfa9f8077..a988ae10d7c 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/MostVisitedTilesLayout.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/MostVisitedTilesLayout.java
+@@ -49,6 +49,11 @@ public class MostVisitedTilesLayout extends TilesLinearLayout {
+     private @Px int mGridStart;
+     private @Px int mGridRowHeight;
+     private int mGridRowCount;
++    // Bare: the shortcuts are laid out in pages of GRID_COLUMNS x PAGE_ROWS, side by side.
++    static final int PAGE_ROWS = 2;
++    private @Px int mPageWidth;
++    private @Px int mGridPageWidth;
++    private int mPageCount = 1;
+ 
+     /** Constructor for inflating from XML. */
+     public MostVisitedTilesLayout(Context context, AttributeSet attrs) {
+@@ -73,6 +78,16 @@ public class MostVisitedTilesLayout extends TilesLinearLayout {
+         return getParent() instanceof MostVisitedTilesScrollView;
+     }
+ 
++    /** Bare: the width of one page, set by the scroll view before it measures the grid. */
++    void setPageWidth(@Px int width) {
++        mPageWidth = width;
++    }
++
++    /** Bare: how many pages of shortcuts there are. */
++    int getPageCount() {
++        return mPageCount;
++    }
++
+     /** Bare: height of the first {@code rows} rows of the grid, or less if there are fewer. */
+     @Px
+     int getVisibleRowsHeight(int rows) {
+@@ -86,7 +101,8 @@ public class MostVisitedTilesLayout extends TilesLinearLayout {
+     }
+ 
+     private void measureGrid(int widthMeasureSpec) {
+-        int width = MeasureSpec.getSize(widthMeasureSpec);
++        int width = mPageWidth > 0 ? mPageWidth : MeasureSpec.getSize(widthMeasureSpec);
++        mGridPageWidth = width;
+         int inner = Math.max(0, width - getPaddingLeft() - getPaddingRight());
+         mGridCellWidth = Math.min(inner / GRID_COLUMNS, mGridCellMaxWidth);
+         mGridStart = getPaddingLeft() + (inner - mGridCellWidth * GRID_COLUMNS) / 2;
+@@ -106,9 +122,11 @@ public class MostVisitedTilesLayout extends TilesLinearLayout {
+             }
+         }
+         mGridRowHeight = rowHeight;
+-        mGridRowCount = (cells + GRID_COLUMNS - 1) / GRID_COLUMNS;
++        mGridRowCount = Math.min(PAGE_ROWS, (cells + GRID_COLUMNS - 1) / GRID_COLUMNS);
++        mPageCount = Math.max(1, (cells + GRID_COLUMNS * PAGE_ROWS - 1) / (GRID_COLUMNS * PAGE_ROWS));
+         setMeasuredDimension(
+-                width, mGridRowCount * mGridRowHeight + getPaddingTop() + getPaddingBottom());
++                width * mPageCount,
++                mGridRowCount * mGridRowHeight + getPaddingTop() + getPaddingBottom());
+     }
+ 
+     private void layoutGrid() {
+@@ -120,10 +138,12 @@ public class MostVisitedTilesLayout extends TilesLinearLayout {
+                 child.layout(0, 0, 0, 0);
+                 continue;
+             }
+-            int column = cell % GRID_COLUMNS;
+-            int row = cell / GRID_COLUMNS;
++            int inPage = cell % (GRID_COLUMNS * PAGE_ROWS);
++            int page = cell / (GRID_COLUMNS * PAGE_ROWS);
++            int column = inPage % GRID_COLUMNS;
++            int row = inPage / GRID_COLUMNS;
+             if (isRtl) column = GRID_COLUMNS - 1 - column;
+-            int left = mGridStart + column * mGridCellWidth;
++            int left = page * mGridPageWidth + mGridStart + column * mGridCellWidth;
+             int top = getPaddingTop() + row * mGridRowHeight;
+             // Center each tile in its cell row, in case one is shorter.
+             top += (mGridRowHeight - child.getMeasuredHeight()) / 2;
+@@ -283,10 +303,9 @@ public class MostVisitedTilesLayout extends TilesLinearLayout {
+             super.onLayout(changed, left, top, right, bottom);
+         }
+         if (mTileToMoveInViewIdx != null && isGridMode()) {
+-            Integer scrollYPx = getScrollYToMakeTileVisible(mTileToMoveInViewIdx);
+-            if (scrollYPx != null) {
+-                ((ScrollView) getParent()).smoothScrollTo(0, scrollYPx.intValue());
+-            }
++            // Show the page the tile is on.
++            int page = mTileToMoveInViewIdx / (GRID_COLUMNS * PAGE_ROWS);
++            ((HorizontalScrollView) getParent()).smoothScrollTo(page * mGridPageWidth, 0);
+             mTileToMoveInViewIdx = null;
+         }
+         if (mTileToMoveInViewIdx != null) {
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/MostVisitedTilesScrollView.java b/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/MostVisitedTilesScrollView.java
+index 860e6b72846..b58d74dec6e 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/MostVisitedTilesScrollView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/suggestions/tile/MostVisitedTilesScrollView.java
+@@ -10,24 +10,25 @@ import android.view.MotionEvent;
+ import android.view.View;
+ import android.view.ViewConfiguration;
+ import android.view.ViewParent;
+-import android.widget.ScrollView;
++import android.widget.HorizontalScrollView;
+ 
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
+ 
+ /**
+- * Bare: the box that holds the shortcut grid. It is as tall as two rows and scrolls up and down
+- * when there are more.
++ * Bare: pages the shortcut grid. A page holds four columns and two rows; more shortcuts go on
++ * pages to the right, reached by swiping sideways. A row of dots under the grid shows which page
++ * is in view.
+  *
+- * <p>The page around it scrolls the same way, so the box has to decide who gets a swipe. On touch
+- * down it asks the page to wait. Once the finger has moved far enough: a mostly vertical swipe
+- * that the grid can still follow stays in the grid; anything else goes back to the page. When a
+- * tile drag has started (long press), the drag keeps the gesture.
++ * <p>A swipe that is mostly sideways belongs to the grid while it has another page to go to; a
++ * mostly vertical one goes to the page behind it.
+  */
+ @NullMarked
+-public class MostVisitedTilesScrollView extends ScrollView {
+-    /** Number of rows shown before the grid has to scroll. */
+-    static final int VISIBLE_ROWS = 2;
++public class MostVisitedTilesScrollView extends HorizontalScrollView {
++    static final int VISIBLE_ROWS = MostVisitedTilesLayout.PAGE_ROWS;
++
++    private static final long SETTLE_DELAY_MS = 100;
+ 
+     private final int mTouchSlop;
+     private float mDownX;
+@@ -35,20 +36,39 @@ public class MostVisitedTilesScrollView extends ScrollView {
+     private boolean mHolding;
+     private boolean mDecided;
+     private boolean mChildHoldsGesture;
++    private boolean mTouching;
++    private @Nullable BarePageDots mDots;
++    private final Runnable mSettle = this::settle;
+ 
+     public MostVisitedTilesScrollView(Context context, @Nullable AttributeSet attrs) {
+         super(context, attrs);
+         mTouchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+         setFillViewport(false);
++        setHorizontalScrollBarEnabled(false);
++    }
++
++    @Override
++    protected void onAttachedToWindow() {
++        super.onAttachedToWindow();
++        if (getParent() instanceof View parent) {
++            mDots = parent.findViewById(R.id.mv_tiles_page_dots);
++        }
+     }
+ 
+     @Override
+     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+-        super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+         View child = getChildCount() > 0 ? getChildAt(0) : null;
++        if (child instanceof MostVisitedTilesLayout grid && grid.isGridMode()) {
++            grid.setPageWidth(
++                    Math.max(
++                            0,
++                            MeasureSpec.getSize(widthMeasureSpec)
++                                    - getPaddingLeft()
++                                    - getPaddingRight()));
++        }
++        super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+         if (!(child instanceof MostVisitedTilesLayout grid) || !grid.isGridMode()) return;
+-        int height =
+-                grid.getVisibleRowsHeight(VISIBLE_ROWS) + getPaddingTop() + getPaddingBottom();
++        int height = grid.getVisibleRowsHeight(VISIBLE_ROWS) + getPaddingTop() + getPaddingBottom();
+         int mode = MeasureSpec.getMode(heightMeasureSpec);
+         if (mode == MeasureSpec.EXACTLY) return;
+         if (mode == MeasureSpec.AT_MOST) {
+@@ -60,24 +80,65 @@ public class MostVisitedTilesScrollView extends ScrollView {
+     @Override
+     protected void onLayout(boolean changed, int l, int t, int r, int b) {
+         super.onLayout(changed, l, t, r, b);
+-        // Keep the scroll position valid when rows go away.
+-        int maxScroll = Math.max(0, getScrollRange());
+-        if (getScrollY() > maxScroll) scrollTo(0, maxScroll);
++        updateDots();
++    }
++
++    @Override
++    protected void onScrollChanged(int l, int t, int oldl, int oldt) {
++        super.onScrollChanged(l, t, oldl, oldt);
++        updateDots();
++        if (!mTouching) {
++            removeCallbacks(mSettle);
++            postDelayed(mSettle, SETTLE_DELAY_MS);
++        }
+     }
+ 
+-    private int getScrollRange() {
+-        if (getChildCount() == 0) return 0;
+-        return getChildAt(0).getHeight() - (getHeight() - getPaddingTop() - getPaddingBottom());
++    private int pageWidth() {
++        return getWidth() - getPaddingLeft() - getPaddingRight();
++    }
++
++    private int pageCount() {
++        View child = getChildCount() > 0 ? getChildAt(0) : null;
++        return child instanceof MostVisitedTilesLayout grid ? grid.getPageCount() : 1;
++    }
++
++    private void updateDots() {
++        if (mDots == null) return;
++        int width = pageWidth();
++        int count = pageCount();
++        float position = width > 0 ? getScrollX() / (float) width : 0f;
++        BarePageDots dots = mDots;
++        // Not from inside a layout pass: showing the dots changes the layout.
++        dots.post(() -> dots.setState(count, position));
++    }
++
++    /** Rests on the nearest page. */
++    private void settle() {
++        int width = pageWidth();
++        if (width <= 0 || mTouching) return;
++        int page = Math.max(0, Math.min(pageCount() - 1, Math.round(getScrollX() / (float) width)));
++        if (page * width != getScrollX()) smoothScrollTo(page * width, 0);
++    }
++
++    @Override
++    public void fling(int velocityX) {
++        int width = pageWidth();
++        if (width <= 0) {
++            super.fling(velocityX);
++            return;
++        }
++        // A fling turns one page, not several.
++        int base = (int) Math.floor(getScrollX() / (float) width);
++        int page = Math.max(0, Math.min(pageCount() - 1, velocityX > 0 ? base + 1 : base));
++        smoothScrollTo(page * width, 0);
+     }
+ 
+-    /** Whether there are rows hidden above or below. */
+     boolean canScrollGrid() {
+-        return canScrollVertically(1) || canScrollVertically(-1);
++        return canScrollHorizontally(1) || canScrollHorizontally(-1);
+     }
+ 
+     @Override
+     public void requestDisallowInterceptTouchEvent(boolean disallowIntercept) {
+-        // A child (the tile drag) wants the gesture for itself.
+         if (disallowIntercept) mChildHoldsGesture = true;
+         super.requestDisallowInterceptTouchEvent(disallowIntercept);
+     }
+@@ -86,6 +147,8 @@ public class MostVisitedTilesScrollView extends ScrollView {
+     public boolean dispatchTouchEvent(MotionEvent ev) {
+         switch (ev.getActionMasked()) {
+             case MotionEvent.ACTION_DOWN:
++                mTouching = true;
++                removeCallbacks(mSettle);
+                 mDownX = ev.getX();
+                 mDownY = ev.getY();
+                 mDecided = false;
+@@ -99,10 +162,9 @@ public class MostVisitedTilesScrollView extends ScrollView {
+                     float dy = ev.getY() - mDownY;
+                     if (Math.max(Math.abs(dx), Math.abs(dy)) > mTouchSlop) {
+                         mDecided = true;
+-                        // Finger moving up scrolls the grid down, and the other way round.
+                         boolean gridCanFollow =
+-                                Math.abs(dy) > Math.abs(dx)
+-                                        && canScrollVertically(dy < 0 ? 1 : -1);
++                                Math.abs(dx) > Math.abs(dy)
++                                        && canScrollHorizontally(dx < 0 ? 1 : -1);
+                         if (!gridCanFollow && !mChildHoldsGesture) {
+                             mHolding = false;
+                             holdParent(false);
+@@ -113,6 +175,9 @@ public class MostVisitedTilesScrollView extends ScrollView {
+             case MotionEvent.ACTION_UP:
+             case MotionEvent.ACTION_CANCEL:
+                 mHolding = false;
++                mTouching = false;
++                removeCallbacks(mSettle);
++                postDelayed(mSettle, SETTLE_DELAY_MS);
+                 break;
+             default:
+                 break;
+diff --git a/components/ntp_tiles/constants.cc b/components/ntp_tiles/constants.cc
+index 9bed0f08728..13ce5fe742f 100644
+--- a/components/ntp_tiles/constants.cc
++++ b/components/ntp_tiles/constants.cc
+@@ -10,7 +10,7 @@ namespace ntp_tiles {
+ 
+ #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+ // Bare: the new tab page grid holds up to 16 shortcuts.
+-const size_t kMaxNumCustomLinks = 16;
++const size_t kMaxNumCustomLinks = 32;
+ #else
+ const size_t kMaxNumCustomLinks = 10;
+ #endif
