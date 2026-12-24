@@ -1,0 +1,2570 @@
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 6d81f2225b3..45bc487b08b 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -334,7 +334,9 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java",
+   "java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveCarouselView.java",
+   "java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachine.java",
++  "java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGridView.java",
+   "java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java",
++  "java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java",
+   "java/src/org/chromium/chrome/browser/bare/BareGoldenGateView.java",
+   "java/src/org/chromium/chrome/browser/bare/BareLauncherIcon.java",
+   "java/src/org/chromium/chrome/browser/bare/BareVerticalTabsDrawer.java",
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+index 7cb58604d05..cbb894444d5 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+@@ -64,6 +64,11 @@ public final class AdaptiveBarController
+     private final @Nullable Runnable mOpenSwitcher;
+     private final AdaptiveRailView mRail;
+     private final AdaptiveCarouselView mCarousel;
++    private final AdaptiveGridView mGrid;
++    private final Runnable mHoldRunnable = this::holdTimedOut;
++    private List<AdaptiveCarouselView.Card> mCardList = new ArrayList<>();
++    private boolean mPullFromCarousel;
++    private static final long HOLD_MS = 300;
+     private final AdaptiveGestureMachine mMachine;
+     private final TabModelSelectorTabModelObserver mModelObserver;
+     private final Handler mHandler = new Handler(Looper.getMainLooper());
+@@ -124,6 +129,7 @@ public final class AdaptiveBarController
+                         Gravity.TOP | Gravity.START));
+         mCarousel = new AdaptiveCarouselView(context);
+         mCarousel.setHost(this);
++        mGrid = new AdaptiveGridView(context);
+         float slop = ViewConfiguration.get(context).getScaledTouchSlop();
+         mMachine =
+                 new AdaptiveGestureMachine(
+@@ -231,7 +237,10 @@ public final class AdaptiveBarController
+         mContainer.removeView(mRail);
+         ViewGroup parent = (ViewGroup) mCarousel.getParent();
+         if (parent != null) parent.removeView(mCarousel);
++        ViewGroup gridParent = (ViewGroup) mGrid.getParent();
++        if (gridParent != null) gridParent.removeView(mGrid);
+         mCarousel.clearPictures();
++        mGrid.clearPictures();
+     }
+ 
+     // BareAdaptiveTouch
+@@ -265,6 +274,12 @@ public final class AdaptiveBarController
+         mActiveStep = Math.max(1f, mRail.step());
+         mMachine.setBarOnTop(ToolbarPositionController.isToolbarSetToTop());
+         mMachine.setCarouselOpen(mCarouselOpen);
++        // A drag or a pull on the address starts after a short hold; the row and the cards, once
++        // they are showing, answer a plain swipe.
++        boolean needsHold = inPill && !mExpanded && !mCarouselOpen;
++        mMachine.setRequireHold(needsHold);
++        mHandler.removeCallbacks(mHoldRunnable);
++        if (needsHold) mHandler.postDelayed(mHoldRunnable, HOLD_MS);
+         mMachine.onDown(x, y, event.getEventTime());
+         return true;
+     }
+@@ -283,11 +298,13 @@ public final class AdaptiveBarController
+                 mMachine.onMove(x, y, event.getEventTime());
+                 return true;
+             case MotionEvent.ACTION_UP:
++                mHandler.removeCallbacks(mHoldRunnable);
+                 mMachine.onUp(x, y, event.getEventTime());
+                 return true;
+             case MotionEvent.ACTION_CANCEL:
+             case MotionEvent.ACTION_POINTER_DOWN:
+                 // One finger only: a second one ends the gesture.
++                mHandler.removeCallbacks(mHoldRunnable);
+                 mMachine.onCancel();
+                 return true;
+             default:
+@@ -302,6 +319,7 @@ public final class AdaptiveBarController
+         if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+             if (mMachine.isGestureActive()) return false;
+             mOnCarousel = true;
++            mMachine.setRequireHold(false);
+             mActiveStep = Math.max(1f, mCarousel.step());
+             mMachine.setBarOnTop(ToolbarPositionController.isToolbarSetToTop());
+             mMachine.setCarouselOpen(true);
+@@ -324,8 +342,8 @@ public final class AdaptiveBarController
+             return;
+         }
+         if (!mExpanded) {
+-            expand();
+-            scheduleCollapse(IDLE_COLLAPSE_MS);
++            // A tap on the address edits it, with the whole address selected.
++            editAddress();
+             return;
+         }
+         mRail.getLocationOnScreen(mTemp);
+@@ -344,6 +362,16 @@ public final class AdaptiveBarController
+         }
+     }
+ 
++    private void holdTimedOut() {
++        mMachine.onHoldTimeout();
++    }
++
++    @Override
++    public void onHold() {
++        // The row opens under the finger: that shows the hold took.
++        if (!mExpanded) expand();
++    }
++
+     @Override
+     public void onDragStart() {
+         mHandler.removeCallbacks(mCollapse);
+@@ -379,7 +407,9 @@ public final class AdaptiveBarController
+     public void onPullStart() {
+         mHandler.removeCallbacks(mCollapse);
+         if (!mExpanded) expand();
++        mPullFromCarousel = mCarouselOpen;
+         if (!mCarouselOpen) prepareCarousel();
++        prepareGrid();
+     }
+ 
+     @Override
+@@ -392,15 +422,35 @@ public final class AdaptiveBarController
+             progress = Math.max(0f, Math.min(1f, distance / mFirstPullPx));
+         }
+         mCarousel.setProgress(progress);
++        // Past the second line the all-tabs preview follows the finger.
++        float dp = mContext.getResources().getDisplayMetrics().density;
++        float line = (mPullFromCarousel ? 60f : 160f) * dp;
++        float grid = Math.max(0f, Math.min(1f, (distance - line) / (120f * dp)));
++        // The cards give way to the all-tabs preview as it comes in.
++        mCarousel.setProgress(progress * (1f - grid));
++        showGrid(grid);
++    }
++
++    private void showGrid(float progress) {
++        mGrid.setProgress(progress);
++        TabModel model = mSelector.getCurrentModel();
++        int n = model == null ? 0 : model.getCount();
++        mRail.setLabel(
++                progress > 0f
++                        ? mContext.getResources().getQuantityString(R.plurals.bare_adaptive_tab_count, n, n)
++                        : null);
+     }
+ 
+     @Override
+     public void onPullEnd(int stage) {
+-        if (stage == 2 && mOpenSwitcher != null) {
+-            closeCarouselNow();
+-            collapseNow();
+-            mOpenSwitcher.run();
+-        } else if (stage >= 1) {
++        float grid = mGrid.getProgress();
++        if (stage == 2 && grid >= 0.5f && mOpenSwitcher != null) {
++            handOff();
++            return;
++        }
++        hideGrid();
++        if (mCarousel.getProgress() < 1f && stage >= 1) mCarousel.setProgress(1f);
++        if (stage >= 1) {
+             openCarousel();
+         } else {
+             closeCarousel();
+@@ -408,6 +458,31 @@ public final class AdaptiveBarController
+         }
+     }
+ 
++    /** The preview stays up while the real tab switcher opens under it, then fades away. */
++    private void handOff() {
++        mGrid.setProgress(1f);
++        mOpenSwitcher.run();
++        closeCarouselNow();
++        mGrid.animate()
++                .alpha(0f)
++                .setStartDelay(220)
++                .setDuration(220)
++                .withEndAction(
++                        () -> {
++                            hideGrid();
++                            mGrid.setAlpha(1f);
++                            collapseNow();
++                        })
++                .start();
++    }
++
++    private void hideGrid() {
++        mGrid.animate().cancel();
++        mGrid.setAlpha(1f);
++        mGrid.setProgress(0f);
++        mRail.setLabel(null);
++    }
++
+     @Override
+     public void onStageCrossed(int stage) {
+         ActionHaptics.tick(mRail);
+@@ -415,6 +490,8 @@ public final class AdaptiveBarController
+ 
+     @Override
+     public void onCancel() {
++        mHandler.removeCallbacks(mHoldRunnable);
++        hideGrid();
+         if (mCarouselOpen) {
+             animateProgress(1f);
+         } else {
+@@ -453,6 +530,71 @@ public final class AdaptiveBarController
+         requestPictures();
+     }
+ 
++    /** Puts the preview over the page, on the side of the bar the page is on. */
++    private void prepareGrid() {
++        Activity activity = mContext instanceof Activity ? (Activity) mContext : null;
++        if (activity == null) return;
++        ViewGroup content = activity.findViewById(android.R.id.content);
++        if (content == null) return;
++        if (mGrid.getParent() != content) {
++            ViewGroup parent = (ViewGroup) mGrid.getParent();
++            if (parent != null) parent.removeView(mGrid);
++            content.addView(
++                    mGrid,
++                    new FrameLayout.LayoutParams(
++                            FrameLayout.LayoutParams.MATCH_PARENT,
++                            FrameLayout.LayoutParams.MATCH_PARENT));
++        }
++        View locationBar = mContainer.findViewById(R.id.location_bar);
++        if (locationBar == null) return;
++        boolean top = ToolbarPositionController.isToolbarSetToTop();
++        locationBar.getLocationOnScreen(mTemp);
++        int barTop = mTemp[1];
++        int barHeight = locationBar.getHeight();
++        // The grid stops at the bar's whole edge, not the address's.
++        mContainer.getLocationOnScreen(mTemp);
++        int containerTop = mTemp[1];
++        int containerBottom = containerTop + mContainer.getHeight();
++        mGrid.getLocationOnScreen(mTemp);
++        mGrid.setAnchor((top ? containerBottom : containerTop) - mTemp[1], top);
++        TabModel model = mSelector.getCurrentModel();
++        refreshNow();
++        mGrid.setCards(mCardList, model == null ? 0 : model.index());
++        requestGridPictures();
++    }
++
++    private void requestGridPictures() {
++        if (mTabContent == null || mDestroyed) return;
++        Size size =
++                new Size(
++                        Math.max(1, (int) mGrid.cardWidth()),
++                        Math.max(1, (int) mGrid.cardHeight()));
++        for (int tabId : mGrid.visibleTabIds()) {
++            if (mGrid.hasPicture(tabId)) continue;
++            mTabContent.getTabThumbnailWithCallback(
++                    tabId,
++                    size,
++                    bitmap -> {
++                        if (mDestroyed) return;
++                        if (bitmap != null) {
++                            mGrid.setPicture(tabId, bitmap);
++                            return;
++                        }
++                        Tab current = mSelector.getCurrentTab();
++                        if (current != null
++                                && current.getId() == tabId
++                                && !mSelector.getCurrentModel().isIncognito()) {
++                            mTabContent.cacheTabThumbnailWithCallback(
++                                    current,
++                                    /* returnBitmap= */ true,
++                                    live -> {
++                                        if (!mDestroyed && live != null) mGrid.setPicture(tabId, live);
++                                    });
++                        }
++                    });
++        }
++    }
++
+     private void openCarousel() {
+         if (mCarousel.getParent() == null) prepareCarousel();
+         mCarouselOpen = true;
+@@ -577,19 +719,17 @@ public final class AdaptiveBarController
+         mHandler.postDelayed(mCollapse, delayMs);
+     }
+ 
+-    private @Nullable View mLeftExtensions;
++    private View[] mSideViews = new View[0];
+ 
+-    /** The pinned icons at the start of the bar; they fade with the end ones. */
+-    public void setLeftExtensions(View view) {
+-        mLeftExtensions = view;
++    /** The shortcut slots beside the address; they fade while the row is open over it. */
++    public void setSideViews(View... views) {
++        mSideViews = views;
+     }
+ 
+     private void setButtonsAlpha(float alpha) {
+         View buttons = mContainer.findViewById(R.id.toolbar_buttons);
+         if (buttons != null) buttons.animate().alpha(alpha).setDuration(180).start();
+-        if (mLeftExtensions != null) {
+-            mLeftExtensions.animate().alpha(alpha).setDuration(180).start();
+-        }
++        for (View view : mSideViews) view.animate().alpha(alpha).setDuration(180).start();
+     }
+ 
+     private void animateExpansion(float to) {
+@@ -692,6 +832,7 @@ public final class AdaptiveBarController
+         }
+         mRail.setChips(chips);
+         mCarousel.setCards(cards);
++        mCardList = cards;
+         if (mPositionAnimator == null || !mPositionAnimator.isRunning()) {
+             applyPosition(Math.max(0, model.index()));
+         }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachine.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachine.java
+index 45ecfd03be1..68c90bf3142 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachine.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachine.java
+@@ -18,6 +18,9 @@ public final class AdaptiveGestureMachine {
+         /** A touch that never left the slop and ended soon enough. */
+         void onTap(float x, float y);
+ 
++        /** The finger has held still long enough for a drag or a pull to start. */
++        void onHold();
++
+         void onDragStart();
+ 
+         /** Horizontal distance since the drag started. */
+@@ -66,6 +69,8 @@ public final class AdaptiveGestureMachine {
+     private long mLastTime;
+     private float mVelocityX;
+     private int mStage;
++    private boolean mRequireHold;
++    private boolean mHeld;
+ 
+     public AdaptiveGestureMachine(
+             Listener listener,
+@@ -89,6 +94,19 @@ public final class AdaptiveGestureMachine {
+         mToward = barOnTop ? 1 : -1;
+     }
+ 
++    /** Whether a drag or pull must wait for the finger to hold still first. */
++    public void setRequireHold(boolean require) {
++        mRequireHold = require;
++    }
++
++    /** Called by the owner once the hold time has passed with the finger still down. */
++    public void onHoldTimeout() {
++        if (mMode == Mode.PENDING && !mHeld) {
++            mHeld = true;
++            mListener.onHold();
++        }
++    }
++
+     /** Whether the thumbnail carousel is showing, which changes what a pull means. */
+     public void setCarouselOpen(boolean open) {
+         mCarouselOpen = open;
+@@ -108,6 +126,7 @@ public final class AdaptiveGestureMachine {
+         mLastTime = timeMs;
+         mVelocityX = 0f;
+         mStage = 0;
++        mHeld = !mRequireHold;
+     }
+ 
+     public void onMove(float x, float y, long timeMs) {
+@@ -117,6 +136,11 @@ public final class AdaptiveGestureMachine {
+             float dx = x - mDownX;
+             float dy = y - mDownY;
+             if (Math.hypot(dx, dy) < mSlop) return;
++            if (!mHeld) {
++                // Moved before the hold: not a drag, and not a tap either.
++                mMode = Mode.IGNORE;
++                return;
++            }
+             if (Math.abs(dy) > Math.abs(dx)) {
+                 boolean towardPage = mToward * dy > 0;
+                 if (!towardPage && !mCarouselOpen) {
+@@ -149,8 +173,11 @@ public final class AdaptiveGestureMachine {
+         mMode = Mode.IDLE;
+         switch (mode) {
+             case PENDING:
+-                if (timeMs - mDownTime <= mTapTimeoutMs) mListener.onTap(x, y);
+-                else mListener.onCancel();
++                if (timeMs - mDownTime <= mTapTimeoutMs && !(mRequireHold && mHeld)) {
++                    mListener.onTap(x, y);
++                } else {
++                    mListener.onCancel();
++                }
+                 break;
+             case DRAG:
+                 updateVelocity(x, timeMs);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGridView.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGridView.java
+new file mode 100644
+index 00000000000..694e420930b
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGridView.java
+@@ -0,0 +1,235 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.bare.adaptive;
++
++import android.content.Context;
++import android.content.res.Configuration;
++import android.graphics.Bitmap;
++import android.graphics.Canvas;
++import android.graphics.Paint;
++import android.graphics.Path;
++import android.graphics.Rect;
++import android.graphics.RectF;
++import android.view.MotionEvent;
++import android.view.View;
++
++import androidx.annotation.Nullable;
++
++import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.List;
++import java.util.Map;
++
++/**
++ * A preview of the all-tabs view, drawn from the pictures already cached. It follows the finger
++ * while the address bar is pulled the second distance, scaling and fading in, and covers the
++ * switch to the real tab switcher so nothing jumps. It takes no touches.
++ */
++final class AdaptiveGridView extends View {
++    private static final int COLUMNS = 2;
++    private static final int MAX_ROWS = 4;
++
++    private final List<AdaptiveCarouselView.Card> mCards = new ArrayList<>();
++    private final Map<Integer, Bitmap> mPictures = new HashMap<>();
++    private final Paint mFill = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Paint mText = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Paint mStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Paint mBitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
++    private final RectF mRect = new RectF();
++    private final RectF mDst = new RectF();
++    private final Rect mSrc = new Rect();
++    private final Path mClip = new Path();
++    private final float mDp;
++    private final boolean mNight;
++    private float mProgress;
++    private boolean mBarOnTop;
++    private float mAnchorY;
++    private int mCurrent;
++    private int mFirst;
++
++    AdaptiveGridView(Context context) {
++        super(context);
++        mDp = context.getResources().getDisplayMetrics().density;
++        mNight =
++                (context.getResources().getConfiguration().uiMode
++                                & Configuration.UI_MODE_NIGHT_MASK)
++                        == Configuration.UI_MODE_NIGHT_YES;
++        mText.setTextSize(13f * mDp);
++        mText.setFakeBoldText(true);
++        mText.setColor(mNight ? 0xFFEDEDF0 : 0xFF1B1B1F);
++        mStroke.setStyle(Paint.Style.STROKE);
++        mStroke.setStrokeWidth(2.5f * mDp);
++        mStroke.setColor(0xFF3F5AA8);
++        setVisibility(GONE);
++        setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
++    }
++
++    /** The grid fills the screen on the page side of {@code anchorY}, the bar's edge. */
++    void setAnchor(float anchorY, boolean barOnTop) {
++        mAnchorY = anchorY;
++        mBarOnTop = barOnTop;
++        invalidate();
++    }
++
++    void setCards(List<AdaptiveCarouselView.Card> cards, int current) {
++        mCards.clear();
++        mCards.addAll(cards);
++        mCurrent = current;
++        // Start the window on the row that holds the current tab.
++        int rows = MAX_ROWS;
++        int perPage = rows * COLUMNS;
++        mFirst = Math.max(0, (current / COLUMNS) * COLUMNS - COLUMNS);
++        if (mFirst + perPage > cards.size()) mFirst = Math.max(0, ((cards.size() - 1) / COLUMNS) * COLUMNS - (rows - 1) * COLUMNS);
++        invalidate();
++    }
++
++    /** The ids of the tabs the grid will draw, so their pictures can be asked for. */
++    List<Integer> visibleTabIds() {
++        List<Integer> ids = new ArrayList<>();
++        for (int i = mFirst; i < Math.min(mCards.size(), mFirst + MAX_ROWS * COLUMNS); i++) {
++            ids.add(mCards.get(i).mTabId);
++        }
++        return ids;
++    }
++
++    float cardWidth() {
++        return (getWidth() - 3 * 12f * mDp) / COLUMNS;
++    }
++
++    float cardHeight() {
++        return cardWidth() * 1.25f;
++    }
++
++    void setPicture(int tabId, @Nullable Bitmap bitmap) {
++        if (bitmap == null) return;
++        mPictures.put(tabId, bitmap);
++        invalidate();
++    }
++
++    boolean hasPicture(int tabId) {
++        return mPictures.containsKey(tabId);
++    }
++
++    void clearPictures() {
++        mPictures.clear();
++    }
++
++    void setProgress(float progress) {
++        mProgress = progress;
++        setVisibility(progress > 0f ? VISIBLE : GONE);
++        invalidate();
++    }
++
++    float getProgress() {
++        return mProgress;
++    }
++
++    /** The grid takes no touches; the gesture that drives it belongs to the address bar. */
++    @Override
++    public boolean onTouchEvent(MotionEvent event) {
++        return false;
++    }
++
++    @Override
++    protected void onDraw(Canvas canvas) {
++        if (mProgress <= 0f || mCards.isEmpty()) return;
++        float top = mBarOnTop ? mAnchorY : 0f;
++        float bottom = mBarOnTop ? getHeight() : mAnchorY;
++        int a = Math.round(255 * Math.min(1f, mProgress));
++        mFill.setColor(mNight ? 0xFF121316 : 0xFFF2F3F8);
++        mFill.setAlpha(a);
++        canvas.drawRect(0, top, getWidth(), bottom, mFill);
++
++        float scale = 0.86f + 0.14f * mProgress;
++        canvas.save();
++        canvas.scale(scale, scale, getWidth() / 2f, (top + bottom) / 2f);
++        float gap = 12f * mDp;
++        float w = cardWidth();
++        float h = cardHeight();
++        float y0 = top + (mBarOnTop ? 24f : 40f) * mDp;
++        int count = Math.min(mCards.size() - mFirst, MAX_ROWS * COLUMNS);
++        for (int n = 0; n < count; n++) {
++            int row = n / COLUMNS;
++            int col = n % COLUMNS;
++            float left = gap + col * (w + gap);
++            float t = y0 + row * (h + gap);
++            if (t + h > bottom) break;
++            drawCard(canvas, mCards.get(mFirst + n), left, t, w, h, mFirst + n == mCurrent, a);
++        }
++        canvas.restore();
++        // New tab: a quiet rounded square in the bar's colours, bottom right, just above the bar.
++        float side = 52f * mDp;
++        float right = getWidth() - 16f * mDp;
++        float plusBottom = bottom - 16f * mDp;
++        mRect.set(right - side, plusBottom - side, right, plusBottom);
++        mFill.setColor(mNight ? 0xFF2A2B30 : 0xFFE4E6F0);
++        mFill.setAlpha(a);
++        canvas.drawRoundRect(mRect, 16f * mDp, 16f * mDp, mFill);
++        mStroke.setAlpha(a);
++        mStroke.setColor(mNight ? 0xFFEDEDF0 : 0xFF1B1B1F);
++        float cx = mRect.centerX();
++        float cy = mRect.centerY();
++        float arm = 9f * mDp;
++        canvas.drawLine(cx - arm, cy, cx + arm, cy, mStroke);
++        canvas.drawLine(cx, cy - arm, cx, cy + arm, mStroke);
++        mStroke.setColor(0xFF3F5AA8);
++    }
++
++    private void drawCard(
++            Canvas canvas,
++            AdaptiveCarouselView.Card card,
++            float left,
++            float top,
++            float w,
++            float h,
++            boolean current,
++            int a) {
++        mRect.set(left, top, left + w, top + h);
++        float radius = 18f * mDp;
++        mFill.setColor(mNight ? 0xFF2A2B30 : 0xFFFFFFFF);
++        mFill.setAlpha(a);
++        canvas.drawRoundRect(mRect, radius, radius, mFill);
++        float header = 38f * mDp;
++        canvas.save();
++        mClip.reset();
++        mClip.addRoundRect(mRect, radius, radius, Path.Direction.CW);
++        canvas.clipPath(mClip);
++        mDst.set(mRect.left + 6f * mDp, mRect.top + header, mRect.right - 6f * mDp, mRect.bottom - 6f * mDp);
++        Bitmap picture = mPictures.get(card.mTabId);
++        if (picture != null && !picture.isRecycled()) {
++            float aspect = mDst.width() / mDst.height();
++            int srcH = Math.min(picture.getHeight(), Math.round(picture.getWidth() / aspect));
++            int srcW = Math.min(picture.getWidth(), Math.round(srcH * aspect));
++            mSrc.set(0, 0, srcW, srcH);
++            mBitmapPaint.setAlpha(a);
++            canvas.drawBitmap(picture, mSrc, mDst, mBitmapPaint);
++        } else {
++            mFill.setColor(mNight ? 0xFF1F2024 : 0xFFEDEEF3);
++            mFill.setAlpha(a);
++            canvas.drawRect(mDst, mFill);
++        }
++        canvas.restore();
++        float icon = 16f * mDp;
++        float pad = 10f * mDp;
++        float textLeft = mRect.left + pad;
++        if (card.mFavicon != null && !card.mFavicon.isRecycled()) {
++            mDst.set(textLeft, mRect.top + (header - icon) / 2f, textLeft + icon, mRect.top + (header + icon) / 2f);
++            mBitmapPaint.setAlpha(a);
++            canvas.drawBitmap(card.mFavicon, null, mDst, mBitmapPaint);
++            textLeft += icon + 8f * mDp;
++        }
++        mText.setAlpha(a);
++        float room = mRect.right - pad - textLeft;
++        String title = card.mTitle;
++        int fit = mText.breakText(title, true, room, null);
++        String shown = fit < title.length() && fit > 1 ? title.substring(0, fit - 1) + "…" : title.substring(0, fit);
++        Paint.FontMetrics fm = mText.getFontMetrics();
++        canvas.drawText(shown, textLeft, mRect.top + header / 2f - (fm.ascent + fm.descent) / 2f, mText);
++        if (current) {
++            mStroke.setAlpha(a);
++            canvas.drawRoundRect(mRect, radius, radius, mStroke);
++        }
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java
+index 4424a3f30d5..5dff6ebb217 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java
+@@ -58,6 +58,14 @@ final class AdaptiveRailView extends View {
+         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+     }
+ 
++    private @Nullable String mLabel;
++
++    /** While set, the row shows this one line, centred, in place of the tab chips. */
++    void setLabel(@Nullable String label) {
++        mLabel = label;
++        invalidate();
++    }
++
+     void setChips(List<Chip> chips) {
+         mChips.clear();
+         mChips.addAll(chips);
+@@ -115,6 +123,19 @@ final class AdaptiveRailView extends View {
+         if (mExpansion <= 0f || mChips.isEmpty() || mCardWidth <= 0f) return;
+         float w = getWidth();
+         float h = getHeight();
++        if (mLabel != null) {
++            int a = Math.round(255 * mExpansion);
++            float chipH = h - 8f * mDp;
++            mRect.set(w / 2f - mCardWidth / 2f, (h - chipH) / 2f, w / 2f + mCardWidth / 2f, (h + chipH) / 2f);
++            mFill.setColor(mNight ? 0xFF3A3B42 : 0xFFFFFFFF);
++            mFill.setAlpha(a);
++            canvas.drawRoundRect(mRect, chipH / 2f, chipH / 2f, mFill);
++            mText.setAlpha(a);
++            float tw = mText.measureText(mLabel);
++            Paint.FontMetrics lm = mText.getFontMetrics();
++            canvas.drawText(mLabel, w / 2f - tw / 2f, h / 2f - (lm.ascent + lm.descent) / 2f, mText);
++            return;
++        }
+         int nearest = Math.round(mPosition);
+         for (int i = Math.max(0, nearest - 2); i <= Math.min(mChips.size() - 1, nearest + 2); i++) {
+             float d = i - mPosition;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java
+new file mode 100644
+index 00000000000..9fe6c13a38b
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java
+@@ -0,0 +1,484 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.bare.adaptive;
++
++import android.app.Activity;
++import android.graphics.Typeface;
++import android.util.TypedValue;
++import android.view.Gravity;
++import android.view.GestureDetector;
++import android.view.MotionEvent;
++import android.view.View;
++import android.view.ViewGroup;
++import android.widget.FrameLayout;
++import android.widget.ImageButton;
++import android.widget.ImageView;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.TextView;
++
++import androidx.annotation.DrawableRes;
++import androidx.annotation.Nullable;
++import androidx.annotation.StringRes;
++
++import org.chromium.base.Callback;
++import org.chromium.chrome.R;
++import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
++import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
++import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.chrome.browser.toolbar.top.ToolbarPhone;
++import org.chromium.chrome.browser.ui.actions.ActionHaptics;
++import org.chromium.chrome.browser.ui.actions.ActionId;
++import org.chromium.chrome.browser.ui.actions.ActionProperties;
++import org.chromium.chrome.browser.ui.actions.ActionRegistry;
++import org.chromium.chrome.browser.ui.bottombar.BottomBarConfigUtils;
++import org.chromium.components.browser_ui.widget.RiseSheet;
++import org.chromium.ui.modelutil.PropertyModel;
++
++import java.util.function.IntConsumer;
++import java.util.function.Supplier;
++
++/**
++ * The shortcut slots of the one-row Adaptive bar: two before the address and one after it, with the
++ * menu at the end. Each slot holds one of nine shortcuts, chosen by holding it. The menu can sit
++ * on either end, and the slots mirror with it.
++ *
++ * <p>uBlock Origin and the extensions button are the browser's own views. They are moved into a
++ * slot when it holds them and keep working as they did.
++ */
++public final class AdaptiveRowController {
++    public static final int VERTICAL_TABS = 0;
++    public static final int EXTENSIONS = 1;
++    public static final int NEW_TAB = 2;
++    public static final int UBO = 3;
++    public static final int TAB_SWITCHER = 4;
++    public static final int SHARE = 5;
++    public static final int BOOKMARKS = 6;
++    public static final int RELOAD = 7;
++    public static final int DOWNLOADS = 8;
++    private static final int[] DEFAULTS = {VERTICAL_TABS, UBO, EXTENSIONS};
++    /** The order of the choices in the sheet. */
++    private static final int[] ORDER = {
++        VERTICAL_TABS, EXTENSIONS, NEW_TAB, UBO, TAB_SWITCHER, SHARE, BOOKMARKS, RELOAD, DOWNLOADS
++    };
++
++    private final Activity mActivity;
++    private final ToolbarPhone mToolbar;
++    private final @Nullable View mUbo;
++    private final @Nullable ViewGroup.LayoutParams mUboParams;
++    private final @Nullable View mExtensions;
++    private final @Nullable ViewGroup.LayoutParams mExtensionsParams;
++    private final @Nullable View mMenu;
++    private final @Nullable ActionRegistry mRegistry;
++    private final Supplier<Tab> mTab;
++    private final Runnable mOpenSwitcher;
++    private final IntConsumer mMenuAction;
++    private final SlotHost[] mHosts = new SlotHost[3];
++    private final int mSlotPx;
++    private final float mDp;
++
++    public AdaptiveRowController(
++            Activity activity,
++            ToolbarPhone toolbar,
++            @Nullable View ubo,
++            @Nullable View extensions,
++            @Nullable View menu,
++            @Nullable ActionRegistry registry,
++            Supplier<Tab> tab,
++            Runnable openSwitcher,
++            IntConsumer menuAction) {
++        mActivity = activity;
++        mToolbar = toolbar;
++        mUbo = ubo;
++        mUboParams = ubo == null ? null : ubo.getLayoutParams();
++        mExtensions = extensions;
++        mExtensionsParams = extensions == null ? null : extensions.getLayoutParams();
++        mMenu = menu;
++        mRegistry = registry;
++        mTab = tab;
++        mOpenSwitcher = openSwitcher;
++        mMenuAction = menuAction;
++        mDp = activity.getResources().getDisplayMetrics().density;
++        mSlotPx = activity.getResources().getDimensionPixelSize(R.dimen.bare_extension_button_width);
++        for (int i = 0; i < 3; i++) {
++            final int slot = i;
++            mHosts[i] = new SlotHost(activity, () -> showShortcutSheet(slot));
++            toolbar.addView(mHosts[i], new FrameLayout.LayoutParams(mSlotPx, mSlotPx));
++        }
++        toolbar.setBareRowViews(mHosts);
++        bind();
++        place();
++        if (menu != null) {
++            menu.addOnLayoutChangeListener(
++                    (v, l, t, r, b, ol, ot, or, ob) -> {
++                        if (r - l != or - ol) place();
++                    });
++            toolbar.setBareMenuHold(this::showMenuSheet);
++        }
++    }
++
++    /** Puts the extension views back where they were, for a clean shutdown. */
++    public void destroy() {
++        for (SlotHost host : mHosts) {
++            host.removeAllViews();
++            ViewGroup parent = (ViewGroup) host.getParent();
++            if (parent != null) parent.removeView(host);
++        }
++        mToolbar.setBareRowViews();
++        mToolbar.setBareMenuHold(null);
++    }
++
++    /** The slot views, so the address row can fade them while it is open. */
++    public View[] hosts() {
++        return mHosts;
++    }
++
++    // The choices
++
++    /** What slot 0, 1 or 2 holds. */
++    static int choiceOf(int slot) {
++        String stored =
++                ChromeSharedPreferences.getInstance()
++                        .readString(ChromePreferenceKeys.BARE_ADAPTIVE_SLOTS, "");
++        String[] parts = stored.split(",");
++        if (parts.length == 3) {
++            try {
++                int value = Integer.parseInt(parts[slot].trim());
++                if (value >= 0 && value <= DOWNLOADS) return value;
++            } catch (NumberFormatException e) {
++                // Falls through to the default.
++            }
++        }
++        return DEFAULTS[slot];
++    }
++
++    private void choose(int slot, int choice) {
++        int[] now = {choiceOf(0), choiceOf(1), choiceOf(2)};
++        // A shortcut lives in one slot only: choosing one that is in another slot swaps them.
++        for (int i = 0; i < 3; i++) {
++            if (i != slot && now[i] == choice) now[i] = now[slot];
++        }
++        now[slot] = choice;
++        ChromeSharedPreferences.getInstance()
++                .writeString(
++                        ChromePreferenceKeys.BARE_ADAPTIVE_SLOTS,
++                        now[0] + "," + now[1] + "," + now[2]);
++        bind();
++    }
++
++    private void bind() {
++        for (SlotHost host : mHosts) host.removeAllViews();
++        for (int slot = 0; slot < 3; slot++) {
++            int choice = choiceOf(slot);
++            SlotHost host = mHosts[slot];
++            if (choice == UBO && mUbo != null) {
++                attach(host, mUbo, mUboParams);
++            } else if (choice == EXTENSIONS && mExtensions != null) {
++                attach(host, mExtensions, mExtensionsParams);
++            } else {
++                host.addView(
++                        createButton(choice),
++                        new LinearLayout.LayoutParams(
++                                ViewGroup.LayoutParams.MATCH_PARENT,
++                                ViewGroup.LayoutParams.MATCH_PARENT));
++            }
++        }
++    }
++
++    private static void attach(
++            LinearLayout host, View view, @Nullable ViewGroup.LayoutParams params) {
++        ViewGroup parent = (ViewGroup) view.getParent();
++        if (parent != null) parent.removeView(view);
++        if (params == null) {
++            host.addView(view);
++        } else {
++            host.addView(view, params);
++        }
++    }
++
++    private ImageButton createButton(int choice) {
++        ImageButton button = new ImageButton(mActivity);
++        TypedValue ripple = new TypedValue();
++        mActivity
++                .getTheme()
++                .resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, ripple, true);
++        button.setBackgroundResource(ripple.resourceId);
++        button.setImageResource(iconFor(choice));
++        button.setImageTintList(
++                mActivity.getColorStateList(R.color.default_icon_color_tint_list));
++        button.setScaleType(ImageView.ScaleType.CENTER);
++        button.setContentDescription(mActivity.getString(labelFor(choice)));
++        button.setOnClickListener(v -> perform(choice, v));
++        return button;
++    }
++
++    private void perform(int choice, View view) {
++        switch (choice) {
++            case VERTICAL_TABS:
++                press(ActionId.VERTICAL_TABS, view);
++                break;
++            case NEW_TAB:
++                press(ActionId.NEW_TAB, view);
++                break;
++            case SHARE:
++                press(ActionId.SHARE, view);
++                break;
++            case TAB_SWITCHER:
++                mOpenSwitcher.run();
++                break;
++            case BOOKMARKS:
++                mMenuAction.accept(R.id.all_bookmarks_menu_id);
++                break;
++            case DOWNLOADS:
++                mMenuAction.accept(R.id.downloads_menu_id);
++                break;
++            case RELOAD:
++                Tab tab = mTab.get();
++                if (tab != null) tab.reload();
++                break;
++            default:
++                break;
++        }
++    }
++
++    private void press(@ActionId int action, View view) {
++        if (mRegistry == null) return;
++        PropertyModel model = mRegistry.get(action).get();
++        if (model == null) return;
++        Callback<View> callback = model.get(ActionProperties.ON_PRESS_CALLBACK);
++        if (callback != null) callback.onResult(view);
++    }
++
++    static @DrawableRes int iconFor(int choice) {
++        switch (choice) {
++            case VERTICAL_TABS:
++                return R.drawable.ic_bare_vertical_tabs;
++            case EXTENSIONS:
++            case UBO:
++                return R.drawable.chrome_extension;
++            case NEW_TAB:
++                return R.drawable.new_tab_icon;
++            case TAB_SWITCHER:
++                return R.drawable.btn_tabswitcher_modern;
++            case SHARE:
++                return R.drawable.ic_toolbar_share_offset_24dp;
++            case BOOKMARKS:
++                return R.drawable.ic_star_24dp;
++            case RELOAD:
++                return R.drawable.ic_refresh_24dp;
++            default:
++                return R.drawable.ic_file_download_24dp;
++        }
++    }
++
++    static @StringRes int labelFor(int choice) {
++        switch (choice) {
++            case VERTICAL_TABS:
++                return R.string.bare_toolbar_action_vertical_tabs;
++            case EXTENSIONS:
++                return R.string.menu_extensions;
++            case NEW_TAB:
++                return R.string.button_new_tab;
++            case UBO:
++                return R.string.bare_shortcut_ubo;
++            case TAB_SWITCHER:
++                return R.string.bare_shortcut_tab_switcher;
++            case SHARE:
++                return R.string.bare_toolbar_action_share;
++            case BOOKMARKS:
++                return R.string.menu_bookmarks;
++            case RELOAD:
++                return R.string.bare_shortcut_reload;
++            default:
++                return R.string.menu_downloads;
++        }
++    }
++
++    // Placement
++
++    /** Lays the three slots out on the two sides of the address, mirrored when the menu is left. */
++    void place() {
++        boolean menuLeft = BottomBarConfigUtils.isMenuOnLeft();
++        int menuWidth = mMenu != null && mMenu.getWidth() > 0 ? mMenu.getWidth() : mSlotPx;
++        int edge = Math.round(4 * mDp);
++        // Slots 0 and 1 are on the side away from the menu, slot 2 is beside the menu.
++        setPlace(mHosts[0], menuLeft ? Gravity.END : Gravity.START, edge);
++        setPlace(mHosts[1], menuLeft ? Gravity.END : Gravity.START, edge + mSlotPx);
++        setPlace(mHosts[2], menuLeft ? Gravity.START : Gravity.END, menuWidth);
++        mToolbar.applyBareMenuSide();
++    }
++
++    private void setPlace(View host, int horizontalGravity, int margin) {
++        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) host.getLayoutParams();
++        int gravity = horizontalGravity | Gravity.CENTER_VERTICAL;
++        boolean start = horizontalGravity == Gravity.START;
++        if (lp.gravity != gravity
++                || (start ? lp.getMarginStart() : lp.getMarginEnd()) != margin) {
++            lp.gravity = gravity;
++            lp.setMarginStart(start ? margin : 0);
++            lp.setMarginEnd(start ? 0 : margin);
++            host.setLayoutParams(lp);
++        }
++    }
++
++    // The sheets
++
++    private void showShortcutSheet(int slot) {
++        if (RiseSheet.isOpen()) return;
++        ActionHaptics.tick(mHosts[slot]);
++        LinearLayout list = column(R.string.bare_shortcut_title);
++        int current = choiceOf(slot);
++        for (int choice : ORDER) {
++            list.addView(
++                    row(
++                            iconFor(choice),
++                            labelFor(choice),
++                            choice == current,
++                            v -> {
++                                choose(slot, choice);
++                                RiseSheet.closeActive();
++                            }));
++        }
++        show(list);
++    }
++
++    private void showMenuSheet() {
++        if (RiseSheet.isOpen()) return;
++        if (mMenu != null) ActionHaptics.tick(mMenu);
++        boolean left = BottomBarConfigUtils.isMenuOnLeft();
++        LinearLayout list = column(0);
++        list.addView(
++                row(
++                        R.drawable.ic_more_vert_24dp,
++                        R.string.bare_menu_on_left,
++                        left,
++                        v -> setMenuSide(true)));
++        list.addView(
++                row(
++                        R.drawable.ic_more_vert_24dp,
++                        R.string.bare_menu_on_right,
++                        !left,
++                        v -> setMenuSide(false)));
++        show(list);
++    }
++
++    private void setMenuSide(boolean left) {
++        BottomBarConfigUtils.setMenuOnLeft(left);
++        place();
++        RiseSheet.closeActive();
++    }
++
++    private void show(LinearLayout list) {
++        ScrollView scroll = new ScrollView(mActivity);
++        scroll.addView(list);
++        View root = mActivity.getWindow().getDecorView();
++        list.measure(
++                View.MeasureSpec.makeMeasureSpec(root.getWidth(), View.MeasureSpec.EXACTLY),
++                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
++        int height = list.getMeasuredHeight();
++        RiseSheet.show(root, scroll, scroll, null, height, height);
++    }
++
++    private LinearLayout column(@StringRes int title) {
++        LinearLayout column = new LinearLayout(mActivity);
++        column.setOrientation(LinearLayout.VERTICAL);
++        int pad = Math.round(16 * mDp);
++        if (title == 0) {
++            column.setPadding(0, Math.round(8 * mDp), 0, Math.round(8 * mDp));
++            return column;
++        }
++        TextView heading = new TextView(mActivity);
++        heading.setText(title);
++        heading.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
++        heading.setTypeface(Typeface.DEFAULT_BOLD);
++        heading.setPadding(pad, pad, pad, Math.round(8 * mDp));
++        column.addView(heading);
++        return column;
++    }
++
++    private View row(
++            @DrawableRes int icon,
++            @StringRes int label,
++            boolean ticked,
++            View.OnClickListener onClick) {
++        LinearLayout row = new LinearLayout(mActivity);
++        row.setOrientation(LinearLayout.HORIZONTAL);
++        row.setGravity(Gravity.CENTER_VERTICAL);
++        int pad = Math.round(16 * mDp);
++        row.setPadding(pad, 0, pad, 0);
++        row.setMinimumHeight(Math.round(52 * mDp));
++        TypedValue ripple = new TypedValue();
++        mActivity.getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true);
++        row.setBackgroundResource(ripple.resourceId);
++        ImageView picture = new ImageView(mActivity);
++        picture.setImageResource(icon);
++        picture.setImageTintList(mActivity.getColorStateList(R.color.default_icon_color_tint_list));
++        row.addView(
++                picture,
++                new LinearLayout.LayoutParams(Math.round(24 * mDp), Math.round(24 * mDp)));
++        TextView text = new TextView(mActivity);
++        text.setText(label);
++        text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
++        LinearLayout.LayoutParams textParams =
++                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
++        textParams.setMarginStart(pad);
++        row.addView(text, textParams);
++        if (ticked) {
++            TextView tick = new TextView(mActivity);
++            tick.setText("✓");
++            tick.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
++            row.addView(tick);
++        }
++        row.setOnClickListener(onClick);
++        return row;
++    }
++
++    /**
++     * One slot. It takes a long press before its children see the touch, so holding works the same
++     * over a button of ours and over the browser's own uBlock Origin or extensions view.
++     */
++    private static final class SlotHost extends LinearLayout {
++        private final GestureDetector mDetector;
++        private boolean mHeld;
++
++        SlotHost(Activity activity, Runnable onHold) {
++            super(activity);
++            setOrientation(HORIZONTAL);
++            setGravity(Gravity.CENTER);
++            mDetector =
++                    new GestureDetector(
++                            activity,
++                            new GestureDetector.SimpleOnGestureListener() {
++                                @Override
++                                public void onLongPress(MotionEvent e) {
++                                    mHeld = true;
++                                    onHold.run();
++                                }
++                            });
++        }
++
++        @Override
++        public boolean onInterceptTouchEvent(MotionEvent event) {
++            mDetector.onTouchEvent(event);
++            int action = event.getActionMasked();
++            if (mHeld) {
++                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
++                    mHeld = false;
++                }
++                return true;
++            }
++            return false;
++        }
++
++        @Override
++        public boolean onTouchEvent(MotionEvent event) {
++            int action = event.getActionMasked();
++            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
++                mHeld = false;
++            }
++            return true;
++        }
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/settings/BareToolbarSettingsFragment.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/settings/BareToolbarSettingsFragment.java
+index 6c0fdc81712..e2169a4d16b 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/settings/BareToolbarSettingsFragment.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/settings/BareToolbarSettingsFragment.java
+@@ -172,7 +172,11 @@ public class BareToolbarSettingsFragment extends ChromeBaseSettingsFragment {
+     /** The Adaptive bar has its own sideways drag, so the older switch is out of the way. */
+     private void updateAddressBarSwipeAvailability() {
+         ChromeSwitchPreference swipe = findPreference(PREF_ADDRESS_BAR_SWIPE);
+-        if (swipe != null) swipe.setVisible(!BottomBarConfigUtils.isAdaptiveLayoutChosen());
++        boolean adaptive = BottomBarConfigUtils.isAdaptiveLayoutChosen();
++        if (swipe != null) swipe.setVisible(!adaptive);
++        // The one-row bar has no button strip to arrange: its shortcuts are chosen by holding them.
++        androidx.preference.Preference preview = findPreference("bare_toolbar_preview");
++        if (preview != null) preview.setVisible(!adaptive);
+     }
+ 
+     private static final String POSITION_TOP = "top";
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedNavigationBarColorController.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedNavigationBarColorController.java
+index 503354bfca7..743a3238435 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedNavigationBarColorController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedNavigationBarColorController.java
+@@ -491,7 +491,7 @@ class TabbedNavigationBarColorController
+     private @ColorInt int getNavigationBarColor(boolean forceDarkNavigationBar) {
+         if (mOverviewMode && mOverviewColorSupplier.get() != null) {
+             return mOverviewColorSupplier.get();
+-        } else if (BottomBarConfigUtils.isMinimalLayout()
++        } else if (BottomBarConfigUtils.hasOneRow()
+                 && mBareControlsState != null
+                 && mBareControlsState.getControlsPosition() == ControlsPosition.BOTTOM) {
+             // Bare: the minimal bar sits right on the navigation bar, so the strip under it takes
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedRootUiCoordinator.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedRootUiCoordinator.java
+index 9d2859c6a47..c0a755c65ab 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedRootUiCoordinator.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedRootUiCoordinator.java
+@@ -763,7 +763,7 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
+         // Bare: the minimal layout has no bottom bar, but the button at the left of its address
+         // bar runs the same actions the bar's buttons do, so the actions are registered for it too.
+         if (BottomBarConfigUtils.isBottomBarEnabled(activity)
+-                || BottomBarConfigUtils.isMinimalLayout()) {
++                || BottomBarConfigUtils.hasOneRow()) {
+             mActionRegistry = new ActionRegistry();
+             ActionUtils.registerBottomBarActions(mActionRegistry);
+         }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+index 17fe9c87937..2d291b41ce9 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+@@ -68,6 +68,7 @@ import org.chromium.build.annotations.Nullable;
+ import org.chromium.cc.input.BrowserControlsState;
+ import org.chromium.chrome.R;
+ import org.chromium.chrome.browser.bare.adaptive.AdaptiveBarController;
++import org.chromium.chrome.browser.bare.adaptive.AdaptiveRowController;
+ import org.chromium.chrome.browser.ActivityTabProvider;
+ import org.chromium.chrome.browser.ActivityTabProvider.ActivityTabTabObserver;
+ import org.chromium.chrome.browser.IntentHandler;
+@@ -3317,6 +3318,7 @@ public class ToolbarManager
+     @SuppressWarnings("NullAway")
+     /** Bare: the Adaptive address bar's tab row and gestures. */
+     private @Nullable AdaptiveBarController mAdaptiveBar;
++    private @Nullable AdaptiveRowController mAdaptiveRow;
+ 
+     private void startAdaptiveBar(@Nullable Runnable openSwitcher) {
+         TabModelSelector selector = mTabModelSelectorSupplier.get();
+@@ -3324,26 +3326,31 @@ public class ToolbarManager
+         mAdaptiveBar = new AdaptiveBarController(
+                         mActivity, mControlContainer, selector, mTabContentManager, openSwitcher);
+         mControlContainer.setBareAdaptiveTouch(mAdaptiveBar);
+-        View left =
+-                mExtensionsToolbarCoordinator == null
+-                        ? null
+-                        : mExtensionsToolbarCoordinator.getBareLeftActionList();
+         ViewGroup toolbarView = mControlContainer.findViewById(R.id.toolbar);
+-        if (left != null && toolbarView != null) {
+-            int slot =
+-                    mActivity.getResources().getDimensionPixelSize(R.dimen.bare_extension_button_width);
+-            FrameLayout.LayoutParams lp =
+-                    new FrameLayout.LayoutParams(
+-                            ViewGroup.LayoutParams.WRAP_CONTENT,
+-                            slot,
+-                            android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
+-            lp.setMarginStart(slot / 4);
+-            toolbarView.addView(left, lp);
+-            mAdaptiveBar.setLeftExtensions(left);
++        if (mExtensionsToolbarCoordinator != null
++                && toolbarView instanceof ToolbarPhone phone) {
++            mAdaptiveRow =
++                    new AdaptiveRowController(
++                            mActivity,
++                            phone,
++                            mExtensionsToolbarCoordinator.getBareUboList(),
++                            mExtensionsToolbarCoordinator.getBareExtensionsButton(),
++                            mControlContainer.findViewById(R.id.menu_button_wrapper),
++                            mActionRegistry,
++                            mActivityTabProvider::get,
++                            () -> {
++                                if (openSwitcher != null) openSwitcher.run();
++                            },
++                            id -> mAppMenuDelegate.onOptionsItemSelected(id, null));
++            mAdaptiveBar.setSideViews(mAdaptiveRow.hosts());
+         }
+     }
+ 
+     public void destroy() {
++        if (mAdaptiveRow != null) {
++            mAdaptiveRow.destroy();
++            mAdaptiveRow = null;
++        }
+         if (mAdaptiveBar != null) {
+             mControlContainer.setBareAdaptiveTouch(null);
+             mAdaptiveBar.destroy();
+@@ -4054,7 +4061,7 @@ public class ToolbarManager
+             // Bare: the minimal layout's bar has the full layout's bar colour too.
+             int defaultPrimaryColor =
+                     ((isBottomBarEnabled && isBottomPosition)
+-                                    || (BottomBarConfigUtils.isMinimalLayout() && !mIsCustomTab))
++                                    || (BottomBarConfigUtils.hasOneRow() && !mIsCustomTab))
+                             ? IncognitoColors.getColorSurfaceContainerHigh(
+                                     mActivity, isIncognitoBranded)
+                             : ChromeColors.getDefaultThemeColor(mActivity, isIncognitoBranded);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ui/system/StatusBarColorController.java b/chrome/android/java/src/org/chromium/chrome/browser/ui/system/StatusBarColorController.java
+index bfcba4db7e1..7166d22dc98 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ui/system/StatusBarColorController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ui/system/StatusBarColorController.java
+@@ -793,7 +793,7 @@ public class StatusBarColorController
+         // full layout does, now that it has the bar colour rather than the page's.
+         return mBrowserControlsStateProvider.getControlsPosition() == ControlsPosition.BOTTOM
+                 && (BottomBarConfigUtils.isBottomBarEnabled(mActivity)
+-                        || BottomBarConfigUtils.isMinimalLayout());
++                        || BottomBarConfigUtils.hasOneRow());
+     }
+ 
+     @ColorInt
+diff --git a/chrome/android/junit/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachineUnitTest.java b/chrome/android/junit/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachineUnitTest.java
+index e8ee020b1b1..c1f029fc29a 100644
+--- a/chrome/android/junit/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachineUnitTest.java
++++ b/chrome/android/junit/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachineUnitTest.java
+@@ -31,6 +31,11 @@ public class AdaptiveGestureMachineUnitTest {
+                     mEvents.add("tap");
+                 }
+ 
++                @Override
++                public void onHold() {
++                    mEvents.add("hold");
++                }
++
+                 @Override
+                 public void onDragStart() {
+                     mEvents.add("dragStart");
+@@ -218,4 +223,43 @@ public class AdaptiveGestureMachineUnitTest {
+         assertEquals(List.of("dragStart", "cancel"), mEvents);
+         assertTrue(m.isGestureActive());
+     }
++
++    @Test
++    public void withHoldRequiredAMoveBeforeTheHoldDoesNothing() {
++        AdaptiveGestureMachine m = machine(false);
++        m.setRequireHold(true);
++        m.onDown(100, 100, 0);
++        m.onMove(160, 100, 40);
++        m.onUp(160, 100, 80);
++        assertEquals(List.of("cancel"), mEvents);
++    }
++
++    @Test
++    public void withHoldRequiredADragStartsAfterTheHold() {
++        AdaptiveGestureMachine m = machine(false);
++        m.setRequireHold(true);
++        m.onDown(100, 100, 0);
++        m.onHoldTimeout();
++        m.onMove(160, 100, 400);
++        assertEquals(List.of("hold", "dragStart"), mEvents);
++    }
++
++    @Test
++    public void withHoldRequiredAQuickTouchIsStillATap() {
++        AdaptiveGestureMachine m = machine(false);
++        m.setRequireHold(true);
++        m.onDown(100, 100, 0);
++        m.onUp(100, 100, 100);
++        assertEquals(List.of("tap"), mEvents);
++    }
++
++    @Test
++    public void withHoldRequiredAHoldWithoutMovingIsNotATap() {
++        AdaptiveGestureMachine m = machine(false);
++        m.setRequireHold(true);
++        m.onDown(100, 100, 0);
++        m.onHoldTimeout();
++        m.onUp(100, 100, 280);
++        assertEquals(List.of("hold", "cancel"), mEvents);
++    }
+ }
+diff --git a/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubToolbarCoordinator.java b/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubToolbarCoordinator.java
+index ac1f1919ec5..2ee88eba871 100644
+--- a/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubToolbarCoordinator.java
++++ b/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubToolbarCoordinator.java
+@@ -116,6 +116,54 @@ public class HubToolbarCoordinator {
+         }
+ 
+         mIsAnimatingSupplier.addSyncObserver(mIsAnimatingObserver);
++        addBareNewTabSquare(activity, hubToolbarView, hubActionButton);
++    }
++
++    /**
++     * Bare: with the one-row Adaptive bar, New tab is not on the bar. In the all-tabs view it is a
++     * quiet rounded square in the bar's colours at the bottom right, and does what the action
++     * button at the top does.
++     */
++    private static void addBareNewTabSquare(
++            Activity activity, HubToolbarView toolbar, Button actionButton) {
++        if (!org.chromium.chrome.browser.ui.bottombar.BottomBarConfigUtils.isAdaptiveLayout()) return;
++        android.view.View found = toolbar.getRootView().findViewById(R.id.hub_main_container);
++        if (!(found instanceof android.widget.FrameLayout)) return;
++        android.widget.FrameLayout main = (android.widget.FrameLayout) found;
++        float dp = activity.getResources().getDisplayMetrics().density;
++        ImageButton plus = new ImageButton(activity);
++        android.graphics.drawable.GradientDrawable shape =
++                new android.graphics.drawable.GradientDrawable();
++        shape.setColor(
++                org.chromium.components.browser_ui.styles.IncognitoColors
++                        .getColorSurfaceContainerHigh(activity, /* isIncognito= */ false));
++        shape.setCornerRadius(16 * dp);
++        plus.setBackground(shape);
++        plus.setImageResource(android.R.drawable.ic_input_add);
++        plus.setImageTintList(
++                android.content.res.ColorStateList.valueOf(
++                        org.chromium.components.browser_ui.styles.SemanticColorUtils
++                                .getDefaultIconColor(activity)));
++        plus.setScaleType(android.widget.ImageView.ScaleType.CENTER);
++        plus.setOnClickListener(v -> actionButton.performClick());
++        int side = Math.round(52 * dp);
++        android.widget.FrameLayout.LayoutParams lp =
++                new android.widget.FrameLayout.LayoutParams(
++                        side,
++                        side,
++                        android.view.Gravity.BOTTOM | android.view.Gravity.END);
++        lp.setMargins(0, 0, Math.round(16 * dp), Math.round(28 * dp));
++        main.addView(plus, lp);
++        Runnable follow =
++                () ->
++                        plus.setVisibility(
++                                actionButton.getVisibility() == android.view.View.VISIBLE
++                                        ? android.view.View.VISIBLE
++                                        : android.view.View.GONE);
++        actionButton.addOnLayoutChangeListener(
++                (v, l, t, r, b, ol, ot, or, ob) -> follow.run());
++        follow.run();
++        plus.setContentDescription(actionButton.getText());
+     }
+ 
+     private void tryToTriggerAddToGroupIph(boolean isAnimating) {
+diff --git a/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/ShrinkExpandHubLayoutAnimatorProvider.java b/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/ShrinkExpandHubLayoutAnimatorProvider.java
+index 5cf9a327892..d31164e5739 100644
+--- a/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/ShrinkExpandHubLayoutAnimatorProvider.java
++++ b/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/ShrinkExpandHubLayoutAnimatorProvider.java
+@@ -375,7 +375,7 @@ public class ShrinkExpandHubLayoutAnimatorProvider implements HubLayoutAnimatorP
+         // bottom bar's colour, scaling it away over the whole height below the page; it covered the
+         // address bar for the length of the animation.
+         if (BottomBarConfigUtils.isBottomBarEnabled(mHubContainerView.getContext())
+-                || BottomBarConfigUtils.isMinimalLayout()) {
++                || BottomBarConfigUtils.hasOneRow()) {
+             animatingHeight = 0;
+         }
+ 
+diff --git a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
+index d699c0867a7..3ce36b06ad2 100644
+--- a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
++++ b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
+@@ -484,6 +484,9 @@ public final class ChromePreferenceKeys {
+      */
+     public static final String BARE_ADAPTIVE_ADDRESS_BAR = "Bare.Appearance.AdaptiveAddressBar";
+ 
++    /** Adaptive bar: what the three shortcut slots hold, as three numbers, e.g. "0,3,1". */
++    public static final String BARE_ADAPTIVE_SLOTS = "Bare.Adaptive.Slots";
++
+     /** Search setting: tap a word to search for it in a bottom panel. Off unless turned on. */
+     public static final String BARE_TOUCH_TO_SEARCH = "Bare.Search.TouchToSearch";
+ 
+@@ -1606,6 +1609,7 @@ public final class ChromePreferenceKeys {
+                 BARE_MINIMAL_LAYOUT,
+                 BARE_ADAPTIVE_ADDRESS_BAR,
+                 BARE_TOUCH_TO_SEARCH,
++                BARE_ADAPTIVE_SLOTS,
+                 BARE_MENU_ON_LEFT,
+                 BARE_FILTER_ENABLED,
+                 BARE_SMOOTH_SCROLLING,
+diff --git a/chrome/browser/ui/android/bottombar/java/src/org/chromium/chrome/browser/ui/bottombar/BottomBarConfigUtils.java b/chrome/browser/ui/android/bottombar/java/src/org/chromium/chrome/browser/ui/bottombar/BottomBarConfigUtils.java
+index 673c98788ab..c4f64d25d17 100644
+--- a/chrome/browser/ui/android/bottombar/java/src/org/chromium/chrome/browser/ui/bottombar/BottomBarConfigUtils.java
++++ b/chrome/browser/ui/android/bottombar/java/src/org/chromium/chrome/browser/ui/bottombar/BottomBarConfigUtils.java
+@@ -168,6 +168,11 @@ public class BottomBarConfigUtils {
+         return sAdaptiveLayout;
+     }
+ 
++    /** Whether this run has one row of controls and no bottom bar: Minimal or Adaptive. */
++    public static boolean hasOneRow() {
++        return isMinimalLayout() || isAdaptiveLayout();
++    }
++
+     /** What the user has chosen, which is what the next start will use. */
+     public static boolean isAdaptiveLayoutChosen() {
+         return ChromeSharedPreferences.getInstance()
+@@ -255,7 +260,7 @@ public class BottomBarConfigUtils {
+     public static boolean isBottomBarEligible(Context context) {
+         return !DeviceFormFactor.isNonMultiDisplayContextOnTablet(context)
+                 && !DeviceInfo.isAutomotive()
+-                && !isMinimalLayout()
++                && !hasOneRow()
+                 && ChromeFeatureList.sAndroidBottomBar.isEnabled();
+     }
+ 
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 9d41c79faca..d0274bccc3a 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -4840,11 +4840,34 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_BARE_MINIMAL_LAYOUT_SUMMARY" desc="Summary of the setting that removes the bottom button bar. Applies after a restart.">
+         One row only: the address bar with New tab, Tabs and Menu. Applies after a restart.
+       </message>
++      <message name="IDS_BARE_SHORTCUT_TITLE" desc="Title of the card for choosing what a shortcut button on the address bar does. [CHAR_LIMIT=30]">
++        Shortcut
++      </message>
++      <message name="IDS_BARE_MENU_ON_LEFT" desc="Choice: put the menu button, and so the whole address bar row mirrored, on the left. [CHAR_LIMIT=40]">
++        Menu on the left
++      </message>
++      <message name="IDS_BARE_MENU_ON_RIGHT" desc="Choice: put the menu button on the right. [CHAR_LIMIT=40]">
++        Menu on the right
++      </message>
++      <message name="IDS_BARE_SHORTCUT_TAB_SWITCHER" desc="Name of a shortcut: opens the list of all open tabs. [CHAR_LIMIT=30]">
++        Tab switcher
++      </message>
++      <message name="IDS_BARE_SHORTCUT_RELOAD" desc="Name of a shortcut: reloads the current page. [CHAR_LIMIT=30]">
++        Reload
++      </message>
++      <message name="IDS_BARE_SHORTCUT_UBO" translateable="false" desc="Name of the ad blocker, a product name.">
++        uBlock Origin
++      </message>
++      <message name="IDS_BARE_ADAPTIVE_TAB_COUNT" desc="Text in the address bar while the list of all tabs is open, giving how many tabs there are. [CHAR_LIMIT=20]">
++        {NUM_TABS, plural,
++          =1 {1 tab}
++          other {# tabs}}
++      </message>
+       <message name="IDS_BARE_TOUCH_TO_SEARCH_TITLE" desc="Setting title: tap a word on a page to search for it in a panel. [CHAR_LIMIT=40]">
+         Touch to Search
+       </message>
+       <message name="IDS_BARE_TOUCH_TO_SEARCH_SUMMARY" desc="Setting summary under Touch to Search: what the setting does and what is sent. The panel is at the bottom of the screen.">
+-        Tap a word on a page to search for it in a panel at the bottom of the screen. Only the word you tap is sent to your search engine.
++        Tap a word on a page to search for it in a panel at the bottom of the screen. Only the word you tap, or the text you select, is sent to your search engine.
+       </message>
+       <message name="IDS_BARE_ADDRESS_BAR_STYLE_TITLE" desc="Setting title: which address bar layout to use. [CHAR_LIMIT=40]">
+         Address bar style
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ar.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ar.xtb
+index f7e72c37131..1966acf7d47 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ar.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ar.xtb
+@@ -45,6 +45,7 @@
+ <translation id="1143193470214071120">يُرجى إغلاق نافذة أو إدارة النوافذ</translation>
+ <translation id="1143486892058798649">حفظ الرابط كـ…</translation>
+ <translation id="1145922240785541545">تم التحديث من <ph name="OLD_VERSION"/> إلى <ph name="NEW_VERSION"/>.</translation>
++<translation id="1146264177127154961">مبدّل علامات التبويب</translation>
+ <translation id="1149644372535087155">‏حفظ كلمات المرور في Chrome</translation>
+ <translation id="1149725087019908252">جارٍ فحص ملف <ph name="FILE_NAME" /></translation>
+ <translation id="1150263420752757504">‏سيتم فتح تطبيق "<ph name="APP_NAME" />" في Chrome. تعني المتابعة موافقتك على <ph name="BEGIN_LINK1" />بنود خدمة Google<ph name="END_LINK1" /> و<ph name="BEGIN_LINK2" />بنود الخدمة الإضافية لكل من متصفّح Google Chrome ونظام التشغيل Chrome<ph name="END_LINK2" />.</translation>
+@@ -877,9 +878,11 @@
+ <translation id="399788104667917863">تثبيت في شريط الأدوات</translation>
+ <translation id="4000212216660919741">الصفحة الرئيسية بلا اتصال بالإنترنت</translation>
+ <translation id="4000670338830950598">‏تخصيص Google Chrome والتحكّم فيه باستخدام عنصر مُميَّز</translation>
++<translation id="4008626192677571671">{NUM_TABS,plural, =1{علامة تبويب واحدة}two{علامتا تبويب}few{# علامات تبويب}many{# علامة تبويب}other{# علامة تبويب}}</translation>
+ <translation id="4015643064997321279">{NUM_PASSWORDS,plural, =1{‏هناك كلمة مرور واحدة محتمَل تعرّضها للاختراق في حسابك على Google}zero{‏هناك # كلمة مرور محتمَل تعرّضها للاختراق في حسابك على Google}two{‏هناك كلمتا مرور محتمَل تعرّضهما للاختراق في حسابك على Google}few{‏هناك # كلمات مرور محتمَل تعرّضها للاختراق في حسابك على Google}many{‏هناك # كلمة مرور محتمَل تعرّضها للاختراق في حسابك على Google}other{‏هناك # كلمة مرور محتمَل تعرّضها للاختراق في حسابك على Google}}</translation>
+ <translation id="4024768890073681126">يتولّى أحد والدَيك إدارة متصفِّحك.</translation>
+ <translation id="4027569221211770437">مجلد "<ph name="FOLDER_TITLE" />"</translation>
++<translation id="4031971023546112877">القائمة على اليسار</translation>
+ <translation id="4034817413553209278">{HOURS,plural, =1{ساعة واحدة (#)}zero{# ساعة}two{ساعتان (#)}few{# ساعات}many{# ساعةً}other{# ساعة}}</translation>
+ <translation id="4042941173059740150">المتابعة إلى <ph name="SITE_ETLD_PLUS_ONE" /> باستخدام <ph name="IDENTITY_PROVIDER_ETLD_PLUS_ONE" /></translation>
+ <translation id="4044708993631234325">بطاقة سفلية</translation>
+@@ -1405,6 +1408,7 @@
+ <translation id="5793665092639000975">يتم استخدام <ph name="SPACE_USED" /> من أصل <ph name="SPACE_AVAILABLE" /></translation>
+ <translation id="5798715473619823031">لم يتم العثور على إشارات مرجعية في هذا الملف</translation>
+ <translation id="5802990441158667321">أدخل عنوان خادم متوافق مع LibreTranslate، مثل خادم تشغّله بنفسك. عندها يرسل "ترجمة" في القائمة نص الصفحة إلى ذلك الخادم، ولا شيء غيره.</translation>
++<translation id="5804674503219518177">انقر على كلمة في صفحة للبحث عنها في لوحة أسفل الشاشة. لا يُرسل إلى محرك البحث إلا الكلمة التي تنقر عليها أو النص الذي تحدده.</translation>
+ <translation id="580893287573699959">إدارة المواضيع والمواقع الإلكترونية التي تهمّك</translation>
+ <translation id="5809361687334836369">{HOURS,plural, =1{قبل ساعة واحدة (#)}zero{قبل # ساعة}two{قبل ساعتين (#)}few{قبل # ساعات}many{قبل # ساعة}other{قبل # ساعة}}</translation>
+ <translation id="5810288467834065221">‏حقوق الطبع والنشر لعام <ph name="YEAR" /> لشركة Google LLC. جميع الحقوق محفوظة.</translation>
+@@ -2366,6 +2370,7 @@
+ <translation id="8723453889042591629">يمكنك ترجمة هذه الصفحة بسرعة. ولتعديل هذا الاختصار، انقر مع الاستمرار.</translation>
+ <translation id="8725066075913043281">إعادة المحاولة</translation>
+ <translation id="8727043961453758442">‏أفضل ميزات Chrome بانتظارك</translation>
++<translation id="8728030630393275993">القائمة على اليمين</translation>
+ <translation id="8728810647305130936">فتح علامات تبويب جديدة</translation>
+ <translation id="8730621377337864115">تم</translation>
+ <translation id="8731268612289859741">رمز الأمان</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_bn.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_bn.xtb
+index 37eff2b4a3e..729ed518e0f 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_bn.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_bn.xtb
+@@ -45,6 +45,7 @@
+ <translation id="1143193470214071120">কোনও একটি উইন্ডো বন্ধ করুন অথবা উইন্ডো ম্যানেজ করুন</translation>
+ <translation id="1143486892058798649">এইভাবে লিঙ্ক সেভ করুন…</translation>
+ <translation id="1145922240785541545"><ph name="OLD_VERSION"/> থেকে <ph name="NEW_VERSION"/>-এ আপডেট হয়েছে।</translation>
++<translation id="1146264177127154961">ট্যাব সুইচার</translation>
+ <translation id="1149644372535087155">Chrome-এ পাসওয়ার্ড সেভ করুন</translation>
+ <translation id="1149725087019908252"><ph name="FILE_NAME" /> স্ক্যান করা হচ্ছে</translation>
+ <translation id="1150263420752757504"><ph name="APP_NAME" /> Chrome-এ খুলবে। চালিয়ে যাওয়ার মাধ্যমে, আপনি <ph name="BEGIN_LINK1" />Google-এর পরিষেবার শর্তাবলী<ph name="END_LINK1" /> এবং <ph name="BEGIN_LINK2" />Google Chrome ও ChromeOS-এর পরিষেবার অতিরিক্ত শর্তাবলী<ph name="END_LINK2" /> মেনে নিচ্ছেন।</translation>
+@@ -876,9 +877,11 @@
+ <translation id="399788104667917863">টুলবারে পিন করুন</translation>
+ <translation id="4000212216660919741">অফলাইন হোম</translation>
+ <translation id="4000670338830950598">হাইলাইট করা আইটেমের সাহায্যে Google Chrome কাস্টমাইজ এবং নিয়ন্ত্রণ করুন</translation>
++<translation id="4008626192677571671">{NUM_TABS,plural, =1{1টি ট্যাব}other{#টি ট্যাব}}</translation>
+ <translation id="4015643064997321279">{NUM_PASSWORDS,plural, =1{আপনার Google অ্যাকাউন্টের চুরি হয়ে যাওয়া ১টি পাসওয়ার্ড}one{আপনার Google অ্যাকাউন্টের চুরি হয়ে যাওয়া #টি পাসওয়ার্ড}other{আপনার Google অ্যাকাউন্টের চুরি হয়ে যাওয়া #টি পাসওয়ার্ড}}</translation>
+ <translation id="4024768890073681126">আপনার অভিভাবক ব্রাউজার ম্যানেজ করছেন</translation>
+ <translation id="4027569221211770437"><ph name="FOLDER_TITLE" /> ফোল্ডার</translation>
++<translation id="4031971023546112877">বাঁ দিকে মেনু</translation>
+ <translation id="4034817413553209278">{HOURS,plural, =1{# ঘণ্টা}one{# ঘণ্টা}other{# ঘণ্টা}}</translation>
+ <translation id="4042941173059740150"><ph name="IDENTITY_PROVIDER_ETLD_PLUS_ONE" />-এর সাথে <ph name="SITE_ETLD_PLUS_ONE" /> ব্যবহার করা চালিয়ে যান</translation>
+ <translation id="4044708993631234325">স্ক্রিনের নিচে অ্যাটাচ করা শিট</translation>
+@@ -1403,6 +1406,7 @@
+ <translation id="5793665092639000975"><ph name="SPACE_AVAILABLE" /> এর <ph name="SPACE_USED" /> ব্যবহার করা হচ্ছে</translation>
+ <translation id="5798715473619823031">ওই ফাইলে কোনো বুকমার্ক পাওয়া যায়নি</translation>
+ <translation id="5802990441158667321">LibreTranslate-সামঞ্জস্যপূর্ণ কোনো সার্ভারের ঠিকানা লিখুন, যেমন আপনার নিজের চালানো একটি। তখন মেনুর অনুবাদ পৃষ্ঠার লেখা সেই সার্ভারে পাঠায়, আর কিছু নয়।</translation>
++<translation id="5804674503219518177">পেজের কোনো শব্দে ট্যাপ করলে স্ক্রিনের নিচের প্যানেলে সেটি সার্চ হবে। আপনি যে শব্দে ট্যাপ করবেন বা যে লেখা বেছে নেবেন, শুধু সেটিই আপনার সার্চ ইঞ্জিনে পাঠানো হয়।</translation>
+ <translation id="580893287573699959">আপনার আগ্রহের বিষয় ও সাইট ম্যানেজ করুন</translation>
+ <translation id="5809361687334836369">{HOURS,plural, =1{# ঘণ্টা আগে}one{# ঘণ্টা আগে}other{# ঘণ্টা আগে}}</translation>
+ <translation id="5810288467834065221">কপিরাইট <ph name="YEAR" /> Google LLC সব স্বত্ব সংরক্ষিত আছে।</translation>
+@@ -2360,6 +2364,7 @@
+ <translation id="8723453889042591629">এই পৃষ্ঠাটি দ্রুত অনুবাদ করুন। এই শর্টকার্ট এডিট করতে, টাচ করে ধরে থাকুন।</translation>
+ <translation id="8725066075913043281">আবার চেষ্টা করুন</translation>
+ <translation id="8727043961453758442">Chrome থেকে সবচেয়ে বেশি সুবিধা পান</translation>
++<translation id="8728030630393275993">ডান দিকে মেনু</translation>
+ <translation id="8728810647305130936">নতুন ট্যাব খুলুন</translation>
+ <translation id="8730621377337864115">হয়ে গেছে</translation>
+ <translation id="8731268612289859741">সিকিউরিটি কোড</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_de.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_de.xtb
+index fbd77e14a98..46c10cd4c12 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_de.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_de.xtb
+@@ -45,6 +45,7 @@
+ <translation id="1143193470214071120">Ein Fenster schließen oder Fenster verwalten</translation>
+ <translation id="1143486892058798649">Link speichern unter…</translation>
+ <translation id="1145922240785541545">Von <ph name="OLD_VERSION"/> auf <ph name="NEW_VERSION"/> aktualisiert.</translation>
++<translation id="1146264177127154961">Tab-Umschalter</translation>
+ <translation id="1149644372535087155">Passwörter in Chrome speichern</translation>
+ <translation id="1149725087019908252"><ph name="FILE_NAME" /> wird gescannt</translation>
+ <translation id="1150263420752757504"><ph name="APP_NAME" /> wird in Chrome geöffnet. Wenn du fortfährst, stimmst du den <ph name="BEGIN_LINK1" />Google-Nutzungsbedingungen<ph name="END_LINK1" /> und den <ph name="BEGIN_LINK2" />Zusatzbedingungen für Google Chrome und Chrome OS<ph name="END_LINK2" /> zu.</translation>
+@@ -875,9 +876,11 @@ Nur Personen, die deine Passphrase kennen, können deine verschlüsselten Daten
+ <translation id="399788104667917863">An Symbolleiste anpinnen</translation>
+ <translation id="4000212216660919741">Offline-Startseite</translation>
+ <translation id="4000670338830950598">Du kannst Google Chrome mit einem hervorgehobenen Element anpassen und verwalten</translation>
++<translation id="4008626192677571671">{NUM_TABS,plural, =1{1 Tab}other{# Tabs}}</translation>
+ <translation id="4015643064997321279">{NUM_PASSWORDS,plural, =1{1 kompromittiertes Passwort in deinem Google-Konto}other{# kompromittierte Passwörter in deinem Google-Konto}}</translation>
+ <translation id="4024768890073681126">Dein Browser wird von deinen Eltern verwaltet</translation>
+ <translation id="4027569221211770437">Ordner „<ph name="FOLDER_TITLE" />“</translation>
++<translation id="4031971023546112877">Menü links</translation>
+ <translation id="4034817413553209278">{HOURS,plural, =1{# h}other{# h}}</translation>
+ <translation id="4042941173059740150">Weiter zu <ph name="SITE_ETLD_PLUS_ONE" /> mit <ph name="IDENTITY_PROVIDER_ETLD_PLUS_ONE" /></translation>
+ <translation id="4044708993631234325">Tabellenblatt am unteren Rand</translation>
+@@ -1403,6 +1406,7 @@ Eventuell findest du unter <ph name="BEGIN_LINK" />history.google.com<ph name="E
+ <translation id="5793665092639000975"><ph name="SPACE_USED" /> von <ph name="SPACE_AVAILABLE" /> werden verwendet</translation>
+ <translation id="5798715473619823031">In dieser Datei wurden keine Lesezeichen gefunden</translation>
+ <translation id="5802990441158667321">Gib die Adresse eines LibreTranslate-kompatiblen Servers ein, etwa eines, den du selbst betreibst. Dann sendet „Übersetzen“ im Menü den Text der Seite an diesen Server und sonst nichts.</translation>
++<translation id="5804674503219518177">Tippe auf ein Wort auf einer Seite, um es in einem Bereich am unteren Bildschirmrand zu suchen. Nur das angetippte Wort oder der markierte Text wird an deine Suchmaschine gesendet.</translation>
+ <translation id="580893287573699959">Hier kannst du Themen und Websites verwalten, die dich interessieren</translation>
+ <translation id="5809361687334836369">{HOURS,plural, =1{Vor # Stunde}other{Vor # Stunden}}</translation>
+ <translation id="5810288467834065221">Copyright <ph name="YEAR" /> Google LLC. Alle Rechte vorbehalten.</translation>
+@@ -2361,6 +2365,7 @@ Wenn du diese Einstellung ändern möchtest, <ph name="BEGIN_LINK" />lösche die
+ <translation id="8723453889042591629">Diese Seite schnell übersetzen. Zum Ändern der Tastenkombination Button gedrückt halten.</translation>
+ <translation id="8725066075913043281">Erneut versuchen</translation>
+ <translation id="8727043961453758442">Chrome optimal nutzen</translation>
++<translation id="8728030630393275993">Menü rechts</translation>
+ <translation id="8728810647305130936">Neue Tabs öffnen</translation>
+ <translation id="8730621377337864115">Fertig</translation>
+ <translation id="8731268612289859741">Sicherheitscode</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_es-419.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_es-419.xtb
+index 1bc3b67a4cd..e29cdea3a03 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_es-419.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_es-419.xtb
+@@ -45,6 +45,7 @@
+ <translation id="1143193470214071120">Cierra una ventana o administra ventanas</translation>
+ <translation id="1143486892058798649">Guardar vínculo como…</translation>
+ <translation id="1145922240785541545">Actualizado de la versión <ph name="OLD_VERSION"/> a la <ph name="NEW_VERSION"/>.</translation>
++<translation id="1146264177127154961">Selector de pestañas</translation>
+ <translation id="1149644372535087155">Guarda tus contraseñas en Chrome</translation>
+ <translation id="1149725087019908252">Escaneando <ph name="FILE_NAME" /></translation>
+ <translation id="1150263420752757504">Se abrirá <ph name="APP_NAME" /> en Chrome. Si continúas, aceptas las <ph name="BEGIN_LINK1" />Condiciones del Servicio de Google<ph name="END_LINK1" /> y las <ph name="BEGIN_LINK2" />Condiciones del Servicio Adicionales de Google Chrome y ChromeOS<ph name="END_LINK2" />.</translation>
+@@ -876,9 +877,11 @@ Solo alguien con tu frase de contraseña puede leer los datos encriptados. Googl
+ <translation id="399788104667917863">Fijar en la barra de herramientas</translation>
+ <translation id="4000212216660919741">Página principal sin conexión</translation>
+ <translation id="4000670338830950598">Personaliza y controla Google Chrome con un elemento destacado</translation>
++<translation id="4008626192677571671">{NUM_TABS,plural, =1{1 pestaña}many{# pestañas}other{# pestañas}}</translation>
+ <translation id="4015643064997321279">{NUM_PASSWORDS,plural, =1{1 contraseña hackeada en tu Cuenta de Google}other{# contraseñas hackeadas en tu Cuenta de Google}}</translation>
+ <translation id="4024768890073681126">Tu madre o padre administra el navegador</translation>
+ <translation id="4027569221211770437">Carpeta <ph name="FOLDER_TITLE" /></translation>
++<translation id="4031971023546112877">Menú a la izquierda</translation>
+ <translation id="4034817413553209278">{HOURS,plural, =1{# h}other{# h}}</translation>
+ <translation id="4042941173059740150">Continúa usando <ph name="SITE_ETLD_PLUS_ONE" /> con <ph name="IDENTITY_PROVIDER_ETLD_PLUS_ONE" />.</translation>
+ <translation id="4044708993631234325">Hoja inferior</translation>
+@@ -1403,6 +1406,7 @@ Es posible que tu cuenta de Google tenga otros formularios de historial de naveg
+ <translation id="5793665092639000975"><ph name="SPACE_USED" /> de <ph name="SPACE_AVAILABLE" /> en uso</translation>
+ <translation id="5798715473619823031">No se encontraron favoritos en ese archivo</translation>
+ <translation id="5802990441158667321">Ingresa la dirección de un servidor compatible con LibreTranslate, por ejemplo uno que gestiones tú. Entonces Traducir, en el menú, envía el texto de la página a ese servidor y nada más.</translation>
++<translation id="5804674503219518177">Toca una palabra de una página para buscarla en un panel en la parte inferior de la pantalla. Solo se envía a tu buscador la palabra que toques o el texto que selecciones.</translation>
+ <translation id="580893287573699959">Administra los temas y los sitios que te interesan</translation>
+ <translation id="5809361687334836369">{HOURS,plural, =1{Hace # hora}other{Hace # horas}}</translation>
+ <translation id="5810288467834065221">Copyright <ph name="YEAR" /> Google LLC. Todos los derechos reservados.</translation>
+@@ -2360,6 +2364,7 @@ Para cambiar este parámetro de configuración, <ph name="BEGIN_LINK" />borra lo
+ <translation id="8723453889042591629">Traduce rápidamente esta página. Para editar este atajo, mantenlo presionado.</translation>
+ <translation id="8725066075913043281">Intentar nuevamente</translation>
+ <translation id="8727043961453758442">Aprovecha Chrome al máximo</translation>
++<translation id="8728030630393275993">Menú a la derecha</translation>
+ <translation id="8728810647305130936">Abrir pestañas nuevas</translation>
+ <translation id="8730621377337864115">Hecho</translation>
+ <translation id="8731268612289859741">Código de seguridad</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_es.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_es.xtb
+index 2c3e57e78d5..7f76e1e7f94 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_es.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_es.xtb
+@@ -45,6 +45,7 @@
+ <translation id="1143193470214071120">Cierra una ventana o gestiona ventanas</translation>
+ <translation id="1143486892058798649">Guardar enlace como…</translation>
+ <translation id="1145922240785541545">Actualizado de la versión <ph name="OLD_VERSION"/> a la <ph name="NEW_VERSION"/>.</translation>
++<translation id="1146264177127154961">Selector de pestañas</translation>
+ <translation id="1149644372535087155">Guardar contraseñas en Chrome</translation>
+ <translation id="1149725087019908252">Comprobando <ph name="FILE_NAME" /></translation>
+ <translation id="1150263420752757504"><ph name="APP_NAME" /> se abrirá en Chrome. Al continuar, aceptas los <ph name="BEGIN_LINK1" />Términos del Servicio de Google<ph name="END_LINK1" /> y los <ph name="BEGIN_LINK2" />Términos del Servicio Adicionales de Google Chrome y ChromeOS<ph name="END_LINK2" />.</translation>
+@@ -876,9 +877,11 @@ Solo las personas que tengan tu frase de contraseña podrán leer tus datos cifr
+ <translation id="399788104667917863">Fijar en la barra de herramientas</translation>
+ <translation id="4000212216660919741">Página principal del modo sin conexión</translation>
+ <translation id="4000670338830950598">Personalizar y controlar Google Chrome con un elemento destacado</translation>
++<translation id="4008626192677571671">{NUM_TABS,plural, =1{1 pestaña}many{# pestañas}other{# pestañas}}</translation>
+ <translation id="4015643064997321279">{NUM_PASSWORDS,plural, =1{1 contraseña vulnerada en tu cuenta de Google}other{# contraseñas vulneradas en tu cuenta de Google}}</translation>
+ <translation id="4024768890073681126">Tu padre o madre gestiona tu navegador</translation>
+ <translation id="4027569221211770437">Carpeta <ph name="FOLDER_TITLE" /></translation>
++<translation id="4031971023546112877">Menú a la izquierda</translation>
+ <translation id="4034817413553209278">{HOURS,plural, =1{# h}other{# h}}</translation>
+ <translation id="4042941173059740150">Sigue usando <ph name="SITE_ETLD_PLUS_ONE" /> con <ph name="IDENTITY_PROVIDER_ETLD_PLUS_ONE" /></translation>
+ <translation id="4044708993631234325">Hoja inferior</translation>
+@@ -1404,6 +1407,7 @@ Es posible que tu cuenta de Google tenga otros tipos de historial de navegación
+ <translation id="5793665092639000975">Usando <ph name="SPACE_USED" /> de <ph name="SPACE_AVAILABLE" /></translation>
+ <translation id="5798715473619823031">No se encontraron marcadores en ese archivo</translation>
+ <translation id="5802990441158667321">Introduce la dirección de un servidor compatible con LibreTranslate, por ejemplo uno que gestiones tú. Entonces Traducir, en el menú, envía el texto de la página a ese servidor y nada más.</translation>
++<translation id="5804674503219518177">Toca una palabra de una página para buscarla en un panel en la parte inferior de la pantalla. Solo se envía a tu buscador la palabra que toques o el texto que selecciones.</translation>
+ <translation id="580893287573699959">Gestiona los temas y los sitios que te interesan</translation>
+ <translation id="5809361687334836369">{HOURS,plural, =1{Hace # hora}other{Hace # horas}}</translation>
+ <translation id="5810288467834065221">Copyright <ph name="YEAR" /> Google LLC. Todos los derechos reservados.</translation>
+@@ -2362,6 +2366,7 @@ Para cambiar este ajuste, <ph name="BEGIN_LINK" />elimina los datos de Chrome de
+ <translation id="8723453889042591629">Traduce esta página rápidamente. Para editar este acceso directo, mantenlo pulsado.</translation>
+ <translation id="8725066075913043281">Reintentar</translation>
+ <translation id="8727043961453758442">Aprovecha Chrome al máximo</translation>
++<translation id="8728030630393275993">Menú a la derecha</translation>
+ <translation id="8728810647305130936">Abrir pestañas nuevas</translation>
+ <translation id="8730621377337864115">Hecho</translation>
+ <translation id="8731268612289859741">Código de seguridad</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_fr.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_fr.xtb
+index 5698cbd089e..5f40268a961 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_fr.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_fr.xtb
+@@ -45,6 +45,7 @@
+ <translation id="1143193470214071120">Fermez une fenêtre ou gérez les fenêtres</translation>
+ <translation id="1143486892058798649">Enregistrer le lien sous…</translation>
+ <translation id="1145922240785541545">Mis à jour de <ph name="OLD_VERSION"/> vers <ph name="NEW_VERSION"/>.</translation>
++<translation id="1146264177127154961">Sélecteur d'onglets</translation>
+ <translation id="1149644372535087155">Enregistrer les mots de passe dans Chrome</translation>
+ <translation id="1149725087019908252">Analyse du fichier <ph name="FILE_NAME" />…</translation>
+ <translation id="1150263420752757504"><ph name="APP_NAME" /> va s'ouvrir dans Chrome. En continuant, vous acceptez les <ph name="BEGIN_LINK1" />Conditions d'utilisation de Google<ph name="END_LINK1" /> et les <ph name="BEGIN_LINK2" />Conditions d'utilisation supplémentaires de Google Chrome et Chrome OS<ph name="END_LINK2" />.</translation>
+@@ -876,9 +877,11 @@ Seule une personne connaissant votre phrase secrète peut lire vos données chif
+ <translation id="399788104667917863">Épingler à la barre d'outils</translation>
+ <translation id="4000212216660919741">Mode hors connexion</translation>
+ <translation id="4000670338830950598">Personnaliser et contrôler Google Chrome avec un élément mis en surbrillance</translation>
++<translation id="4008626192677571671">{NUM_TABS,plural, =1{1 onglet}one{# onglet}many{# onglets}other{# onglets}}</translation>
+ <translation id="4015643064997321279">{NUM_PASSWORDS,plural, =1{1 mot de passe compromis dans votre compte Google}one{# mot de passe compromis dans votre compte Google}other{# mots de passe compromis dans votre compte Google}}</translation>
+ <translation id="4024768890073681126">Ton navigateur est géré par ton parent</translation>
+ <translation id="4027569221211770437">Dossier <ph name="FOLDER_TITLE" /></translation>
++<translation id="4031971023546112877">Menu à gauche</translation>
+ <translation id="4034817413553209278">{HOURS,plural, =1{# h}one{# h}other{# h}}</translation>
+ <translation id="4042941173059740150">Continuez vers <ph name="SITE_ETLD_PLUS_ONE" /> avec <ph name="IDENTITY_PROVIDER_ETLD_PLUS_ONE" /></translation>
+ <translation id="4044708993631234325">Feuille en bas de l'écran</translation>
+@@ -1404,6 +1407,7 @@ Votre compte Google conserve peut-être d'autres contenus d'historique de naviga
+ <translation id="5793665092639000975">Utilisation de <ph name="SPACE_USED" /> sur <ph name="SPACE_AVAILABLE" /></translation>
+ <translation id="5798715473619823031">Aucun favori trouvé dans ce fichier</translation>
+ <translation id="5802990441158667321">Saisissez l'adresse d'un serveur compatible LibreTranslate, par exemple un que vous hébergez vous-même. Ensuite, Traduire dans le menu envoie le texte de la page à ce serveur, et rien d'autre.</translation>
++<translation id="5804674503219518177">Appuyez sur un mot d'une page pour le rechercher dans un panneau en bas de l'écran. Seul le mot sur lequel vous appuyez, ou le texte que vous sélectionnez, est envoyé à votre moteur de recherche.</translation>
+ <translation id="580893287573699959">Gérez les thèmes et les sites qui vous intéressent</translation>
+ <translation id="5809361687334836369">{HOURS,plural, =1{Il y a # heure}one{Il y a # heure}other{Il y a # heures}}</translation>
+ <translation id="5810288467834065221">© <ph name="YEAR" /> Google LLC. Tous droits réservés.</translation>
+@@ -2361,6 +2365,7 @@ Pour modifier ce paramètre, <ph name="BEGIN_LINK" />supprimez les données Chro
+ <translation id="8723453889042591629">Traduire rapidement cette page. Pour modifier ce raccourci, appuyez dessus de manière prolongée.</translation>
+ <translation id="8725066075913043281">Réessayer</translation>
+ <translation id="8727043961453758442">Profitez pleinement de Chrome</translation>
++<translation id="8728030630393275993">Menu à droite</translation>
+ <translation id="8728810647305130936">Ouvrir un nouvel onglet</translation>
+ <translation id="8730621377337864115">OK</translation>
+ <translation id="8731268612289859741">Code de sécurité</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_hi.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_hi.xtb
+index ad206fa856b..e0c4be0ddac 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_hi.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_hi.xtb
+@@ -45,6 +45,7 @@
+ <translation id="1143193470214071120">विंडो बंद करें या मैनेज करें</translation>
+ <translation id="1143486892058798649">लिंक को इस नाम से सेव करें…</translation>
+ <translation id="1145922240785541545"><ph name="OLD_VERSION"/> से <ph name="NEW_VERSION"/> पर अपडेट हुआ.</translation>
++<translation id="1146264177127154961">टैब स्विचर</translation>
+ <translation id="1149644372535087155">Chrome में पासवर्ड सेव करें</translation>
+ <translation id="1149725087019908252"><ph name="FILE_NAME" /> स्कैन हो रही है</translation>
+ <translation id="1150263420752757504"><ph name="APP_NAME" />, Chrome में खुलेगा. जारी रखने का मतलब है कि आप <ph name="BEGIN_LINK1" />Google की सेवा की शर्तों<ph name="END_LINK1" /> के साथ-साथ <ph name="BEGIN_LINK2" />Google Chrome और ChromeOS की सेवा की अन्य शर्तों<ph name="END_LINK2" /> से सहमत हैं.</translation>
+@@ -876,9 +877,11 @@ Chrome के अनुभव को बेहतर बनाने के ल
+ <translation id="399788104667917863">टूलबार पर पिन करें</translation>
+ <translation id="4000212216660919741">ऑफ़लाइन होम</translation>
+ <translation id="4000670338830950598">हाइलाइट किए गए आइटम की मदद से, Google Chrome को पसंद के मुताबिक बनाएं और कंट्रोल करें</translation>
++<translation id="4008626192677571671">{NUM_TABS,plural, =1{1 टैब}one{# टैब}other{# टैब}}</translation>
+ <translation id="4015643064997321279">{NUM_PASSWORDS,plural, =1{आपके Google खाते में मौजूद 1 पासवर्ड या तो हैक हुआ है या चोरी हुआ है}one{आपके Google खाते में मौजूद # पासवर्ड या तो हैक हुआ है या चोरी हुआ है}other{आपके Google खाते में मौजूद # पासवर्ड या तो हैक हुए हैं या चोरी हुए हैं}}</translation>
+ <translation id="4024768890073681126">आपके ब्राउज़र को आपके माता-पिता मैनेज करते हैं</translation>
+ <translation id="4027569221211770437"><ph name="FOLDER_TITLE" /> फ़ोल्डर</translation>
++<translation id="4031971023546112877">बाईं ओर मेन्यू</translation>
+ <translation id="4034817413553209278">{HOURS,plural, =1{# घंटा}one{# घंटे}other{# घंटे}}</translation>
+ <translation id="4042941173059740150"><ph name="IDENTITY_PROVIDER_ETLD_PLUS_ONE" /> की मदद से मिली <ph name="SITE_ETLD_PLUS_ONE" /> का इस्तेमाल करें</translation>
+ <translation id="4044708993631234325">बॉटम शीट</translation>
+@@ -1404,6 +1407,7 @@ Chrome के अनुभव को बेहतर बनाने के ल
+ <translation id="5793665092639000975"><ph name="SPACE_AVAILABLE" /> में से <ph name="SPACE_USED" /> का इस्तेमाल किया जा रहा है</translation>
+ <translation id="5798715473619823031">उस फ़ाइल में कोई बुकमार्क नहीं मिला</translation>
+ <translation id="5802990441158667321">किसी LibreTranslate-संगत सर्वर का पता डालें, जैसे आपका अपना चलाया सर्वर. फिर मेन्यू में अनुवाद करें पेज का टेक्स्ट उसी सर्वर को भेजता है, और कुछ नहीं.</translation>
++<translation id="5804674503219518177">किसी पेज पर शब्द को टैप करें और उसे स्क्रीन के नीचे बने पैनल में खोजें. सिर्फ़ वही शब्द या टेक्स्ट आपके खोज इंजन को भेजा जाता है जिस पर आप टैप करते हैं या जिसे आप चुनते हैं.</translation>
+ <translation id="580893287573699959">अपने पसंदीदा विषयों और साइटों को मैनेज करें</translation>
+ <translation id="5809361687334836369">{HOURS,plural, =1{# घंटा पहले}one{# घंटे पहले}other{# घंटे पहले}}</translation>
+ <translation id="5810288467834065221">कॉपीराइट <ph name="YEAR" /> Google LLC. सर्वाधिकार सुरक्षित.</translation>
+@@ -2362,6 +2366,7 @@ Chrome के अनुभव को बेहतर बनाने के ल
+ <translation id="8723453889042591629">इस पेज का अनुवाद तेज़ी से पाएं. इस शॉर्टकट में बदलाव करने के लिए, दबाकर रखें.</translation>
+ <translation id="8725066075913043281">फिर से कोशिश करें</translation>
+ <translation id="8727043961453758442">Chrome का ज़्यादा से ज़्यादा फ़ायदा पाएं</translation>
++<translation id="8728030630393275993">दाईं ओर मेन्यू</translation>
+ <translation id="8728810647305130936">नए टैब खोलें</translation>
+ <translation id="8730621377337864115">हो गया</translation>
+ <translation id="8731268612289859741">सुरक्षा कोड</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_id.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_id.xtb
+index a0018d1ab9e..20e70704837 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_id.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_id.xtb
+@@ -45,6 +45,7 @@
+ <translation id="1143193470214071120">Tutup jendela atau kelola jendela</translation>
+ <translation id="1143486892058798649">Simpan link sebagai…</translation>
+ <translation id="1145922240785541545">Diperbarui dari <ph name="OLD_VERSION"/> ke <ph name="NEW_VERSION"/>.</translation>
++<translation id="1146264177127154961">Pengalih tab</translation>
+ <translation id="1149644372535087155">Simpan sandi di Chrome</translation>
+ <translation id="1149725087019908252">Memindai <ph name="FILE_NAME" /></translation>
+ <translation id="1150263420752757504"><ph name="APP_NAME" /> akan dibuka di Chrome. Dengan melanjutkan, Anda menyetujui <ph name="BEGIN_LINK1" />Persyaratan Layanan Google<ph name="END_LINK1" /> serta <ph name="BEGIN_LINK2" />Persyaratan Layanan Tambahan Google Chrome dan ChromeOS<ph name="END_LINK2" />.</translation>
+@@ -876,9 +877,11 @@ Hanya orang yang memiliki frasa sandi Anda yang dapat membaca data terenkripsi A
+ <translation id="399788104667917863">Sematkan ke toolbar</translation>
+ <translation id="4000212216660919741">Beranda Offline</translation>
+ <translation id="4000670338830950598">Sesuaikan dan kontrol Google Chrome dengan item yang ditandai</translation>
++<translation id="4008626192677571671">{NUM_TABS,plural, =1{1 tab}other{# tab}}</translation>
+ <translation id="4015643064997321279">{NUM_PASSWORDS,plural, =1{1 sandi telah dibobol di Akun Google Anda}other{# sandi telah dibobol di Akun Google Anda}}</translation>
+ <translation id="4024768890073681126">Browser dikelola oleh orang tuamu</translation>
+ <translation id="4027569221211770437">Folder <ph name="FOLDER_TITLE" /></translation>
++<translation id="4031971023546112877">Menu di sebelah kiri</translation>
+ <translation id="4034817413553209278">{HOURS,plural, =1{# jam}other{# jam}}</translation>
+ <translation id="4042941173059740150">Lanjutkan ke <ph name="SITE_ETLD_PLUS_ONE" /> dengan <ph name="IDENTITY_PROVIDER_ETLD_PLUS_ONE" /></translation>
+ <translation id="4044708993631234325">Sheet bawah</translation>
+@@ -1404,6 +1407,7 @@ Akun Google Anda mungkin memiliki bentuk histori penjelajahan lain seperti penel
+ <translation id="5793665092639000975"><ph name="SPACE_USED" /> terpakai dari <ph name="SPACE_AVAILABLE" /></translation>
+ <translation id="5798715473619823031">Tidak ada bookmark di file itu</translation>
+ <translation id="5802990441158667321">Masukkan alamat server yang kompatibel dengan LibreTranslate, misalnya yang Anda jalankan sendiri. Lalu Terjemahkan di menu mengirim teks halaman ke server itu, dan tidak ada yang lain.</translation>
++<translation id="5804674503219518177">Ketuk kata di halaman untuk menelusurinya di panel di bagian bawah layar. Hanya kata yang kamu ketuk, atau teks yang kamu pilih, yang dikirim ke mesin telusurmu.</translation>
+ <translation id="580893287573699959">Mengelola topik dan situs yang Anda minati</translation>
+ <translation id="5809361687334836369">{HOURS,plural, =1{# jam yang lalu}other{# jam yang lalu}}</translation>
+ <translation id="5810288467834065221">Hak cipta <ph name="YEAR" /> Google LLC. Semua hak dilindungi undang-undang.</translation>
+@@ -2362,6 +2366,7 @@ Untuk mengubah setelan ini, <ph name="BEGIN_LINK" />hapus data Chrome di akun An
+ <translation id="8723453889042591629">Terjemahkan halaman ini dengan cepat. Sentuh lama untuk mengedit pintasan ini.</translation>
+ <translation id="8725066075913043281">Coba lagi</translation>
+ <translation id="8727043961453758442">Maksimalkan penggunaan Chrome</translation>
++<translation id="8728030630393275993">Menu di sebelah kanan</translation>
+ <translation id="8728810647305130936">Buka tab baru</translation>
+ <translation id="8730621377337864115">Selesai</translation>
+ <translation id="8731268612289859741">Kode keamanan</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
+index fcd96c095c0..43b23595806 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
+@@ -45,6 +45,7 @@
+ <translation id="1143193470214071120">ウィンドウを閉じるか、管理してください</translation>
+ <translation id="1143486892058798649">名前を付けてリンクを保存…</translation>
+ <translation id="1145922240785541545"><ph name="OLD_VERSION"/> から <ph name="NEW_VERSION"/> に更新しました。</translation>
++<translation id="1146264177127154961">タブの切り替え</translation>
+ <translation id="1149644372535087155">Chrome でパスワードを保存</translation>
+ <translation id="1149725087019908252"><ph name="FILE_NAME" /> をスキャンしています</translation>
+ <translation id="1150263420752757504">Chrome で <ph name="APP_NAME" /> を開きます。続行すると、<ph name="BEGIN_LINK1" />Google 利用規約<ph name="END_LINK1" />と <ph name="BEGIN_LINK2" />Google Chrome および ChromeOS 追加利用規約<ph name="END_LINK2" />に同意したものと見なされます。</translation>
+@@ -873,9 +874,11 @@ Chrome を使いやすくするためにデータを使用するその他の設
+ <translation id="399788104667917863">ツールバーに固定する</translation>
+ <translation id="4000212216660919741">オフライン ホーム</translation>
+ <translation id="4000670338830950598">Google Chrome をカスタマイズ、制御します（ハイライト表示された項目あり）</translation>
++<translation id="4008626192677571671">{NUM_TABS,plural, =1{1 個のタブ}other{# 個のタブ}}</translation>
+ <translation id="4015643064997321279">{NUM_PASSWORDS,plural, =1{Google アカウントに 1 件の不正使用されたパスワードがあります}other{Google アカウントに # 件の不正使用されたパスワードがあります}}</translation>
+ <translation id="4024768890073681126">お使いのブラウザは保護者によって管理されています</translation>
+ <translation id="4027569221211770437">「<ph name="FOLDER_TITLE" />」フォルダ</translation>
++<translation id="4031971023546112877">メニューを左に</translation>
+ <translation id="4034817413553209278">{HOURS,plural, =1{# 時間}other{# 時間}}</translation>
+ <translation id="4042941173059740150">引き続き <ph name="IDENTITY_PROVIDER_ETLD_PLUS_ONE" /> を使用して <ph name="SITE_ETLD_PLUS_ONE" /> を利用</translation>
+ <translation id="4044708993631234325">ボトムシート</translation>
+@@ -1401,6 +1404,7 @@ Chrome を使いやすくするためにデータを使用するその他の設
+ <translation id="5793665092639000975"><ph name="SPACE_AVAILABLE" /> 中 <ph name="SPACE_USED" /> を使用中</translation>
+ <translation id="5798715473619823031">このファイルにブックマークはありませんでした</translation>
+ <translation id="5802990441158667321">LibreTranslate 互換サーバーのアドレス（自分で運用しているサーバーなど）を入力してください。メニューの [翻訳] で、ページのテキストだけがそのサーバーに送信されます。</translation>
++<translation id="5804674503219518177">ページ上の単語をタップすると、画面下部のパネルでその単語を検索できます。検索エンジンに送信されるのは、タップした単語または選択したテキストだけです。</translation>
+ <translation id="580893287573699959">関心のあるトピックとサイトを管理する</translation>
+ <translation id="5809361687334836369">{HOURS,plural, =1{# 時間前}other{# 時間前}}</translation>
+ <translation id="5810288467834065221">Copyright <ph name="YEAR" /> Google LLC. All rights reserved.</translation>
+@@ -2357,6 +2361,7 @@ Chrome を使いやすくするためにデータを使用するその他の設
+ <translation id="8723453889042591629">このページをすばやく翻訳します。このショートカットを編集するには、長押ししてください。</translation>
+ <translation id="8725066075913043281">もう一度試す</translation>
+ <translation id="8727043961453758442">Chrome を最大限に活用</translation>
++<translation id="8728030630393275993">メニューを右に</translation>
+ <translation id="8728810647305130936">新しいタブを開く</translation>
+ <translation id="8730621377337864115">完了</translation>
+ <translation id="8731268612289859741">セキュリティ コード</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ms.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ms.xtb
+index d475b9f123e..99ec453ee9a 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ms.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ms.xtb
+@@ -45,6 +45,7 @@
+ <translation id="1143193470214071120">Tutup tetingkap atau urus tetingkap</translation>
+ <translation id="1143486892058798649">Simpan pautan sebagai…</translation>
+ <translation id="1145922240785541545">Dikemas kini daripada <ph name="OLD_VERSION"/> kepada <ph name="NEW_VERSION"/>.</translation>
++<translation id="1146264177127154961">Penukar tab</translation>
+ <translation id="1149644372535087155">Simpan kata laluan dalam Chrome</translation>
+ <translation id="1149725087019908252">Mengimbas <ph name="FILE_NAME" /></translation>
+ <translation id="1150263420752757504"><ph name="APP_NAME" /> akan dibuka dalam Chrome. Dengan meneruskan penggunaan, anda bersetuju menerima <ph name="BEGIN_LINK1" />Syarat Perkhidmatan Google<ph name="END_LINK1" /> dan <ph name="BEGIN_LINK2" />Syarat Perkhidmatan Tambahan Google Chrome dan Chrome OS<ph name="END_LINK2" />.</translation>
+@@ -876,9 +877,11 @@ Orang yang mengetahui ungkapan laluan anda sahaja yang dapat membaca data anda y
+ <translation id="399788104667917863">Semat pada bar alat</translation>
+ <translation id="4000212216660919741">Rumah Luar Talian</translation>
+ <translation id="4000670338830950598">Sesuaikan dan kawal Google Chrome dengan item yang diserlahkan</translation>
++<translation id="4008626192677571671">{NUM_TABS,plural, =1{1 tab}other{# tab}}</translation>
+ <translation id="4015643064997321279">{NUM_PASSWORDS,plural, =1{1 kata laluan yang terjejas dalam Google Account anda}other{# kata laluan yang terjejas dalam Google Account anda}}</translation>
+ <translation id="4024768890073681126">Penyemak imbas anda diurus oleh ibu/bapa anda</translation>
+ <translation id="4027569221211770437">Folder <ph name="FOLDER_TITLE" /></translation>
++<translation id="4031971023546112877">Menu di sebelah kiri</translation>
+ <translation id="4034817413553209278">{HOURS,plural, =1{# jam}other{# jam}}</translation>
+ <translation id="4042941173059740150">Terus kepada <ph name="SITE_ETLD_PLUS_ONE" /> dengan <ph name="IDENTITY_PROVIDER_ETLD_PLUS_ONE" /></translation>
+ <translation id="4044708993631234325">Helaian bawah</translation>
+@@ -1403,6 +1406,7 @@ Google Account anda mungkin mempunyai sejarah penyemakan imbas dalam bentuk lain
+ <translation id="5793665092639000975">Menggunakan <ph name="SPACE_USED" /> daripada <ph name="SPACE_AVAILABLE" /></translation>
+ <translation id="5798715473619823031">Tiada penanda buku ditemui dalam fail itu</translation>
+ <translation id="5802990441158667321">Masukkan alamat pelayan yang serasi dengan LibreTranslate, seperti yang anda jalankan sendiri. Kemudian Terjemah dalam menu menghantar teks halaman ke pelayan itu, dan tiada yang lain.</translation>
++<translation id="5804674503219518177">Ketik perkataan pada halaman untuk mencarinya dalam panel di bahagian bawah skrin. Hanya perkataan yang anda ketik, atau teks yang anda pilih, dihantar ke enjin carian anda.</translation>
+ <translation id="580893287573699959">Urus topik dan laman perkara yang anda minati</translation>
+ <translation id="5809361687334836369">{HOURS,plural, =1{# jam yang lalu}other{# jam yang lalu}}</translation>
+ <translation id="5810288467834065221">Hak Cipta <ph name="YEAR" /> Google LLC. Hak cipta terpelihara.</translation>
+@@ -2360,6 +2364,7 @@ Untuk menukar tetapan ini, <ph name="BEGIN_LINK" />padamkan data Chrome dalam ak
+ <translation id="8723453889042591629">Terjemahkan halaman ini dengan pantas. Untuk mengedit pintasan ini, sentuh dan tahan.</translation>
+ <translation id="8725066075913043281">Cuba lagi</translation>
+ <translation id="8727043961453758442">Manfaatkan Chrome sepenuhnya</translation>
++<translation id="8728030630393275993">Menu di sebelah kanan</translation>
+ <translation id="8728810647305130936">Buka tab baharu</translation>
+ <translation id="8730621377337864115">Selesai</translation>
+ <translation id="8731268612289859741">Kod keselamatan</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_pl.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_pl.xtb
+index e1f428d7530..679d39d81db 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_pl.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_pl.xtb
+@@ -45,6 +45,7 @@
+ <translation id="1143193470214071120">Zamknij okno lub zarządzaj oknami</translation>
+ <translation id="1143486892058798649">Zapisz link jako…</translation>
+ <translation id="1145922240785541545">Zaktualizowano z wersji <ph name="OLD_VERSION"/> do <ph name="NEW_VERSION"/>.</translation>
++<translation id="1146264177127154961">Przełącznik kart</translation>
+ <translation id="1149644372535087155">Zapisuj hasła w Chrome</translation>
+ <translation id="1149725087019908252">Skanuję plik <ph name="FILE_NAME" /></translation>
+ <translation id="1150263420752757504">Aplikacja <ph name="APP_NAME" /> zostanie otwarta w Chrome. Przechodząc dalej, wyrażasz zgodę na <ph name="BEGIN_LINK1" />Warunki korzystania z usług Google<ph name="END_LINK1" /> oraz <ph name="BEGIN_LINK2" />Dodatkowe warunki korzystania z Google Chrome i Chrome OS<ph name="END_LINK2" />.</translation>
+@@ -876,9 +877,11 @@ Twoje zaszyfrowane dane może odczytać tylko osoba znająca hasło wielowyrazow
+ <translation id="399788104667917863">Przypnij do paska narzędzi</translation>
+ <translation id="4000212216660919741">Ekran główny offline</translation>
+ <translation id="4000670338830950598">Dostosowywanie i kontrolowanie Google Chrome za pomocą wyróżnionego elementu</translation>
++<translation id="4008626192677571671">{NUM_TABS,plural, =1{1 karta}few{# karty}many{# kart}other{# karty}}</translation>
+ <translation id="4015643064997321279">{NUM_PASSWORDS,plural, =1{1 przejęte hasło na Twoim koncie Google}few{# przejęte hasła na Twoim koncie Google}many{# przejętych haseł na Twoim koncie Google}other{# przejętego hasła na Twoim koncie Google}}</translation>
+ <translation id="4024768890073681126">Przeglądarką zarządza Twój rodzic</translation>
+ <translation id="4027569221211770437">Folder <ph name="FOLDER_TITLE" /></translation>
++<translation id="4031971023546112877">Menu po lewej</translation>
+ <translation id="4034817413553209278">{HOURS,plural, =1{# godzina}few{# godziny}many{# godzin}other{# godziny}}</translation>
+ <translation id="4042941173059740150">Przejdź do witryny <ph name="SITE_ETLD_PLUS_ONE" />, używając: <ph name="IDENTITY_PROVIDER_ETLD_PLUS_ONE" /></translation>
+ <translation id="4044708993631234325">Plansza dolna</translation>
+@@ -1403,6 +1406,7 @@ Na stronie <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> n
+ <translation id="5793665092639000975">Zajmują <ph name="SPACE_USED" /> z <ph name="SPACE_AVAILABLE" /></translation>
+ <translation id="5798715473619823031">Nie znaleziono zakładek w tym pliku</translation>
+ <translation id="5802990441158667321">Wpisz adres serwera zgodnego z LibreTranslate, na przykład takiego, który sam prowadzisz. Wtedy Tłumacz w menu wysyła tekst strony na ten serwer i nic więcej.</translation>
++<translation id="5804674503219518177">Dotknij słowa na stronie, aby wyszukać je w panelu u dołu ekranu. Do Twojej wyszukiwarki jest wysyłane tylko dotknięte słowo lub zaznaczony tekst.</translation>
+ <translation id="580893287573699959">Zarządzaj tematami i witrynami, które Cię interesują</translation>
+ <translation id="5809361687334836369">{HOURS,plural, =1{# godzinę temu}few{# godziny temu}many{# godzin temu}other{# godziny temu}}</translation>
+ <translation id="5810288467834065221">Copyright <ph name="YEAR" /> Google LLC. Wszelkie prawa zastrzeżone.</translation>
+@@ -2360,6 +2364,7 @@ Aby zmienić to ustawienie, <ph name="BEGIN_LINK" />wyczyść dane Chrome na swo
+ <translation id="8723453889042591629">Szybko przetłumacz tę stronę. Aby edytować ten skrót, naciśnij i przytrzymaj.</translation>
+ <translation id="8725066075913043281">Spróbuj ponownie</translation>
+ <translation id="8727043961453758442">W pełni wykorzystuj potencjał Chrome</translation>
++<translation id="8728030630393275993">Menu po prawej</translation>
+ <translation id="8728810647305130936">Otwieraj nowe karty</translation>
+ <translation id="8730621377337864115">Gotowe</translation>
+ <translation id="8731268612289859741">Kod bezpieczeństwa</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_pt-BR.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_pt-BR.xtb
+index 5c17197f800..30d01b8ec66 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_pt-BR.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_pt-BR.xtb
+@@ -45,6 +45,7 @@
+ <translation id="1143193470214071120">Gerencie suas janelas ou feche uma</translation>
+ <translation id="1143486892058798649">Salvar link como…</translation>
+ <translation id="1145922240785541545">Atualizado da versão <ph name="OLD_VERSION"/> para a <ph name="NEW_VERSION"/>.</translation>
++<translation id="1146264177127154961">Alternador de guias</translation>
+ <translation id="1149644372535087155">Salvar senhas no Chrome</translation>
+ <translation id="1149725087019908252">Verificando <ph name="FILE_NAME" /></translation>
+ <translation id="1150263420752757504">O app <ph name="APP_NAME" /> será aberto no Chrome. Ao continuar, você concorda com os <ph name="BEGIN_LINK1" />Termos de Serviço do Google<ph name="END_LINK1" /> e os <ph name="BEGIN_LINK2" />Termos de Serviço adicionais do Google Chrome e do ChromeOS<ph name="END_LINK2" />.</translation>
+@@ -876,9 +877,11 @@ Só uma pessoa com sua senha longa pode ler seus dados criptografados. Essa senh
+ <translation id="399788104667917863">Fixar na barra de ferramentas</translation>
+ <translation id="4000212216660919741">Página inicial off-line</translation>
+ <translation id="4000670338830950598">Personalize e controle o Google Chrome com um item destacado</translation>
++<translation id="4008626192677571671">{NUM_TABS,plural, =1{1 guia}one{# guia}many{# guias}other{# guias}}</translation>
+ <translation id="4015643064997321279">{NUM_PASSWORDS,plural, =1{1 senha comprometida na sua Conta do Google}one{# senha comprometida na sua Conta do Google}other{# senhas comprometidas na sua Conta do Google}}</translation>
+ <translation id="4024768890073681126">O navegador é gerenciado pelo seu familiar responsável</translation>
+ <translation id="4027569221211770437">Pasta <ph name="FOLDER_TITLE" /></translation>
++<translation id="4031971023546112877">Menu à esquerda</translation>
+ <translation id="4034817413553209278">{HOURS,plural, =1{# h}one{# h}other{# h}}</translation>
+ <translation id="4042941173059740150">Acesse <ph name="SITE_ETLD_PLUS_ONE" /> com <ph name="IDENTITY_PROVIDER_ETLD_PLUS_ONE" /></translation>
+ <translation id="4044708993631234325">Página inferior</translation>
+@@ -1404,6 +1407,7 @@ Só uma pessoa com sua senha longa pode ler seus dados criptografados. Essa senh
+ <translation id="5793665092639000975">Usando <ph name="SPACE_USED" /> de <ph name="SPACE_AVAILABLE" /></translation>
+ <translation id="5798715473619823031">Nenhum favorito encontrado nesse arquivo</translation>
+ <translation id="5802990441158667321">Digite o endereço de um servidor compatível com o LibreTranslate, como um que você mesmo hospede. Então Traduzir, no menu, envia o texto da página para esse servidor, e mais nada.</translation>
++<translation id="5804674503219518177">Toque em uma palavra na página para pesquisá-la em um painel na parte inferior da tela. Só a palavra em que você tocar, ou o texto que selecionar, é enviada ao seu mecanismo de pesquisa.</translation>
+ <translation id="580893287573699959">Gerencie os temas e sites do seu interesse</translation>
+ <translation id="5809361687334836369">{HOURS,plural, =1{# hora atrás}one{# horas atrás}other{# horas atrás}}</translation>
+ <translation id="5810288467834065221">Copyright <ph name="YEAR" /> Google LLC. Todos os direitos reservados.</translation>
+@@ -2361,6 +2365,7 @@ Para mudar essa configuração, <ph name="BEGIN_LINK" />exclua os dados do Chrom
+ <translation id="8723453889042591629">Traduza esta página rapidamente. Para editar este atalho, toque e pressione.</translation>
+ <translation id="8725066075913043281">Tentar novamente</translation>
+ <translation id="8727043961453758442">Aproveite o Chrome</translation>
++<translation id="8728030630393275993">Menu à direita</translation>
+ <translation id="8728810647305130936">Abrir novas guias</translation>
+ <translation id="8730621377337864115">Concluído</translation>
+ <translation id="8731268612289859741">Código de segurança</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ru.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ru.xtb
+index db9e9f46f19..35f9be57149 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ru.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ru.xtb
+@@ -45,6 +45,7 @@
+ <translation id="1143193470214071120">Закройте одно из окон или измените настройки.</translation>
+ <translation id="1143486892058798649">Сохранить ссылку как…</translation>
+ <translation id="1145922240785541545">Обновлено с <ph name="OLD_VERSION"/> до <ph name="NEW_VERSION"/>.</translation>
++<translation id="1146264177127154961">Переключатель вкладок</translation>
+ <translation id="1149644372535087155">Сохраняйте пароли в Chrome</translation>
+ <translation id="1149725087019908252">Сканирование файла "<ph name="FILE_NAME" />"</translation>
+ <translation id="1150263420752757504">Приложение "<ph name="APP_NAME" />" откроется в Chrome. Продолжая, вы принимаете <ph name="BEGIN_LINK1" />Условия использования Google<ph name="END_LINK1" /> и <ph name="BEGIN_LINK2" />Дополнительные условия использования Chrome и Chrome OS<ph name="END_LINK2" />.</translation>
+@@ -876,9 +877,11 @@
+ <translation id="399788104667917863">Закрепить на панели инструментов</translation>
+ <translation id="4000212216660919741">Офлайн</translation>
+ <translation id="4000670338830950598">Настраивайте Google Chrome и управляйте им, выделяя объекты на экране</translation>
++<translation id="4008626192677571671">{NUM_TABS,plural, =1{1 вкладка}one{# вкладка}few{# вкладки}many{# вкладок}other{# вкладки}}</translation>
+ <translation id="4015643064997321279">{NUM_PASSWORDS,plural, =1{В аккаунте Google один раскрытый пароль}one{В аккаунте Google # раскрытый пароль}few{В аккаунте Google # раскрытых пароля}many{В аккаунте Google # раскрытых паролей}other{В аккаунте Google # раскрытого пароля}}</translation>
+ <translation id="4024768890073681126">Этим браузером управляет родитель</translation>
+ <translation id="4027569221211770437">Папка "<ph name="FOLDER_TITLE" />"</translation>
++<translation id="4031971023546112877">Меню слева</translation>
+ <translation id="4034817413553209278">{HOURS,plural, =1{# час}one{# час}few{# часа}many{# часов}other{# часа}}</translation>
+ <translation id="4042941173059740150">Продолжите на <ph name="SITE_ETLD_PLUS_ONE" /> с аккаунтом <ph name="IDENTITY_PROVIDER_ETLD_PLUS_ONE" /></translation>
+ <translation id="4044708993631234325">Нижний экран</translation>
+@@ -1404,6 +1407,7 @@
+ <translation id="5793665092639000975">Использовано: <ph name="SPACE_USED" /> из <ph name="SPACE_AVAILABLE" /></translation>
+ <translation id="5798715473619823031">В этом файле нет закладок</translation>
+ <translation id="5802990441158667321">Введите адрес сервера, совместимого с LibreTranslate, например собственного. Тогда «Перевести» в меню будет отправлять на этот сервер текст страницы и больше ничего.</translation>
++<translation id="5804674503219518177">Коснитесь слова на странице, чтобы найти его в панели внизу экрана. В вашу поисковую систему отправляется только то слово, которого вы коснулись, или выделенный вами текст.</translation>
+ <translation id="580893287573699959">Управляйте темами и сайтами, которые вам интересны</translation>
+ <translation id="5809361687334836369">{HOURS,plural, =1{# час назад}one{# час назад}few{# часа назад}many{# часов назад}other{# часа назад}}</translation>
+ <translation id="5810288467834065221">© Google LLC, <ph name="YEAR" />. Все права защищены.</translation>
+@@ -2359,6 +2363,7 @@
+ <translation id="8723453889042591629">Быстро перевести текст на странице. Чтобы изменить функцию кнопки, нажмите и удерживайте ее.</translation>
+ <translation id="8725066075913043281">Повторить попытку</translation>
+ <translation id="8727043961453758442">Эффективная работа с Chrome</translation>
++<translation id="8728030630393275993">Меню справа</translation>
+ <translation id="8728810647305130936">Открыть новые вкладки</translation>
+ <translation id="8730621377337864115">Готово</translation>
+ <translation id="8731268612289859741">CVC-код</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_tr.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_tr.xtb
+index f8657fd5f47..c570c0e69de 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_tr.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_tr.xtb
+@@ -45,6 +45,7 @@
+ <translation id="1143193470214071120">Pencereyi kapatın veya pencereleri yönetin</translation>
+ <translation id="1143486892058798649">Bağlantıyı farklı kaydet...</translation>
+ <translation id="1145922240785541545"><ph name="OLD_VERSION"/> sürümünden <ph name="NEW_VERSION"/> sürümüne güncellendi.</translation>
++<translation id="1146264177127154961">Sekme değiştirici</translation>
+ <translation id="1149644372535087155">Chrome'da şifreleri kaydedin</translation>
+ <translation id="1149725087019908252"><ph name="FILE_NAME" /> taranıyor</translation>
+ <translation id="1150263420752757504"><ph name="APP_NAME" />, Chrome'da açılacak. Devam ederek <ph name="BEGIN_LINK1" />Google Hizmet Şartları<ph name="END_LINK1" /> ile <ph name="BEGIN_LINK2" />Google Chrome ve ChromeOS Ek Hizmet Şartları<ph name="END_LINK2" />'nı kabul etmiş olursunuz.</translation>
+@@ -876,9 +877,11 @@ Sadece parolanıza sahip olan kişiler şifrelenmiş verilerinizi okuyabilir. Pa
+ <translation id="399788104667917863">Araç çubuğuna sabitle</translation>
+ <translation id="4000212216660919741">Çevrimdışı Ana Sayfa</translation>
+ <translation id="4000670338830950598">Vurgulanan öğelerle Google Chrome'u özelleştirin ve kontrol edin</translation>
++<translation id="4008626192677571671">{NUM_TABS,plural, =1{1 sekme}other{# sekme}}</translation>
+ <translation id="4015643064997321279">{NUM_PASSWORDS,plural, =1{Google Hesabınızda güvenliği ihlal edilmiş 1 şifre var}other{Google Hesabınızda güvenliği ihlal edilmiş # şifre var}}</translation>
+ <translation id="4024768890073681126">Tarayıcınız, ebeveyniniz tarafından yönetiliyor</translation>
+ <translation id="4027569221211770437"><ph name="FOLDER_TITLE" /> klasörü</translation>
++<translation id="4031971023546112877">Menü solda</translation>
+ <translation id="4034817413553209278">{HOURS,plural, =1{# sa.}other{# sa.}}</translation>
+ <translation id="4042941173059740150"><ph name="SITE_ETLD_PLUS_ONE" /> sitesinde <ph name="IDENTITY_PROVIDER_ETLD_PLUS_ONE" /> kimliğinizle devam edin</translation>
+ <translation id="4044708993631234325">Alt sayfa</translation>
+@@ -1404,6 +1407,7 @@ Diğer Google hizmetlerinden yapılan aramalar ve etkinlikler gibi Google hesab
+ <translation id="5793665092639000975"><ph name="SPACE_USED" /> / <ph name="SPACE_AVAILABLE" /> kullanılıyor</translation>
+ <translation id="5798715473619823031">Bu dosyada yer işareti bulunamadı</translation>
+ <translation id="5802990441158667321">LibreTranslate uyumlu bir sunucunun, örneğin kendi çalıştırdığın birinin, adresini gir. Sonra menüdeki Çevir, sayfanın metnini yalnızca o sunucuya gönderir.</translation>
++<translation id="5804674503219518177">Bir sayfadaki kelimeye dokunarak ekranın altındaki bir panelde aratın. Arama motorunuza yalnızca dokunduğunuz kelime veya seçtiğiniz metin gönderilir.</translation>
+ <translation id="580893287573699959">İlgilendiğiniz konuları ve aramaları yönetin</translation>
+ <translation id="5809361687334836369">{HOURS,plural, =1{# saat önce}other{# saat önce}}</translation>
+ <translation id="5810288467834065221">Telif hakkı <ph name="YEAR" /> Google LLC. Tüm hakları saklıdır.</translation>
+@@ -2362,6 +2366,7 @@ Bu ayarı değiştirmek için <ph name="BEGIN_LINK" />hesabınızdaki Chrome ver
+ <translation id="8723453889042591629">Bu sayfayı hızlıca çevirin. Bu kısayolu düzenlemek için dokunup basılı tutun.</translation>
+ <translation id="8725066075913043281">Yeniden dene</translation>
+ <translation id="8727043961453758442">Chrome'dan en iyi şekilde yararlanın</translation>
++<translation id="8728030630393275993">Menü sağda</translation>
+ <translation id="8728810647305130936">Yeni sekmeler açın</translation>
+ <translation id="8730621377337864115">Bitti</translation>
+ <translation id="8731268612289859741">Güvenlik kodu</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_zh-CN.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_zh-CN.xtb
+index 0a30b11d1d0..e6f99cfc863 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_zh-CN.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_zh-CN.xtb
+@@ -46,6 +46,7 @@
+ <translation id="1143193470214071120">关闭窗口或管理窗口</translation>
+ <translation id="1143486892058798649">链接另存为…</translation>
+ <translation id="1145922240785541545">已从 <ph name="OLD_VERSION"/> 更新到 <ph name="NEW_VERSION"/>。</translation>
++<translation id="1146264177127154961">标签页切换器</translation>
+ <translation id="1149644372535087155">在 Chrome 中保存密码</translation>
+ <translation id="1149725087019908252">正在扫描 <ph name="FILE_NAME" /></translation>
+ <translation id="1150263420752757504"><ph name="APP_NAME" />将在 Chrome 中打开。继续操作即表示您同意接受 <ph name="BEGIN_LINK1" />Google 服务条款<ph name="END_LINK1" />以及 <ph name="BEGIN_LINK2" />Google Chrome 和 Chrome 操作系统附加服务条款<ph name="END_LINK2" />。</translation>
+@@ -900,9 +901,11 @@
+ <translation id="399788104667917863">固定到工具栏</translation>
+ <translation id="4000212216660919741">离线版首页</translation>
+ <translation id="4000670338830950598">通过突出显示的项目自定义和控制 Google Chrome</translation>
++<translation id="4008626192677571671">{NUM_TABS,plural, =1{1 个标签页}other{# 个标签页}}</translation>
+ <translation id="4015643064997321279">{NUM_PASSWORDS,plural, =1{您的 Google 账号中有 1 个密码已泄露}other{您的 Google 账号中有 # 个密码已泄露}}</translation>
+ <translation id="4024768890073681126">您的浏览器由您的家长管理</translation>
+ <translation id="4027569221211770437">“<ph name="FOLDER_TITLE" />”文件夹</translation>
++<translation id="4031971023546112877">菜单在左侧</translation>
+ <translation id="4034817413553209278">{HOURS,plural, =1{# 小时}other{# 小时}}</translation>
+ <translation id="4042941173059740150">继续通过 <ph name="IDENTITY_PROVIDER_ETLD_PLUS_ONE" /> 使用 <ph name="SITE_ETLD_PLUS_ONE" /></translation>
+ <translation id="4044708993631234325">底栏</translation>
+@@ -1436,6 +1439,7 @@
+ <translation id="5793665092639000975">已使用 <ph name="SPACE_USED" />，共 <ph name="SPACE_AVAILABLE" /></translation>
+ <translation id="5798715473619823031">该文件中没有找到书签</translation>
+ <translation id="5802990441158667321">输入与 LibreTranslate 兼容的服务器的地址，例如你自己运行的服务器。之后菜单中的“翻译”只会把网页文字发送到该服务器，不会发送其他内容。</translation>
++<translation id="5804674503219518177">轻触页面上的字词，即可在屏幕底部的面板中搜索。只有您轻触的字词或选取的文字会发送到您的搜索引擎。</translation>
+ <translation id="580893287573699959">管理您感兴趣的主题和网站</translation>
+ <translation id="5809361687334836369">{HOURS,plural, =1{# 小时前}other{# 小时前}}</translation>
+ <translation id="5810288467834065221">版权所有 <ph name="YEAR" /> Google LLC. 保留所有权利。</translation>
+@@ -2410,6 +2414,7 @@
+ <translation id="8723453889042591629">快速翻译该页面。若要修改此快捷方式，请轻触并按住这里。</translation>
+ <translation id="8725066075913043281">重试</translation>
+ <translation id="8727043961453758442">充分利用 Chrome</translation>
++<translation id="8728030630393275993">菜单在右侧</translation>
+ <translation id="8728810647305130936">打开新标签页</translation>
+ <translation id="8730621377337864115">完成</translation>
+ <translation id="8731268612289859741">安全码</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_zh-HK.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_zh-HK.xtb
+index 44ef1109fa0..5876445f18f 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_zh-HK.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_zh-HK.xtb
+@@ -46,6 +46,7 @@
+ <translation id="1143193470214071120">關閉或管理視窗</translation>
+ <translation id="1143486892058798649">另存連結為…</translation>
+ <translation id="1145922240785541545">已從 <ph name="OLD_VERSION"/> 更新到 <ph name="NEW_VERSION"/>。</translation>
++<translation id="1146264177127154961">分頁切換器</translation>
+ <translation id="1149644372535087155">在 Chrome 中儲存密碼</translation>
+ <translation id="1149725087019908252">正在掃瞄 <ph name="FILE_NAME" /></translation>
+ <translation id="1150263420752757504">「<ph name="APP_NAME" />」將在 Chrome 中開啟。繼續即表示您同意《<ph name="BEGIN_LINK1" />Google 服務條款<ph name="END_LINK1" />》以及 <ph name="BEGIN_LINK2" />Google Chrome 和 Chrome OS 的《附加服務條款》<ph name="END_LINK2" />。</translation>
+@@ -900,9 +901,11 @@
+ <translation id="399788104667917863">固定至工具列</translation>
+ <translation id="4000212216660919741">離線首頁</translation>
+ <translation id="4000670338830950598">自訂同管理 Google Chrome 嘅畫面有一個突顯項目</translation>
++<translation id="4008626192677571671">{NUM_TABS,plural, =1{1 個分頁}other{# 個分頁}}</translation>
+ <translation id="4015643064997321279">{NUM_PASSWORDS,plural, =1{Google 帳戶中有 1 個被盜用的密碼}other{Google 帳戶中有 # 個被盜用的密碼}}</translation>
+ <translation id="4024768890073681126">瀏覽器由家長管理</translation>
+ <translation id="4027569221211770437">「<ph name="FOLDER_TITLE" />」資料夾</translation>
++<translation id="4031971023546112877">選單在左側</translation>
+ <translation id="4034817413553209278">{HOURS,plural, =1{# 小時}other{# 小時}}</translation>
+ <translation id="4042941173059740150">繼續使用 <ph name="IDENTITY_PROVIDER_ETLD_PLUS_ONE" /> 支付 <ph name="SITE_ETLD_PLUS_ONE" /> 費用</translation>
+ <translation id="4044708993631234325">底部工作表</translation>
+@@ -1436,6 +1439,7 @@
+ <translation id="5793665092639000975">已使用 <ph name="SPACE_USED" /> (共 <ph name="SPACE_AVAILABLE" />)</translation>
+ <translation id="5798715473619823031">該檔案中找不到書籤</translation>
+ <translation id="5802990441158667321">輸入相容於 LibreTranslate 的伺服器位址，例如您自己架設的伺服器。之後選單中的「翻譯」只會將網頁的文字傳送到該伺服器，不會傳送其他任何內容。</translation>
++<translation id="5804674503219518177">輕按網頁上的字詞，即可在畫面底部的面板中搜尋。只有您輕按的字詞或選取的文字會傳送到您的搜尋引擎。</translation>
+ <translation id="580893287573699959">管理感興趣的主題和網站</translation>
+ <translation id="5809361687334836369">{HOURS,plural, =1{# 小時前}other{# 小時前}}</translation>
+ <translation id="5810288467834065221">版權所有 <ph name="YEAR" /> Google LLC。保留所有權利。</translation>
+@@ -2412,6 +2416,7 @@
+ <translation id="8723453889042591629">快速翻譯此頁面。如要編輯此捷徑，請按住捷徑按鈕。</translation>
+ <translation id="8725066075913043281">再試一次</translation>
+ <translation id="8727043961453758442">充分運用 Chrome 的功能</translation>
++<translation id="8728030630393275993">選單在右側</translation>
+ <translation id="8728810647305130936">開啟新分頁</translation>
+ <translation id="8730621377337864115">完成</translation>
+ <translation id="8731268612289859741">安全碼</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_zh-TW.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_zh-TW.xtb
+index 08433601127..d929bebc75c 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_zh-TW.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_zh-TW.xtb
+@@ -46,6 +46,7 @@
+ <translation id="1143193470214071120">關閉或管理視窗</translation>
+ <translation id="1143486892058798649">另存連結…</translation>
+ <translation id="1145922240785541545">已從 <ph name="OLD_VERSION"/> 更新到 <ph name="NEW_VERSION"/>。</translation>
++<translation id="1146264177127154961">分頁切換器</translation>
+ <translation id="1149644372535087155">在 Chrome 儲存密碼</translation>
+ <translation id="1149725087019908252">正在掃描「<ph name="FILE_NAME" />」</translation>
+ <translation id="1150263420752757504">「<ph name="APP_NAME" />」將在 Chrome 中開啟。選擇繼續即表示您同意《<ph name="BEGIN_LINK1" />Google 服務條款<ph name="END_LINK1" />》以及 <ph name="BEGIN_LINK2" />Google Chrome 和 Chrome OS 的《附加服務條款》<ph name="END_LINK2" />。</translation>
+@@ -900,9 +901,11 @@
+ <translation id="399788104667917863">在工具列中固定</translation>
+ <translation id="4000212216660919741">離線首頁</translation>
+ <translation id="4000670338830950598">自訂及管理 Google Chrome 選單中有醒目顯示項目</translation>
++<translation id="4008626192677571671">{NUM_TABS,plural, =1{1 個分頁}other{# 個分頁}}</translation>
+ <translation id="4015643064997321279">{NUM_PASSWORDS,plural, =1{你的 Google 帳戶有 1 組密碼外洩}other{你的 Google 帳戶有 # 組密碼外洩}}</translation>
+ <translation id="4024768890073681126">瀏覽器由家長管理</translation>
+ <translation id="4027569221211770437">「<ph name="FOLDER_TITLE" />」資料夾</translation>
++<translation id="4031971023546112877">選單在左側</translation>
+ <translation id="4034817413553209278">{HOURS,plural, =1{# 小時}other{# 小時}}</translation>
+ <translation id="4042941173059740150">繼續透過 <ph name="IDENTITY_PROVIDER_ETLD_PLUS_ONE" /> 使用 <ph name="SITE_ETLD_PLUS_ONE" /></translation>
+ <translation id="4044708993631234325">底部功能表</translation>
+@@ -1436,6 +1439,7 @@
+ <translation id="5793665092639000975">已使用 <ph name="SPACE_AVAILABLE" /> 中的 <ph name="SPACE_USED" /></translation>
+ <translation id="5798715473619823031">該檔案中找不到書籤</translation>
+ <translation id="5802990441158667321">輸入相容於 LibreTranslate 的伺服器位址，例如你自己架設的伺服器。之後選單中的「翻譯」只會將網頁的文字傳送到該伺服器，不會傳送其他任何內容。</translation>
++<translation id="5804674503219518177">輕觸網頁上的字詞，即可在畫面底部的面板中搜尋。只有您輕觸的字詞或選取的文字會傳送到您的搜尋引擎。</translation>
+ <translation id="580893287573699959">管理感興趣的主題和網站</translation>
+ <translation id="5809361687334836369">{HOURS,plural, =1{# 小時前}other{# 小時前}}</translation>
+ <translation id="5810288467834065221">Copyright <ph name="YEAR" /> Google LLC. 保留所有權利。</translation>
+@@ -2412,6 +2416,7 @@
+ <translation id="8723453889042591629">快速翻譯這個網頁，按住這裡即可編輯這個捷徑。</translation>
+ <translation id="8725066075913043281">再試一次</translation>
+ <translation id="8727043961453758442">充分運用 Chrome 的各項功能</translation>
++<translation id="8728030630393275993">選單在右側</translation>
+ <translation id="8728810647305130936">開啟新分頁</translation>
+ <translation id="8730621377337864115">完成</translation>
+ <translation id="8731268612289859741">安全碼</translation>
+diff --git a/chrome/browser/ui/android/theme/java/src/org/chromium/chrome/browser/theme/ToolbarThemeColorProvider.java b/chrome/browser/ui/android/theme/java/src/org/chromium/chrome/browser/theme/ToolbarThemeColorProvider.java
+index f8bd51be724..08644398078 100644
+--- a/chrome/browser/ui/android/theme/java/src/org/chromium/chrome/browser/theme/ToolbarThemeColorProvider.java
++++ b/chrome/browser/ui/android/theme/java/src/org/chromium/chrome/browser/theme/ToolbarThemeColorProvider.java
+@@ -81,7 +81,7 @@ public class ToolbarThemeColorProvider extends ThemeColorProvider
+         mIsBottomBarEnabled = BottomBarConfigUtils.isBottomBarEnabled(context);
+         mContext = context;
+         mMinimalBar =
+-                minimalBar && !mIsBottomBarEnabled && BottomBarConfigUtils.isMinimalLayout();
++                minimalBar && !mIsBottomBarEnabled && BottomBarConfigUtils.hasOneRow();
+         mControlsPosition = browserControlsStateProvider.getControlsPosition();
+ 
+         mBrowserControlsStateProvider.addObserver(this);
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinator.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinator.java
+index 2ad6609032e..0587f0985e7 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinator.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinator.java
+@@ -154,6 +154,16 @@ public interface ExtensionsToolbarCoordinator extends ChromeAndroidTaskFeature,
+         return null;
+     }
+ 
++    /** Bare: the uBlock Origin icon list, which the Adaptive row places in a shortcut slot. */
++    default @Nullable View getBareUboList() {
++        return null;
++    }
++
++    /** Bare: the extensions menu button, which the Adaptive row places in a shortcut slot. */
++    default @Nullable View getBareExtensionsButton() {
++        return null;
++    }
++
+     /** Returns the {@link ToolbarWidthConsumer} for the action list container. */
+     ToolbarWidthConsumer getActionListWidthConsumer();
+ }
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java
+index f6f5532dc72..4e61bb12577 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java
+@@ -71,6 +71,8 @@ public class ExtensionsToolbarCoordinatorImpl
+     private ExtensionActionsBridge mBridge;
+ 
+     private LinearLayout mContainer;
++    private ListMenuButton mMenuButtonView;
++    private ExtensionActionListRecyclerView mActionListView;
+     private ExtensionsToolbarBridge mExtensionsToolbarBridge;
+     private ExtensionActionListCoordinator mExtensionActionListCoordinator;
+     private ExtensionsMenuCoordinator mExtensionsMenuCoordinator;
+@@ -177,6 +179,9 @@ public class ExtensionsToolbarCoordinatorImpl
+ 
+         extensionsToolbarStub.setLayoutResource(R.layout.extensions_toolbar_container);
+         mContainer = (LinearLayout) extensionsToolbarStub.inflate();
++        // Bare: the Adaptive row can move these two out of the container, so they are kept here.
++        mMenuButtonView = mContainer.findViewById(R.id.extensions_menu_button);
++        mActionListView = mContainer.findViewById(R.id.extension_action_list);
+ 
+         mExtensionsToolbarBridge = new ExtensionsToolbarBridge(task, profile);
+         mExtensionsToolbarBridge.addObserver(mExtensionsToolbarBridgeObserver);
+@@ -186,7 +191,7 @@ public class ExtensionsToolbarCoordinatorImpl
+         mExtensionActionListCoordinator =
+                 new ExtensionActionListCoordinator(
+                         context,
+-                        mContainer.findViewById(R.id.extension_action_list),
++                        mActionListView,
+                         windowAndroid,
+                         task,
+                         profile,
+@@ -203,35 +208,18 @@ public class ExtensionsToolbarCoordinatorImpl
+             // other pinned icons, up to two, at the start.
+             mExtensionActionListCoordinator.setRole(
+                     ExtensionActionListMediator.ROLE_UBO, /* limit= */ 1);
+-            mBareLeftList = new ExtensionActionListRecyclerView(context);
+-            mBareLeftCoordinator =
+-                    new ExtensionActionListCoordinator(
+-                            context,
+-                            mBareLeftList,
+-                            windowAndroid,
+-                            task,
+-                            profile,
+-                            currentTabSupplier,
+-                            mExtensionsToolbarBridge,
+-                            rootView,
+-                            contextMenuPopulatorFactory,
+-                            selectionDropdownMenuDelegate,
+-                            tabModelSelector,
+-                            modalDialogManager,
+-                            clearOmniboxFocus);
+-            mBareLeftCoordinator.setRole(ExtensionActionListMediator.ROLE_OTHERS, /* limit= */ 2);
+         }
+         mToolbarModel = new PropertyModel.Builder(ExtensionsToolbarProperties.ALL_KEYS).build();
+         mMenuButtonChangeProcessor =
+                 PropertyModelChangeProcessor.create(
+                         mToolbarModel,
+-                        mContainer.findViewById(R.id.extensions_menu_button),
++                        mMenuButtonView,
+                         ExtensionsMenuButtonViewBinder::bind);
+ 
+         mExtensionsMenuCoordinator =
+                 new ExtensionsMenuCoordinator(
+                         context,
+-                        mContainer.findViewById(R.id.extensions_menu_button),
++                        mMenuButtonView,
+                         themeColorProvider,
+                         task,
+                         windowAndroid,
+@@ -255,7 +243,7 @@ public class ExtensionsToolbarCoordinatorImpl
+                                 mContainer.getResources().getConfiguration().screenWidthDp
+                                         < COMPACT_WINDOW_THRESHOLD_DP,
+                         clearOmniboxFocus);
+-        ((ListMenuButton) mContainer.findViewById(R.id.extensions_menu_button))
++        ((ListMenuButton) mMenuButtonView)
+                 .addPopupListener(mMenuVisibilityListener);
+ 
+         mPrefChangeRegistrar = PrefServiceUtil.createFor(profile);
+@@ -303,7 +291,7 @@ public class ExtensionsToolbarCoordinatorImpl
+         mIsDestroyed = true;
+ 
+         if (mLayoutChangeListener != null && mContainer != null) {
+-            View anchorView = mContainer.findViewById(R.id.extensions_menu_button);
++            View anchorView = mMenuButtonView;
+             if (anchorView != null) {
+                 anchorView.removeOnLayoutChangeListener(mLayoutChangeListener);
+             }
+@@ -311,7 +299,7 @@ public class ExtensionsToolbarCoordinatorImpl
+         }
+ 
+         if (mContainer != null) {
+-            ListMenuButton menuButton = mContainer.findViewById(R.id.extensions_menu_button);
++            ListMenuButton menuButton = mMenuButtonView;
+             if (menuButton != null) {
+                 menuButton.removePopupListener(mMenuVisibilityListener);
+             }
+@@ -395,7 +383,7 @@ public class ExtensionsToolbarCoordinatorImpl
+         mShowExtensionsMenuPending = true;
+         updateMenuIconVisibility();
+ 
+-        ListMenuButton extensionsMenuButton = mContainer.findViewById(R.id.extensions_menu_button);
++        ListMenuButton extensionsMenuButton = mMenuButtonView;
+         assert extensionsMenuButton != null;
+ 
+         // Post to click after the layout pass.
+@@ -411,7 +399,7 @@ public class ExtensionsToolbarCoordinatorImpl
+         Activity activity = mWindowAndroid.getActivity().get();
+         if (activity == null) return;
+ 
+-        View anchorView = mContainer.findViewById(R.id.extensions_menu_button);
++        View anchorView = mMenuButtonView;
+         if (anchorView == null) return;
+ 
+         Handler handler = new Handler(Looper.getMainLooper());
+@@ -566,7 +554,7 @@ public class ExtensionsToolbarCoordinatorImpl
+ 
+     private void updateMenuIconVisibility() {
+         int visibility = shouldShowMenuIcon() ? View.VISIBLE : View.GONE;
+-        mContainer.findViewById(R.id.extensions_menu_button).setVisibility(visibility);
++        mMenuButtonView.setVisibility(visibility);
+     }
+ 
+     private boolean shouldShowMenuIcon() {
+@@ -622,6 +610,16 @@ public class ExtensionsToolbarCoordinatorImpl
+         return mBareLeftList;
+     }
+ 
++    @Override
++    public @Nullable View getBareUboList() {
++        return mActionListView;
++    }
++
++    @Override
++    public @Nullable View getBareExtensionsButton() {
++        return mMenuButtonView;
++    }
++
+     private class PoppedOutActionWidthConsumer implements ToolbarWidthConsumer {
+         private boolean mHasSpaceToShow;
+ 
+@@ -754,7 +752,7 @@ public class ExtensionsToolbarCoordinatorImpl
+ 
+         @Override
+         public boolean isVisible() {
+-            return mContainer.findViewById(R.id.extension_action_list).getVisibility()
++            return mActionListView.getVisibility()
+                     == View.VISIBLE;
+         }
+ 
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+index 01593baacae..793ab963b24 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+@@ -39,11 +39,13 @@ import android.util.AttributeSet;
+ import android.util.FloatProperty;
+ import android.view.Gravity;
+ import android.view.MotionEvent;
++import android.view.ViewConfiguration;
+ import android.view.View;
+ import android.view.ViewDebug;
+ import android.view.ViewGroup;
+ import android.view.ViewOutlineProvider;
+ import android.view.ViewStub;
++import android.widget.FrameLayout;
+ import android.widget.ImageView;
+ import android.widget.TextView;
+ 
+@@ -676,8 +678,77 @@ public class ToolbarPhone extends ToolbarLayout
+         updateVisualsForLocationBarState();
+     }
+ 
++    private @Nullable Runnable mBareMenuHold;
++    private boolean mBareMenuTracking;
++    private boolean mBareMenuHeld;
++    private final Runnable mBareMenuHoldRunnable =
++            () -> {
++                if (!mBareMenuTracking || mBareMenuHold == null) return;
++                mBareMenuHeld = true;
++                mBareMenuHold.run();
++            };
++
++    /** Bare: what holding the menu button does on the Adaptive row; the stock tap still opens it. */
++    public void setBareMenuHold(@Nullable Runnable hold) {
++        mBareMenuHold = hold;
++    }
++
++    private boolean bareMenuTouchStartsHere(MotionEvent ev) {
++        View wrapper = findViewById(R.id.menu_button_wrapper);
++        if (wrapper == null || wrapper.getVisibility() != View.VISIBLE) return false;
++        int[] at = new int[2];
++        wrapper.getLocationOnScreen(at);
++        float x = ev.getRawX();
++        float y = ev.getRawY();
++        return x >= at[0] && x <= at[0] + wrapper.getWidth()
++                && y >= at[1] && y <= at[1] + wrapper.getHeight();
++    }
++
++    /** Takes the touch that starts on the menu button, to tell a tap from a hold. */
++    private boolean bareHandleMenuTouch(MotionEvent ev) {
++        int action = ev.getActionMasked();
++        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
++            removeCallbacks(mBareMenuHoldRunnable);
++            boolean tap = mBareMenuTracking && !mBareMenuHeld && action == MotionEvent.ACTION_UP;
++            mBareMenuTracking = false;
++            mBareMenuHeld = false;
++            if (tap) {
++                // The stock menu opens on touch down, so a tap is given to it as one.
++                View button = findViewById(R.id.menu_button);
++                if (button != null) {
++                    long now = android.os.SystemClock.uptimeMillis();
++                    float cx = button.getWidth() / 2f;
++                    float cy = button.getHeight() / 2f;
++                    MotionEvent down =
++                            MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cx, cy, 0);
++                    MotionEvent up =
++                            MotionEvent.obtain(now, now + 30, MotionEvent.ACTION_UP, cx, cy, 0);
++                    button.dispatchTouchEvent(down);
++                    button.dispatchTouchEvent(up);
++                    down.recycle();
++                    up.recycle();
++                }
++            }
++        } else if (action == MotionEvent.ACTION_MOVE && mBareMenuTracking) {
++            // A slide off the button is not a tap or a hold.
++            if (!bareMenuTouchStartsHere(ev)) {
++                removeCallbacks(mBareMenuHoldRunnable);
++                mBareMenuTracking = false;
++            }
++        }
++        return true;
++    }
++
+     @Override
+     public boolean onInterceptTouchEvent(MotionEvent ev) {
++        if (mBareMenuHold != null && BottomBarConfigUtils.isAdaptiveLayout()) {
++            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN && bareMenuTouchStartsHere(ev)) {
++                mBareMenuTracking = true;
++                mBareMenuHeld = false;
++                postDelayed(mBareMenuHoldRunnable, ViewConfiguration.getLongPressTimeout());
++                return true;
++            }
++        }
+         if (BottomBarConfigUtils.isMinimalLayout()) tickForPress(ev);
+         // If the NTP is partially scrolled, prevent all touch events to the child views.  This
+         // is to not allow a secondary touch event to trigger entering the tab switcher, which
+@@ -743,6 +814,7 @@ public class ToolbarPhone extends ToolbarLayout
+ 
+     @Override
+     public boolean onTouchEvent(MotionEvent ev) {
++        if (mBareMenuTracking || mBareMenuHeld) return bareHandleMenuTouch(ev);
+         // Forward touch events to the NTP if the toolbar is moved away but the search box hasn't
+         // reached the top of the page yet.
+         if (mNtpSearchBoxTranslation.y < 0
+@@ -761,6 +833,7 @@ public class ToolbarPhone extends ToolbarLayout
+             super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+             return;
+         }
++        enforceAdaptiveRow();
+         if (!mDisableLocationBarRelayout) {
+             super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+ 
+@@ -1119,14 +1192,49 @@ public class ToolbarPhone extends ToolbarLayout
+      * does not move the address.
+      */
+     private int adaptiveSideReserve() {
+-        int minimum =
+-                2 * getResources().getDimensionPixelSize(R.dimen.bare_extension_button_width)
+-                        + mToolbarSidePaddingForNtp;
+-        return Math.max(
+-                minimum,
+-                Math.max(
+-                        getBoundsAfterAccountingForLeftButtonStock(),
+-                        getBoundsAfterAccountingForRightButtonsStock()));
++        int slot = getResources().getDimensionPixelSize(R.dimen.bare_extension_button_width);
++        int menu = Math.max(slot, mToolbarButtonsContainer.getMeasuredWidth());
++        // Two shortcut slots on one side; a slot and the menu on the other. Both sides reserve
++        // the larger so the address stays centered.
++        return 2 * slot + mToolbarSidePaddingForNtp + Math.max(0, menu - slot);
++    }
++
++    private View[] mBareRowViews = new View[0];
++
++    /** Bare: the shortcut slots of the Adaptive row, faded with the buttons on focus. */
++    public void setBareRowViews(View... views) {
++        mBareRowViews = views;
++    }
++
++    /** Bare: the Adaptive row has no stock buttons but the menu, which may sit on either end. */
++    public void applyBareMenuSide() {
++        if (mToolbarButtonsContainer == null) return;
++        ViewGroup.LayoutParams lp = mToolbarButtonsContainer.getLayoutParams();
++        if (!(lp instanceof FrameLayout.LayoutParams)) return;
++        FrameLayout.LayoutParams f = (FrameLayout.LayoutParams) lp;
++        int gravity =
++                Gravity.TOP
++                        | (BottomBarConfigUtils.isMenuOnLeft() ? Gravity.START : Gravity.END);
++        if (f.gravity != gravity) {
++            f.gravity = gravity;
++            mToolbarButtonsContainer.setLayoutParams(f);
++        }
++    }
++
++    private static void bareHide(@Nullable View view) {
++        if (view != null && view.getVisibility() != View.GONE) view.setVisibility(View.GONE);
++    }
++
++    /** Bare: what the Adaptive row does not show, kept hidden whatever stock decides. */
++    private void enforceAdaptiveRow() {
++        if (!BottomBarConfigUtils.isAdaptiveLayout() || mToolbarButtonsContainer == null) return;
++        bareHide(mHomeButton);
++        bareHide(mToolbarBackButton);
++        bareHide(mToolbarButtonsContainer.findViewById(R.id.tab_switcher_button));
++        bareHide(mToolbarButtonsContainer.findViewById(R.id.optional_toolbar_button_container));
++        View locationBar = findViewById(R.id.location_bar);
++        if (locationBar != null) bareHide(locationBar.findViewById(R.id.optional_button));
++        applyBareMenuSide();
+     }
+ 
+     private int getBoundsAfterAccountingForLeftButtonStock() {
+@@ -1563,8 +1671,7 @@ public class ToolbarPhone extends ToolbarLayout
+     private boolean bareRestsLikeFocused() {
+         // Bare: the Adaptive bar rests as a narrow centered pill and widens when typing.
+         return bareRestStyle()
+-                && !BottomBarConfigUtils.isMinimalLayout()
+-                && !BottomBarConfigUtils.isAdaptiveLayout();
++                && !BottomBarConfigUtils.hasOneRow();
+     }
+ 
+     /**
+@@ -1577,7 +1684,7 @@ public class ToolbarPhone extends ToolbarLayout
+         // Stock Chromium widens its margins in those states, which made the address text reflow
+         // when the switcher closed and the bar came back.
+         return (BottomBarConfigUtils.isBottomBarEnabled(getContext())
+-                        || BottomBarConfigUtils.isMinimalLayout())
++                        || BottomBarConfigUtils.hasOneRow())
+                 && !isLocationBarShownInNtp();
+     }
+ 
+@@ -1610,6 +1717,9 @@ public class ToolbarPhone extends ToolbarLayout
+         mToolbarButtonsContainer.setVisibility(toolbarButtonVisibility);
+         // Bare: the extensions fade out with the focus animation.
+         mToolbarButtonsContainer.setAlpha(bareRestStyle() ? 1f - mUrlFocusChangeFraction : 1f);
++        for (View row : mBareRowViews) {
++            row.setAlpha(bareRestStyle() ? 1f - mUrlFocusChangeFraction : 1f);
++        }
+         boolean showBackButtonOutside = shouldShowBackButtonOutside();
+         // Enforce mutual exclusivity: if the back button should be shown outside,
+         // we must hide the home button to prevent them from overlapping during transitions.
