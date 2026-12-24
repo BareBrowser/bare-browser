@@ -1,0 +1,263 @@
+diff --git a/chrome/browser/chrome_content_browser_client_navigation_throttles.cc b/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
+index ff67d9b69d9..f01be5588b0 100644
+--- a/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
++++ b/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
+@@ -183,6 +183,7 @@
+ 
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+ #include "chrome/browser/enterprise/incognito/incognito_navigation_throttle.h"
++#include "chrome/browser/extensions/bare_bundled_extension_recovery.h"
+ #include "chrome/browser/extensions/chrome_content_browser_client_extensions_part.h"
+ #include "chrome/browser/extensions/user_script_listener.h"
+ #include "extensions/browser/extension_navigation_throttle.h"
+@@ -317,6 +318,7 @@ void CreateAndAddChromeThrottlesForNavigation(
+ 
+ #if BUILDFLAG(IS_ANDROID)
+     CrossDeviceSigninFlowNavigationThrottle::MaybeCreateAndAdd(registry);
++    extensions::MaybeAddBundledBlockerThrottle(registry);
+ #endif  // BUILDFLAG(IS_ANDROID)
+   }
+ 
+diff --git a/chrome/browser/extensions/bare_bundled_extension_recovery.cc b/chrome/browser/extensions/bare_bundled_extension_recovery.cc
+index 45aae91bddb..bbd2c03a4a5 100644
+--- a/chrome/browser/extensions/bare_bundled_extension_recovery.cc
++++ b/chrome/browser/extensions/bare_bundled_extension_recovery.cc
+@@ -9,22 +9,30 @@
+ #include <array>
+ #include <set>
+ #include <utility>
++#include <vector>
+ 
+ #include "base/functional/bind.h"
+ #include "base/logging.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
++#include "base/no_destructor.h"
+ #include "base/scoped_observation.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/time/time.h"
++#include "base/timer/timer.h"
+ #include "chrome/browser/extensions/bare_bundled_extensions_loader.h"
+ #include "chrome/browser/extensions/external_provider_manager.h"
+ #include "chrome/browser/ui/android/tab_model/tab_model.h"
+ #include "chrome/browser/ui/android/tab_model/tab_model_list.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_entry.h"
++#include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/navigation_throttle.h"
++#include "content/public/browser/navigation_throttle_registry.h"
++#include "content/public/browser/restore_type.h"
+ #include "content/public/browser/reload_type.h"
+ #include "content/public/browser/web_contents.h"
++#include "extensions/browser/event_router.h"
+ #include "extensions/browser/extension_host.h"
+ #include "extensions/browser/process_manager.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -52,6 +60,23 @@ constexpr char kWatchedExtensionId[] = "fkgkibajhfbepljeaefdnfnegdcjomkh";
+ // listeners were in place.
+ constexpr base::TimeDelta kEarlyPageWindow = base::Seconds(6);
+ 
++// uBlock Origin adds this listener right after its filtering listener, once its
++// filter lists are in memory, so it says that requests are now filtered.
++constexpr char kBlockerReadyEvent[] = "runtime.onUpdateAvailable";
++
++// The longest a restored page is held. A blocker that never reports must not
++// keep the page from loading.
++constexpr base::TimeDelta kLongestHold = base::Seconds(5);
++
++class BundledExtensionRecovery;
++
++std::map<content::BrowserContext*, BundledExtensionRecovery*>& Recoveries() {
++  static base::NoDestructor<
++      std::map<content::BrowserContext*, BundledExtensionRecovery*>>
++      recoveries;
++  return *recoveries;
++}
++
+ // When the startup watchdog looks at it. The first look is after the first page
+ // has had a chance to load, so the check never delays startup; a slow phone gets
+ // several more chances, further and further apart, and then it stops.
+@@ -60,7 +85,8 @@ constexpr std::array<base::TimeDelta, 6> kWatchdogDelays = {
+     base::Minutes(2), base::Minutes(5),  base::Minutes(10)};
+ 
+ // Lives as long as the profile's extension registry, then deletes itself.
+-class BundledExtensionRecovery : public ExtensionRegistryObserver {
++class BundledExtensionRecovery : public ExtensionRegistryObserver,
++                                 public EventRouter::Observer {
+  public:
+   BundledExtensionRecovery(Profile* profile,
+                            scoped_refptr<BareBundledExtensionsLoader> loader)
+@@ -68,6 +94,8 @@ class BundledExtensionRecovery : public ExtensionRegistryObserver {
+     observation_.Observe(ExtensionRegistry::Get(profile_));
+     started_at_ = base::Time::Now();
+     ScheduleWatchdog(0);
++    Recoveries()[profile_] = this;
++    EventRouter::Get(profile_)->RegisterObserver(this, kBlockerReadyEvent);
+   }
+ 
+   BundledExtensionRecovery(const BundledExtensionRecovery&) = delete;
+@@ -75,7 +103,41 @@ class BundledExtensionRecovery : public ExtensionRegistryObserver {
+ 
+   ~BundledExtensionRecovery() override = default;
+ 
++  // Whether there is a blocker on its way that a page is worth holding for.
++  bool ShouldHold() const {
++    const ExtensionId id = kWatchedExtensionId;
++    ExtensionPrefs* prefs = ExtensionPrefs::Get(profile_);
++    return ready_at_.is_null() && !gave_up_ && loader_->ClaimsExtension(id) &&
++           !prefs->IsExternalExtensionUninstalled(id) &&
++           prefs->GetDisableReasons(id).empty() &&
++           !WarningService::Get(profile_)
++                ->GetWarningTypesAffectingExtension(id)
++                .contains(Warning::kReloadTooFrequent);
++  }
++
++  void WhenReady(base::OnceClosure callback) {
++    waiting_.push_back(std::move(callback));
++  }
++
++  // The blocker took too long once, so nothing else is held for it.
++  void GiveUp() { gave_up_ = true; }
++
+  private:
++  // EventRouter::Observer:
++  void OnListenerAdded(const EventListenerInfo& details) override {
++    if (details.extension_id != kWatchedExtensionId || !ready_at_.is_null()) {
++      return;
++    }
++    ready_at_ = base::Time::Now();
++    LOG(INFO) << "Bare: uBO is filtering " << ready_at_ - started_at_
++              << " after startup";
++    std::vector<base::OnceClosure> waiting;
++    waiting.swap(waiting_);
++    for (base::OnceClosure& callback : waiting) {
++      std::move(callback).Run();
++    }
++  }
++
+   // ExtensionRegistryObserver:
+   void OnExtensionLoaded(content::BrowserContext* browser_context,
+                          const Extension* extension) override {
+@@ -98,6 +160,8 @@ class BundledExtensionRecovery : public ExtensionRegistryObserver {
+ 
+   void OnShutdown(ExtensionRegistry* registry) override {
+     observation_.Reset();
++    Recoveries().erase(profile_);
++    EventRouter::Get(profile_)->UnregisterObserver(this);
+     weak_factory_.InvalidateWeakPtrs();
+     base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE,
+                                                                  this);
+@@ -188,8 +252,11 @@ class BundledExtensionRecovery : public ExtensionRegistryObserver {
+         // A page that loaded in the first seconds can have beaten uBO's
+         // listeners even when uBO is up at this look; uBO then flags the page with
+         // a yellow badge until it is reloaded. Pages loaded later were filtered.
+-        ReloadVisiblePage(watchdog_helped_ ? base::Time::Max()
+-                                           : started_at_ + kEarlyPageWindow);
++        // Where uBO said when it was ready, only a page from before that
++        // can have gone unfiltered.
++        ReloadVisiblePage(!ready_at_.is_null() ? ready_at_
++                          : watchdog_helped_   ? base::Time::Max()
++                                             : started_at_ + kEarlyPageWindow);
+         return;
+       }
+       watchdog_helped_ = true;
+@@ -272,13 +339,71 @@ class BundledExtensionRecovery : public ExtensionRegistryObserver {
+   // The watchdog found the extension not running at some look.
+   bool watchdog_helped_ = false;
+   base::Time started_at_;
++  base::Time ready_at_;
++  bool gave_up_ = false;
++  std::vector<base::OnceClosure> waiting_;
+   base::ScopedObservation<ExtensionRegistry, ExtensionRegistryObserver>
+       observation_{this};
+   base::WeakPtrFactory<BundledExtensionRecovery> weak_factory_{this};
+ };
+ 
++class BundledBlockerThrottle : public content::NavigationThrottle {
++ public:
++  explicit BundledBlockerThrottle(content::NavigationThrottleRegistry& registry)
++      : content::NavigationThrottle(registry) {}
++
++  ThrottleCheckResult WillStartRequest() override {
++    auto found = Recoveries().find(
++        navigation_handle()->GetWebContents()->GetBrowserContext());
++    if (found == Recoveries().end() || !found->second->ShouldHold()) {
++      return PROCEED;
++    }
++    held_at_ = base::TimeTicks::Now();
++    found->second->WhenReady(base::BindOnce(&BundledBlockerThrottle::Release,
++                                            weak_factory_.GetWeakPtr(), false));
++    timer_.Start(FROM_HERE, kLongestHold,
++                 base::BindOnce(&BundledBlockerThrottle::Release,
++                                weak_factory_.GetWeakPtr(), true));
++    return DEFER;
++  }
++
++  const char* GetNameForLogging() override { return "BundledBlockerThrottle"; }
++
++ private:
++  void Release(bool timed_out) {
++    timer_.Stop();
++    weak_factory_.InvalidateWeakPtrs();
++    if (timed_out) {
++      auto found = Recoveries().find(
++          navigation_handle()->GetWebContents()->GetBrowserContext());
++      if (found != Recoveries().end()) {
++        found->second->GiveUp();
++      }
++    }
++    LOG(INFO) << "Bare: restored page held " << base::TimeTicks::Now() - held_at_
++              << (timed_out ? ", gave up waiting for uBO" : "");
++    Resume();
++  }
++
++  base::OneShotTimer timer_;
++  base::TimeTicks held_at_;
++  base::WeakPtrFactory<BundledBlockerThrottle> weak_factory_{this};
++};
++
+ }  // namespace
+ 
++void MaybeAddBundledBlockerThrottle(
++    content::NavigationThrottleRegistry& registry) {
++  content::NavigationHandle& handle = registry.GetNavigationHandle();
++  if (!handle.IsInPrimaryMainFrame() ||
++      !handle.GetURL().SchemeIsHTTPOrHTTPS() ||
++      handle.GetRestoreType() != content::RestoreType::kRestored ||
++      handle.GetWebContents()->GetBrowserContext()->IsOffTheRecord()) {
++    return;
++  }
++  registry.AddThrottle(std::make_unique<BundledBlockerThrottle>(registry));
++}
++
+ void StartBundledExtensionRecovery(
+     Profile* profile,
+     scoped_refptr<BareBundledExtensionsLoader> loader) {
+diff --git a/chrome/browser/extensions/bare_bundled_extension_recovery.h b/chrome/browser/extensions/bare_bundled_extension_recovery.h
+index fafffd0bdcd..ff6961ffca6 100644
+--- a/chrome/browser/extensions/bare_bundled_extension_recovery.h
++++ b/chrome/browser/extensions/bare_bundled_extension_recovery.h
+@@ -9,6 +9,10 @@
+ 
+ class Profile;
+ 
++namespace content {
++class NavigationThrottleRegistry;
++}  // namespace content
++
+ namespace extensions {
+ 
+ class BareBundledExtensionsLoader;
+@@ -32,6 +36,12 @@ void StartBundledExtensionRecovery(
+     Profile* profile,
+     scoped_refptr<BareBundledExtensionsLoader> loader);
+ 
++// Holds a page restored at a cold start until uBlock Origin is filtering, for
++// a few seconds at most. Does nothing for any other navigation, in private tabs,
++// or when uBlock Origin is off or removed.
++void MaybeAddBundledBlockerThrottle(
++    content::NavigationThrottleRegistry& registry);
++
+ }  // namespace extensions
+ 
+ #endif  // CHROME_BROWSER_EXTENSIONS_BARE_BUNDLED_EXTENSION_RECOVERY_H_
