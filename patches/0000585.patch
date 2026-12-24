@@ -1,0 +1,757 @@
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 45bc487b08b..ec6966f4432 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -334,7 +334,6 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java",
+   "java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveCarouselView.java",
+   "java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachine.java",
+-  "java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGridView.java",
+   "java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java",
+   "java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java",
+   "java/src/org/chromium/chrome/browser/bare/BareGoldenGateView.java",
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+index 0ec10549f10..e6fed617c7e 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+@@ -4,6 +4,9 @@
+ 
+ package org.chromium.chrome.browser.bare.adaptive;
+ 
++import android.animation.Animator;
++import android.animation.AnimatorListenerAdapter;
++import android.animation.AnimatorSet;
+ import android.animation.ValueAnimator;
+ import android.app.Activity;
+ import android.content.ComponentCallbacks;
+@@ -28,6 +31,7 @@ import androidx.annotation.Nullable;
+ import androidx.core.view.ViewCompat;
+ 
+ import org.chromium.chrome.R;
++import org.chromium.chrome.browser.hub.BareHubDrive;
+ import org.chromium.chrome.browser.tab.Tab;
+ import org.chromium.chrome.browser.tab.TabFavicon;
+ import org.chromium.chrome.browser.tab_ui.TabContentManager;
+@@ -82,7 +86,17 @@ public final class AdaptiveBarController
+     private final @Nullable Runnable mOpenSwitcher;
+     private final AdaptiveRailView mRail;
+     private final AdaptiveCarouselView mCarousel;
+-    private final AdaptiveGridView mGrid;
++    private final @Nullable Runnable mHideSwitcher;
++    // The real tab switcher, driven by the finger from step two on. mHubRequested is true from the
++    // moment it is asked to open until it has either finished opening or been put away.
++    private boolean mHubRequested;
++    private boolean mHubSettling;
++    private boolean mHubForward;
++    private boolean mHubCancelling;
++    private float mHubProgress;
++    private long mHubDuration;
++    private @Nullable AnimatorSet mHubSet;
++    private @Nullable ValueAnimator mHubBackAnimator;
+     private final Runnable mHoldRunnable = this::holdTimedOut;
+     private List<AdaptiveCarouselView.Card> mCardList = new ArrayList<>();
+     private boolean mPullFromCarousel;
+@@ -136,6 +150,7 @@ public final class AdaptiveBarController
+                 public void onConfigurationChanged(Configuration newConfig) {
+                     // Sizes change with rotation or a fold; start again from the resting bar.
+                     endPageSwipe();
++                    if (mHubRequested) cancelHub();
+                     closeCarouselNow();
+                     collapseNow();
+                 }
+@@ -150,7 +165,9 @@ public final class AdaptiveBarController
+             TabModelSelector selector,
+             @Nullable TabContentManager tabContent,
+             @Nullable Runnable openSwitcher,
++            @Nullable Runnable hideSwitcher,
+             @Nullable Supplier<SwipeHandler> swipeSupplier) {
++        mHideSwitcher = hideSwitcher;
+         mContext = context;
+         mSwipeSupplier = swipeSupplier;
+         mContainer = container;
+@@ -169,7 +186,6 @@ public final class AdaptiveBarController
+         mCarousel = new AdaptiveCarouselView(context);
+         mCarousel.setHost(this);
+         mCarousel.setPictureStore(mPictureStore);
+-        mGrid = new AdaptiveGridView(context);
+         float slop = ViewConfiguration.get(context).getScaledTouchSlop();
+         mMachine =
+                 new AdaptiveGestureMachine(
+@@ -273,6 +289,7 @@ public final class AdaptiveBarController
+ 
+     public void destroy() {
+         mDestroyed = true;
++        if (mHubRequested) cancelHub();
+         endPageSwipe();
+         if (mLastMove != null) mLastMove.recycle();
+         mLastMove = null;
+@@ -285,10 +302,7 @@ public final class AdaptiveBarController
+         mContainer.removeView(mRail);
+         ViewGroup parent = (ViewGroup) mCarousel.getParent();
+         if (parent != null) parent.removeView(mCarousel);
+-        ViewGroup gridParent = (ViewGroup) mGrid.getParent();
+-        if (gridParent != null) gridParent.removeView(mGrid);
+         mCarousel.clearPictures();
+-        mGrid.clearPictures();
+     }
+ 
+     // BareAdaptiveTouch
+@@ -483,7 +497,13 @@ public final class AdaptiveBarController
+         if (!mExpanded) expand();
+         mPullFromCarousel = mCarouselOpen;
+         if (!mCarouselOpen) prepareCarousel();
+-        prepareGrid();
++        if (mHubRequested) {
++            // A new pull while the last one is still being put away.
++            if (mHubBackAnimator != null) mHubBackAnimator.cancel();
++            cancelHub();
++        }
++        mHubProgress = 0f;
++        mHubSettling = false;
+     }
+ 
+     @Override
+@@ -495,33 +515,160 @@ public final class AdaptiveBarController
+         } else {
+             progress = Math.max(0f, Math.min(1f, distance / mFirstPullPx));
+         }
+-        mCarousel.setProgress(progress);
+-        // Past the second line the all-tabs preview follows the finger.
++        // From the second line on the real tab switcher follows the finger, in both directions.
+         float line = mPullFromCarousel ? mStepTwoFromCardsPx : mStepTwoPx;
+-        float grid = Math.max(0f, Math.min(1f, (distance - line) / mRevealPx));
+-        // The cards give way to the all-tabs preview as it comes in.
+-        mCarousel.setProgress(progress * (1f - grid));
+-        showGrid(grid);
++        if (distance >= line && !mHubRequested) startHub();
++        float reveal = Math.max(0f, Math.min(1f, (distance - line) / mRevealPx));
++        setHubProgress(reveal);
++        mCarousel.setProgress(progress * cardsShare(reveal));
++        showCount(reveal > 0f);
++    }
++
++    /** How much of the cards is left as the tab switcher comes in: gone by a quarter of the way. */
++    private static float cardsShare(float reveal) {
++        return Math.max(0f, 1f - reveal / 0.25f);
+     }
+ 
+-    private void showGrid(float progress) {
+-        mGrid.setProgress(progress);
++    private void showCount(boolean show) {
+         TabModel model = mSelector.getCurrentModel();
+         int n = model == null ? 0 : model.getCount();
+         mRail.setLabel(
+-                progress > 0f
+-                        ? mContext.getResources().getQuantityString(R.plurals.bare_adaptive_tab_count, n, n)
++                show
++                        ? mContext.getResources()
++                                .getQuantityString(R.plurals.bare_adaptive_tab_count, n, n)
+                         : null);
+     }
+ 
++    // The real tab switcher
++
++    private void startHub() {
++        if (mOpenSwitcher == null || mHubRequested) return;
++        mHubRequested = true;
++        mHubCancelling = false;
++        mHubSet = null;
++        BareHubDrive.arm(this::onHubAnimation);
++        mOpenSwitcher.run();
++    }
++
++    /** The switcher's own opening animation is ready; it is held still and the finger runs it. */
++    private void onHubAnimation(AnimatorSet set) {
++        if (mDestroyed || !mHubRequested) {
++            // Nobody wants it any more: put it away.
++            if (mHideSwitcher != null) mHideSwitcher.run();
++            return;
++        }
++        mHubSet = set;
++        mHubDuration = Math.max(2L, set.getTotalDuration());
++        set.addListener(
++                new AnimatorListenerAdapter() {
++                    @Override
++                    public void onAnimationEnd(Animator animation) {
++                        if (mHubSet == set) hubOpened();
++                    }
++                });
++        setHubProgress(mHubProgress);
++        if (mHubSettling) {
++            if (mHubForward) {
++                set.resume();
++            } else {
++                cancelHub();
++                reopenCards();
++            }
++        }
++    }
++
++    private void setHubProgress(float reveal) {
++        mHubProgress = reveal;
++        AnimatorSet set = mHubSet;
++        if (set == null || mHubSettling && mHubForward) return;
++        long t = Math.round(reveal * mHubDuration);
++        set.setCurrentPlayTime(Math.max(1L, Math.min(mHubDuration - 1, t)));
++    }
++
++    private void settleHub(boolean forward) {
++        mHubSettling = true;
++        mHubForward = forward;
++        if (forward) {
++            mCarousel.setProgress(0f);
++            if (mHubSet != null) mHubSet.resume();
++            return;
++        }
++        if (mHubSet == null) {
++            cancelHub();
++            reopenCards();
++            return;
++        }
++        // Back to thumbnails: run the opening backwards from where the finger let go.
++        float from = mHubProgress;
++        ValueAnimator a = ValueAnimator.ofFloat(from, 0f);
++        a.setDuration(Math.max(80L, Math.round(180L * from)));
++        a.addUpdateListener(
++                v -> {
++                    float r = (float) v.getAnimatedValue();
++                    setHubProgress(r);
++                    mCarousel.setProgress(cardsShare(r));
++                });
++        a.addListener(
++                new AnimatorListenerAdapter() {
++                    private boolean mCancelled;
++
++                    @Override
++                    public void onAnimationCancel(Animator animation) {
++                        mCancelled = true;
++                    }
++
++                    @Override
++                    public void onAnimationEnd(Animator animation) {
++                        mHubBackAnimator = null;
++                        if (mCancelled) return;
++                        cancelHub();
++                        reopenCards();
++                    }
++                });
++        mHubBackAnimator = a;
++        showCount(false);
++        a.start();
++    }
++
++    /** Puts the switcher away with no animation; the thumbnails under it were never closed. */
++    private void cancelHub() {
++        mHubCancelling = true;
++        mHubRequested = false;
++        mHubSettling = false;
++        mHubSet = null;
++        mHubProgress = 0f;
++        if (mHubBackAnimator != null) mHubBackAnimator.cancel();
++        mHubBackAnimator = null;
++        BareHubDrive.disarm();
++        if (mHideSwitcher != null) mHideSwitcher.run();
++        mHubCancelling = false;
++    }
++
++    private void reopenCards() {
++        mRail.setLabel(null);
++        if (mCarousel.getParent() == null) prepareCarousel();
++        mCarousel.setProgress(1f);
++        openCarousel();
++    }
++
++    /** The switcher has finished opening on its own. */
++    private void hubOpened() {
++        if (mHubCancelling) return;
++        mHubRequested = false;
++        mHubSettling = false;
++        mHubSet = null;
++        mHubProgress = 0f;
++        mRail.setLabel(null);
++        closeCarouselNow();
++        collapseNow();
++    }
++
+     @Override
+     public void onPullEnd(int stage) {
+-        float grid = mGrid.getProgress();
+-        if (stage == 2 && grid >= 0.5f && mOpenSwitcher != null) {
+-            handOff();
++        if (mHubRequested) {
++            settleHub(stage == 2 && mHubProgress >= 0.5f);
+             return;
+         }
+-        hideGrid();
+         if (mCarousel.getProgress() < 1f && stage >= 1) mCarousel.setProgress(1f);
+         if (stage >= 1) {
+             openCarousel();
+@@ -531,31 +678,6 @@ public final class AdaptiveBarController
+         }
+     }
+ 
+-    /** The preview stays up while the real tab switcher opens under it, then fades away. */
+-    private void handOff() {
+-        mGrid.setProgress(1f);
+-        mOpenSwitcher.run();
+-        closeCarouselNow();
+-        mGrid.animate()
+-                .alpha(0f)
+-                .setStartDelay(220)
+-                .setDuration(220)
+-                .withEndAction(
+-                        () -> {
+-                            hideGrid();
+-                            mGrid.setAlpha(1f);
+-                            collapseNow();
+-                        })
+-                .start();
+-    }
+-
+-    private void hideGrid() {
+-        mGrid.animate().cancel();
+-        mGrid.setAlpha(1f);
+-        mGrid.setProgress(0f);
+-        mRail.setLabel(null);
+-    }
+-
+     @Override
+     public void onStageCrossed(int stage) {
+         ActionHaptics.tick(mRail);
+@@ -565,7 +687,11 @@ public final class AdaptiveBarController
+     public void onCancel() {
+         mHandler.removeCallbacks(mHoldRunnable);
+         endPageSwipe();
+-        hideGrid();
++        if (mHubRequested) {
++            settleHub(false);
++            return;
++        }
++        mRail.setLabel(null);
+         if (mCarouselOpen) {
+             animateProgress(1f);
+         } else {
+@@ -651,71 +777,6 @@ public final class AdaptiveBarController
+         requestPictures();
+     }
+ 
+-    /** Puts the preview over the page, on the side of the bar the page is on. */
+-    private void prepareGrid() {
+-        Activity activity = mContext instanceof Activity ? (Activity) mContext : null;
+-        if (activity == null) return;
+-        ViewGroup content = activity.findViewById(android.R.id.content);
+-        if (content == null) return;
+-        if (mGrid.getParent() != content) {
+-            ViewGroup parent = (ViewGroup) mGrid.getParent();
+-            if (parent != null) parent.removeView(mGrid);
+-            content.addView(
+-                    mGrid,
+-                    new FrameLayout.LayoutParams(
+-                            FrameLayout.LayoutParams.MATCH_PARENT,
+-                            FrameLayout.LayoutParams.MATCH_PARENT));
+-        }
+-        View locationBar = mContainer.findViewById(R.id.location_bar);
+-        if (locationBar == null) return;
+-        boolean top = ToolbarPositionController.isToolbarSetToTop();
+-        locationBar.getLocationOnScreen(mTemp);
+-        int barTop = mTemp[1];
+-        int barHeight = locationBar.getHeight();
+-        // The grid stops at the bar's whole edge, not the address's.
+-        mContainer.getLocationOnScreen(mTemp);
+-        int containerTop = mTemp[1];
+-        int containerBottom = containerTop + mContainer.getHeight();
+-        mGrid.getLocationOnScreen(mTemp);
+-        mGrid.setAnchor((top ? containerBottom : containerTop) - mTemp[1], top);
+-        TabModel model = mSelector.getCurrentModel();
+-        refreshNow();
+-        mGrid.setCards(mCardList, model == null ? 0 : model.index());
+-        requestGridPictures();
+-    }
+-
+-    private void requestGridPictures() {
+-        if (mTabContent == null || mDestroyed) return;
+-        Size size =
+-                new Size(
+-                        Math.max(1, (int) mGrid.cardWidth()),
+-                        Math.max(1, (int) mGrid.cardHeight()));
+-        for (int tabId : mGrid.visibleTabIds()) {
+-            if (mGrid.hasPicture(tabId)) continue;
+-            mTabContent.getTabThumbnailWithCallback(
+-                    tabId,
+-                    size,
+-                    bitmap -> {
+-                        if (mDestroyed) return;
+-                        if (bitmap != null) {
+-                            mGrid.setPicture(tabId, bitmap);
+-                            return;
+-                        }
+-                        Tab current = mSelector.getCurrentTab();
+-                        if (current != null
+-                                && current.getId() == tabId
+-                                && !mSelector.getCurrentModel().isIncognito()) {
+-                            mTabContent.cacheTabThumbnailWithCallback(
+-                                    current,
+-                                    /* returnBitmap= */ true,
+-                                    live -> {
+-                                        if (!mDestroyed && live != null) mGrid.setPicture(tabId, live);
+-                                    });
+-                        }
+-                    });
+-        }
+-    }
+-
+     private void openCarousel() {
+         if (mCarousel.getParent() == null) prepareCarousel();
+         mCarouselOpen = true;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGridView.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGridView.java
+deleted file mode 100644
+index 92a2582b860..00000000000
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGridView.java
++++ /dev/null
+@@ -1,247 +0,0 @@
+-// Copyright 2026 The Chromium Authors
+-// Use of this source code is governed by a BSD-style license that can be
+-// found in the LICENSE file.
+-
+-package org.chromium.chrome.browser.bare.adaptive;
+-
+-import android.content.Context;
+-import android.content.res.Configuration;
+-import android.graphics.Bitmap;
+-import android.graphics.Canvas;
+-import android.graphics.Paint;
+-import android.graphics.Path;
+-import android.graphics.Rect;
+-import android.graphics.RectF;
+-import android.view.MotionEvent;
+-import android.view.View;
+-
+-import androidx.annotation.Nullable;
+-
+-import java.util.ArrayList;
+-import java.util.HashMap;
+-import java.util.List;
+-import java.util.Map;
+-
+-/**
+- * A preview of the all-tabs view, drawn from the pictures already cached. It follows the finger
+- * while the address bar is pulled the second distance, scaling and fading in, and covers the
+- * switch to the real tab switcher so nothing jumps. It takes no touches.
+- */
+-final class AdaptiveGridView extends View {
+-    private static final int COLUMNS = 2;
+-    private static final int MAX_ROWS = 4;
+-
+-    private final List<AdaptiveCarouselView.Card> mCards = new ArrayList<>();
+-    private final Map<Integer, Bitmap> mPictures = new HashMap<>();
+-    private final Paint mFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+-    private final Paint mText = new Paint(Paint.ANTI_ALIAS_FLAG);
+-    private final Paint mStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+-    private final Paint mBitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+-    private final RectF mRect = new RectF();
+-    private final RectF mDst = new RectF();
+-    private final Rect mSrc = new Rect();
+-    private final Path mClip = new Path();
+-    private final float mDp;
+-    private final boolean mNight;
+-    private float mProgress;
+-    private boolean mBarOnTop;
+-    private float mAnchorY;
+-    private int mCurrent;
+-    private int mFirst;
+-
+-    AdaptiveGridView(Context context) {
+-        super(context);
+-        mDp = context.getResources().getDisplayMetrics().density;
+-        mNight =
+-                (context.getResources().getConfiguration().uiMode
+-                                & Configuration.UI_MODE_NIGHT_MASK)
+-                        == Configuration.UI_MODE_NIGHT_YES;
+-        mText.setTextSize(13f * mDp);
+-        mText.setFakeBoldText(true);
+-        mText.setColor(mNight ? 0xFFEDEDF0 : 0xFF1B1B1F);
+-        mStroke.setStyle(Paint.Style.STROKE);
+-        mStroke.setStrokeWidth(2.5f * mDp);
+-        mStroke.setColor(0xFF3F5AA8);
+-        setVisibility(GONE);
+-        setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+-    }
+-
+-    /** The grid fills the screen on the page side of {@code anchorY}, the bar's edge. */
+-    void setAnchor(float anchorY, boolean barOnTop) {
+-        mAnchorY = anchorY;
+-        mBarOnTop = barOnTop;
+-        invalidate();
+-    }
+-
+-    void setCards(List<AdaptiveCarouselView.Card> cards, int current) {
+-        mCards.clear();
+-        mCards.addAll(cards);
+-        mCurrent = current;
+-        // Start the window on the row that holds the current tab.
+-        int rows = MAX_ROWS;
+-        int perPage = rows * COLUMNS;
+-        mFirst = Math.max(0, (current / COLUMNS) * COLUMNS - COLUMNS);
+-        if (mFirst + perPage > cards.size()) mFirst = Math.max(0, ((cards.size() - 1) / COLUMNS) * COLUMNS - (rows - 1) * COLUMNS);
+-        invalidate();
+-    }
+-
+-    /** The ids of the tabs the grid will draw, so their pictures can be asked for. */
+-    List<Integer> visibleTabIds() {
+-        List<Integer> ids = new ArrayList<>();
+-        for (int i = mFirst; i < Math.min(mCards.size(), mFirst + MAX_ROWS * COLUMNS); i++) {
+-            ids.add(mCards.get(i).mTabId);
+-        }
+-        return ids;
+-    }
+-
+-    float cardWidth() {
+-        return (getWidth() - 3 * 12f * mDp) / COLUMNS;
+-    }
+-
+-    float cardHeight() {
+-        return cardWidth() * 1.25f;
+-    }
+-
+-    void setPicture(int tabId, @Nullable Bitmap bitmap) {
+-        if (bitmap == null) return;
+-        mPictures.put(tabId, bitmap);
+-        invalidate();
+-    }
+-
+-    boolean hasPicture(int tabId) {
+-        return mPictures.containsKey(tabId);
+-    }
+-
+-    void clearPictures() {
+-        mPictures.clear();
+-    }
+-
+-    void setProgress(float progress) {
+-        mProgress = progress;
+-        setVisibility(progress > 0f ? VISIBLE : GONE);
+-        invalidate();
+-    }
+-
+-    float getProgress() {
+-        return mProgress;
+-    }
+-
+-    /** The grid takes no touches; the gesture that drives it belongs to the address bar. */
+-    @Override
+-    public boolean onTouchEvent(MotionEvent event) {
+-        return false;
+-    }
+-
+-    @Override
+-    protected void onDraw(Canvas canvas) {
+-        if (mProgress <= 0f || mCards.isEmpty()) return;
+-        float top = mBarOnTop ? mAnchorY : 0f;
+-        float bottom = mBarOnTop ? getHeight() : mAnchorY;
+-        int a = Math.round(255 * Math.min(1f, mProgress));
+-        mFill.setColor(mNight ? 0xFF121316 : 0xFFF2F3F8);
+-        mFill.setAlpha(a);
+-        canvas.drawRect(0, top, getWidth(), bottom, mFill);
+-
+-        float scale = 0.86f + 0.14f * mProgress;
+-        canvas.save();
+-        canvas.scale(scale, scale, getWidth() / 2f, (top + bottom) / 2f);
+-        float gap = 12f * mDp;
+-        float w = cardWidth();
+-        float h = cardHeight();
+-        float y0 = top + (mBarOnTop ? 24f : 40f) * mDp;
+-        int count = Math.min(mCards.size() - mFirst, MAX_ROWS * COLUMNS);
+-        for (int n = 0; n < count; n++) {
+-            int row = n / COLUMNS;
+-            int col = n % COLUMNS;
+-            float left = gap + col * (w + gap);
+-            float t = y0 + row * (h + gap);
+-            if (t + h > bottom) break;
+-            drawCard(canvas, mCards.get(mFirst + n), left, t, w, h, mFirst + n == mCurrent, a);
+-        }
+-        canvas.restore();
+-        // New tab: a quiet rounded square in the bar's colours, bottom right, just above the bar.
+-        float side = 52f * mDp;
+-        float right = getWidth() - 16f * mDp;
+-        float plusBottom = bottom - 16f * mDp;
+-        mRect.set(right - side, plusBottom - side, right, plusBottom);
+-        mFill.setColor(mNight ? 0xFF2A2B30 : 0xFFE4E6F0);
+-        mFill.setAlpha(a);
+-        canvas.drawRoundRect(mRect, 16f * mDp, 16f * mDp, mFill);
+-        mStroke.setAlpha(a);
+-        mStroke.setColor(mNight ? 0xFFEDEDF0 : 0xFF1B1B1F);
+-        float cx = mRect.centerX();
+-        float cy = mRect.centerY();
+-        float arm = 9f * mDp;
+-        canvas.drawLine(cx - arm, cy, cx + arm, cy, mStroke);
+-        canvas.drawLine(cx, cy - arm, cx, cy + arm, mStroke);
+-        mStroke.setColor(0xFF3F5AA8);
+-    }
+-
+-    private void drawCard(
+-            Canvas canvas,
+-            AdaptiveCarouselView.Card card,
+-            float left,
+-            float top,
+-            float w,
+-            float h,
+-            boolean current,
+-            int a) {
+-        mRect.set(left, top, left + w, top + h);
+-        float radius = 18f * mDp;
+-        mFill.setColor(mNight ? 0xFF2A2B30 : 0xFFFFFFFF);
+-        mFill.setAlpha(a);
+-        canvas.drawRoundRect(mRect, radius, radius, mFill);
+-        float header = 38f * mDp;
+-        canvas.save();
+-        mClip.reset();
+-        mClip.addRoundRect(mRect, radius, radius, Path.Direction.CW);
+-        canvas.clipPath(mClip);
+-        mDst.set(mRect.left + 6f * mDp, mRect.top + header, mRect.right - 6f * mDp, mRect.bottom - 6f * mDp);
+-        Bitmap picture = mPictures.get(card.mTabId);
+-        if (picture != null && !picture.isRecycled()) {
+-            float aspect = mDst.width() / mDst.height();
+-            int srcH = Math.min(picture.getHeight(), Math.round(picture.getWidth() / aspect));
+-            int srcW = Math.min(picture.getWidth(), Math.round(srcH * aspect));
+-            mSrc.set(0, 0, srcW, srcH);
+-            mBitmapPaint.setAlpha(a);
+-            canvas.drawBitmap(picture, mSrc, mDst, mBitmapPaint);
+-        } else {
+-            mFill.setColor(mNight ? 0xFF1F2024 : 0xFFEDEEF3);
+-            mFill.setAlpha(a);
+-            canvas.drawRect(mDst, mFill);
+-            // No picture yet: the site's icon in the middle, as the carousel does.
+-            if (card.mFavicon != null && !card.mFavicon.isRecycled()) {
+-                float s = 44f * mDp;
+-                RectF icon =
+-                        new RectF(
+-                                mDst.centerX() - s / 2f,
+-                                mDst.centerY() - s / 2f,
+-                                mDst.centerX() + s / 2f,
+-                                mDst.centerY() + s / 2f);
+-                mBitmapPaint.setAlpha(a);
+-                canvas.drawBitmap(card.mFavicon, null, icon, mBitmapPaint);
+-            }
+-        }
+-        canvas.restore();
+-        float icon = 16f * mDp;
+-        float pad = 10f * mDp;
+-        float textLeft = mRect.left + pad;
+-        if (card.mFavicon != null && !card.mFavicon.isRecycled()) {
+-            mDst.set(textLeft, mRect.top + (header - icon) / 2f, textLeft + icon, mRect.top + (header + icon) / 2f);
+-            mBitmapPaint.setAlpha(a);
+-            canvas.drawBitmap(card.mFavicon, null, mDst, mBitmapPaint);
+-            textLeft += icon + 8f * mDp;
+-        }
+-        mText.setAlpha(a);
+-        float room = mRect.right - pad - textLeft;
+-        String title = card.mTitle;
+-        int fit = mText.breakText(title, true, room, null);
+-        String shown = fit < title.length() && fit > 1 ? title.substring(0, fit - 1) + "…" : title.substring(0, fit);
+-        Paint.FontMetrics fm = mText.getFontMetrics();
+-        canvas.drawText(shown, textLeft, mRect.top + header / 2f - (fm.ascent + fm.descent) / 2f, mText);
+-        if (current) {
+-            mStroke.setAlpha(a);
+-            canvas.drawRoundRect(mRect, radius, radius, mStroke);
+-        }
+-    }
+-}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+index c5720f64fbc..c52631ebcec 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+@@ -3329,6 +3329,11 @@ public class ToolbarManager
+                         selector,
+                         mTabContentManager,
+                         openSwitcher,
++                        () -> {
++                            if (mLayoutManager != null) {
++                                mLayoutManager.showLayout(LayoutType.BROWSING, false);
++                            }
++                        },
+                         () ->
+                                 mLayoutManager == null
+                                         ? null
+diff --git a/chrome/browser/hub/BUILD.gn b/chrome/browser/hub/BUILD.gn
+index 52d616fb23e..e22841f4c80 100644
+--- a/chrome/browser/hub/BUILD.gn
++++ b/chrome/browser/hub/BUILD.gn
+@@ -21,6 +21,7 @@ android_library("java") {
+   sources = [
+     "android/java/src/org/chromium/chrome/browser/hub/DefaultPaneOrderController.java",
+     "android/java/src/org/chromium/chrome/browser/hub/DirectionalScrollListener.java",
++    "android/java/src/org/chromium/chrome/browser/hub/BareHubDrive.java",
+     "android/java/src/org/chromium/chrome/browser/hub/HubAnimationConstants.java",
+     "android/java/src/org/chromium/chrome/browser/hub/HubColorMixer.java",
+     "android/java/src/org/chromium/chrome/browser/hub/HubColorMixerRegistrationHelper.java",
+diff --git a/chrome/browser/hub/android/java/src/org/chromium/chrome/browser/hub/BareHubDrive.java b/chrome/browser/hub/android/java/src/org/chromium/chrome/browser/hub/BareHubDrive.java
+new file mode 100644
+index 00000000000..01df91d172b
+--- /dev/null
++++ b/chrome/browser/hub/android/java/src/org/chromium/chrome/browser/hub/BareHubDrive.java
+@@ -0,0 +1,51 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.hub;
++
++import android.animation.AnimatorSet;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++
++/**
++ * Lets the Adaptive address bar run the tab switcher's own opening animation with the finger. The
++ * bar arms it just before it opens the switcher; the animation runner hands over the animation, held
++ * still at its first frame, instead of playing it.
++ */
++@NullMarked
++public final class BareHubDrive {
++    /** Receives the opening animation, paused at its start. */
++    public interface Client {
++        void onHubAnimation(AnimatorSet set);
++    }
++
++    private static @Nullable Client sClient;
++
++    private BareHubDrive() {}
++
++    public static void arm(Client client) {
++        sClient = client;
++    }
++
++    public static void disarm() {
++        sClient = null;
++    }
++
++    /**
++     * Called by the runner right after it started an opening animation. Returns true if the
++     * animation was taken, in which case it has been paused.
++     */
++    public static boolean claim(AnimatorSet set, @HubLayoutAnimationType int type) {
++        Client client = sClient;
++        if (client == null) return false;
++        if (type != HubLayoutAnimationType.SHRINK_TAB && type != HubLayoutAnimationType.FADE_IN) {
++            return false;
++        }
++        sClient = null;
++        set.pause();
++        client.onHubAnimation(set);
++        return true;
++    }
++}
+diff --git a/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubLayoutAnimationRunnerImpl.java b/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubLayoutAnimationRunnerImpl.java
+index 1bdabb1d913..6f630f780de 100644
+--- a/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubLayoutAnimationRunnerImpl.java
++++ b/chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubLayoutAnimationRunnerImpl.java
+@@ -188,6 +188,9 @@ public class HubLayoutAnimationRunnerImpl implements HubLayoutAnimationRunner {
+         mAnimationState = AnimationState.STARTED;
+         if (mWasForcedToFinish) {
+             animatorSet.end();
++        } else {
++            // Bare: the Adaptive bar may take the opening animation and run it with the finger.
++            BareHubDrive.claim(animatorSet, mAnimationType);
+         }
+     }
+ 
