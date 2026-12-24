@@ -1,0 +1,768 @@
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index a9ebfb36ac8..c4d7056d183 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -331,6 +331,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/bare/BareClearVeil.java",
+   "java/src/org/chromium/chrome/browser/bare/BareFrostBackdrop.java",
+   "java/src/org/chromium/chrome/browser/bare/BareAddressBarPreviewView.java",
++  "java/src/org/chromium/chrome/browser/bare/BareAddressBarSheet.java",
+   "java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java",
+   "java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachine.java",
+   "java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java",
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareAddressBarSheet.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareAddressBarSheet.java
+new file mode 100644
+index 00000000000..5b78c790384
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareAddressBarSheet.java
+@@ -0,0 +1,149 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.bare;
++
++import android.app.Activity;
++import android.graphics.Typeface;
++import android.util.Pair;
++import android.util.TypedValue;
++import android.view.Gravity;
++import android.view.View;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.TextView;
++
++import androidx.annotation.StringRes;
++
++import org.chromium.chrome.R;
++import org.chromium.chrome.browser.toolbar.BareMinimalLayoutToggle;
++import org.chromium.chrome.browser.toolbar.ToolbarPositionController.ToolbarPositionAndSource;
++import org.chromium.chrome.browser.toolbar.settings.AddressBarPreference;
++import org.chromium.components.browser_ui.widget.RiseSheet;
++
++import java.util.List;
++
++/**
++ * What holding the address bar opens, from behind the bar, in every layout: where the bar sits,
++ * which layout it has, and the actions the old hold menu offered. Settings holds the same choices.
++ */
++public final class BareAddressBarSheet {
++    private final Activity mActivity;
++    private final float mDp;
++    private final LinearLayout mList;
++
++    private BareAddressBarSheet(Activity activity) {
++        mActivity = activity;
++        mDp = activity.getResources().getDisplayMetrics().density;
++        mList = new LinearLayout(activity);
++        mList.setOrientation(LinearLayout.VERTICAL);
++        mList.setPadding(0, 0, 0, Math.round(8 * mDp));
++    }
++
++    /**
++     * @param actions the page actions to list under the choices, each a title and what it does.
++     */
++    public static void show(Activity activity, List<Pair<Integer, Runnable>> actions) {
++        if (RiseSheet.isOpen()) return;
++        new BareAddressBarSheet(activity).build(actions);
++    }
++
++    private void build(List<Pair<Integer, Runnable>> actions) {
++        heading(R.string.address_bar_settings);
++        boolean top = AddressBarPreference.isToolbarConfiguredToShowOnTop();
++        choice(R.string.address_bar_settings_top, top, () -> move(true));
++        choice(R.string.address_bar_settings_bottom, !top, () -> move(false));
++        if (BareMinimalLayoutToggle.isAvailable(mActivity)) {
++            heading(R.string.bare_address_bar_style_title);
++            String style = BareMinimalLayoutToggle.getStyle();
++            layout(R.string.bare_address_bar_style_full, BareMinimalLayoutToggle.STYLE_FULL, style);
++            layout(
++                    R.string.bare_address_bar_style_minimal,
++                    BareMinimalLayoutToggle.STYLE_MINIMAL,
++                    style);
++            layout(
++                    R.string.bare_address_bar_style_adaptive,
++                    BareMinimalLayoutToggle.STYLE_ADAPTIVE,
++                    style);
++        }
++        if (!actions.isEmpty()) {
++            View line = new View(mActivity);
++            line.setBackgroundColor(0x33888888);
++            LinearLayout.LayoutParams params =
++                    new LinearLayout.LayoutParams(
++                            LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, Math.round(mDp)));
++            params.setMargins(0, Math.round(8 * mDp), 0, Math.round(8 * mDp));
++            mList.addView(line, params);
++            for (Pair<Integer, Runnable> action : actions) {
++                choice(action.first, false, action.second);
++            }
++        }
++
++        ScrollView scroll = new ScrollView(mActivity);
++        scroll.addView(mList);
++        View root = mActivity.getWindow().getDecorView();
++        mList.measure(
++                View.MeasureSpec.makeMeasureSpec(root.getWidth(), View.MeasureSpec.EXACTLY),
++                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
++        // A short window gets a sheet that scrolls.
++        int height = Math.min(mList.getMeasuredHeight(), Math.round(root.getHeight() * 0.75f));
++        RiseSheet.show(root, scroll, scroll, null, height, height);
++    }
++
++    private void move(boolean top) {
++        AddressBarPreference.setToolbarPositionAndSource(
++                top
++                        ? ToolbarPositionAndSource.TOP_SETTINGS
++                        : ToolbarPositionAndSource.BOTTOM_SETTINGS);
++    }
++
++    private void layout(@StringRes int title, String style, String current) {
++        choice(
++                title,
++                style.equals(current),
++                () -> BareMinimalLayoutToggle.setStyle(mActivity, style));
++    }
++
++    private void heading(@StringRes int title) {
++        TextView heading = new TextView(mActivity);
++        heading.setText(title);
++        heading.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
++        heading.setTypeface(Typeface.DEFAULT_BOLD);
++        heading.setAccessibilityHeading(true);
++        int pad = Math.round(16 * mDp);
++        heading.setPadding(pad, pad, pad, Math.round(4 * mDp));
++        mList.addView(heading);
++    }
++
++    private void choice(int title, boolean ticked, Runnable onClick) {
++        LinearLayout row = new LinearLayout(mActivity);
++        row.setOrientation(LinearLayout.HORIZONTAL);
++        row.setGravity(Gravity.CENTER_VERTICAL);
++        int pad = Math.round(16 * mDp);
++        row.setPadding(pad, 0, pad, 0);
++        row.setMinimumHeight(Math.round(48 * mDp));
++        TypedValue ripple = new TypedValue();
++        mActivity.getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true);
++        row.setBackgroundResource(ripple.resourceId);
++        TextView text = new TextView(mActivity);
++        text.setText(title);
++        text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
++        row.addView(
++                text,
++                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
++        if (ticked) {
++            TextView tick = new TextView(mActivity);
++            tick.setText("✓");
++            tick.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
++            row.addView(tick);
++        }
++        row.setSelected(ticked);
++        row.setOnClickListener(
++                v -> {
++                    RiseSheet.closeActive();
++                    if (!ticked) onClick.run();
++                });
++        mList.addView(row);
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+index bbdf8f6452c..f5052a810f6 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+@@ -47,6 +47,7 @@ import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+ import org.chromium.chrome.browser.tabmodel.TabModelSelectorTabModelObserver;
+ import org.chromium.chrome.browser.tabmodel.TabModelUtils;
+ import org.chromium.chrome.browser.tasks.tab_management.TabProperties;
++import org.chromium.chrome.browser.toolbar.BareAdaptiveHostname;
+ import org.chromium.chrome.browser.toolbar.ToolbarPositionController;
+ import org.chromium.chrome.browser.toolbar.top.BareAdaptiveTouch;
+ import org.chromium.chrome.browser.toolbar.top.BareBarColor;
+@@ -55,6 +56,8 @@ import org.chromium.chrome.browser.toolbar.top.ToolbarPhone;
+ import org.chromium.chrome.browser.ui.actions.ActionHaptics;
+ import org.chromium.components.browser_ui.widget.gesture.SwipeGestureListener.ScrollDirection;
+ import org.chromium.components.browser_ui.widget.gesture.SwipeGestureListener.SwipeHandler;
++import org.chromium.components.security_state.ConnectionSecurityLevel;
++import org.chromium.components.security_state.SecurityStateModel;
+ import org.chromium.components.url_formatter.UrlFormatter;
+ import org.chromium.ui.modelutil.MVCListAdapter.ListItem;
+ import org.chromium.ui.modelutil.SimpleRecyclerViewAdapter;
+@@ -97,6 +100,9 @@ public final class AdaptiveBarController
+     private final @Nullable Runnable mShowSwitcherNow;
+     private final @Nullable Runnable mHideSwitcher;
+     private final @Nullable Runnable mKeepSwitcher;
++    private final @Nullable Runnable mOpenBarSheet;
++    private final Runnable mHoldRunnable = this::held;
++    private boolean mHeld;
+     private @Nullable View mHub;
+     private final @Nullable Supplier<SwipeHandler> mSwipeSupplier;
+     private final AdaptiveRailView mRail;
+@@ -129,6 +135,10 @@ public final class AdaptiveBarController
+     private boolean mTickOnSelect;
+     private int mSwipeDirection;
+     private float mDownRawX;
++    private float mDownRawY;
++    private long mDownTime;
++    // A touch that began on the site icon: the icon's until the finger moves.
++    private boolean mOnIcon;
+     private @Nullable SwipeHandler mSwipe;
+     private @Nullable MotionEvent mLastMove;
+     private boolean mDestroyed;
+@@ -182,7 +192,9 @@ public final class AdaptiveBarController
+             @Nullable Runnable showSwitcherNow,
+             @Nullable Runnable keepSwitcher,
+             @Nullable Runnable hideSwitcher,
+-            @Nullable Supplier<SwipeHandler> swipeSupplier) {
++            @Nullable Supplier<SwipeHandler> swipeSupplier,
++            @Nullable Runnable openBarSheet) {
++        mOpenBarSheet = openBarSheet;
+         mContext = context;
+         mContainer = container;
+         mSelector = selector;
+@@ -316,7 +328,9 @@ public final class AdaptiveBarController
+ 
+     @Override
+     public boolean onInterceptTouch(MotionEvent event) {
+-        if (event.getActionMasked() != MotionEvent.ACTION_DOWN) return false;
++        int action = event.getActionMasked();
++        if (action != MotionEvent.ACTION_DOWN) return mOnIcon && takeFromIcon(event);
++        mOnIcon = false;
+         if (mMachine.isGestureActive() || mStageActive) return false;
+         TabModel model = mSelector.getCurrentModel();
+         if (model == null || model.getCount() == 0) return false;
+@@ -334,12 +348,69 @@ public final class AdaptiveBarController
+                 || y > mTemp[1] + locationBar.getHeight()) {
+             return false;
+         }
++        if (isOnSiteIcon(x, y)) {
++            // A tap there opens page info, as in the other layouts, so the icon gets the touch.
++            mOnIcon = true;
++            mDownRawX = x;
++            mDownRawY = y;
++            mDownTime = event.getEventTime();
++            return false;
++        }
+         startTouch(x, y, event.getEventTime(), /* cardsUp= */ false);
++        startHold();
++        return true;
++    }
++
++    private boolean isOnSiteIcon(float x, float y) {
++        View icon = mContainer.findViewById(R.id.location_bar_status);
++        if (icon == null || !icon.isShown() || icon.getWidth() == 0) return false;
++        icon.getLocationOnScreen(mTemp);
++        return x >= mTemp[0]
++                && x <= mTemp[0] + icon.getWidth()
++                && y >= mTemp[1]
++                && y <= mTemp[1] + icon.getHeight();
++    }
++
++    /** A finger that started on the icon and moves away was swiping, not tapping it. */
++    private boolean takeFromIcon(MotionEvent event) {
++        if (event.getActionMasked() != MotionEvent.ACTION_MOVE) {
++            mOnIcon = false;
++            return false;
++        }
++        float slop = ViewConfiguration.get(mContext).getScaledTouchSlop();
++        if (Math.hypot(event.getRawX() - mDownRawX, event.getRawY() - mDownRawY) < slop) {
++            return false;
++        }
++        mOnIcon = false;
++        startTouch(mDownRawX, mDownRawY, mDownTime, /* cardsUp= */ false);
++        onTouch(event);
+         return true;
+     }
+ 
++    // Holding the address without moving opens the address bar choices.
++
++    private void startHold() {
++        mHeld = false;
++        mHandler.postDelayed(mHoldRunnable, ViewConfiguration.getLongPressTimeout());
++    }
++
++    private void stopHold() {
++        mHandler.removeCallbacks(mHoldRunnable);
++    }
++
++    private void held() {
++        if (!mMachine.isGestureActive() || mOpenBarSheet == null) return;
++        mMachine.onCancel();
++        // The rest of this touch is spent: the finger is still down when the sheet opens.
++        mHeld = true;
++        ActionHaptics.tick(mContainer);
++        mOpenBarSheet.run();
++    }
++
+     private void startTouch(float x, float y, long time, boolean cardsUp) {
+         mDownRawX = x;
++        mDownRawY = y;
++        mHeld = false;
+         updateStepLines();
+         mMachine.setBarOnTop(ToolbarPositionController.isToolbarSetToTop());
+         mMachine.setCarouselOpen(cardsUp);
+@@ -350,13 +421,25 @@ public final class AdaptiveBarController
+ 
+     @Override
+     public boolean isGestureActive() {
+-        return mMachine.isGestureActive();
++        return mMachine.isGestureActive() || mHeld;
+     }
+ 
+     @Override
+     public boolean onTouch(MotionEvent event) {
+         float x = event.getRawX();
+         float y = event.getRawY();
++        int what = event.getActionMasked();
++        if (mHeld) {
++            if (what == MotionEvent.ACTION_UP || what == MotionEvent.ACTION_CANCEL) mHeld = false;
++            return true;
++        }
++        // The touch that started the hold arrives here once more as a down.
++        if (what == MotionEvent.ACTION_DOWN) return true;
++        if (what != MotionEvent.ACTION_MOVE
++                || Math.hypot(x - mDownRawX, y - mDownRawY)
++                        >= ViewConfiguration.get(mContext).getScaledTouchSlop()) {
++            stopHold();
++        }
+         switch (event.getActionMasked()) {
+             case MotionEvent.ACTION_MOVE:
+                 if (mLastMove != null) mLastMove.recycle();
+@@ -527,6 +610,14 @@ public final class AdaptiveBarController
+ 
+     private static AdaptiveRailView.Chip chipFor(@Nullable Tab tab) {
+         String host = hostOf(tab);
++        // The short name only where the connection is known to be good, as in the resting pill.
++        if (tab != null
++                && !host.isEmpty()
++                && tab.getWebContents() != null
++                && SecurityStateModel.getSecurityLevelForWebContents(tab.getWebContents())
++                        == ConnectionSecurityLevel.SECURE) {
++            host = BareAdaptiveHostname.siteName(tab.getUrl(), host);
++        }
+         String title = tab == null || tab.getTitle() == null ? "" : tab.getTitle();
+         Bitmap favicon = tab == null ? null : TabFavicon.getBitmap(tab);
+         return new AdaptiveRailView.Chip(host.isEmpty() ? title : host, favicon);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java
+index 123555d7b5d..2db15776daf 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRowController.java
+@@ -41,9 +41,9 @@ import java.util.function.IntConsumer;
+ import java.util.function.Supplier;
+ 
+ /**
+- * The shortcut slots of the one-row Adaptive bar: two before the address and one after it, with the
+- * menu at the end. Each slot holds one of nine shortcuts, chosen by holding it. The menu can sit
+- * on either end, and the slots mirror with it.
++ * The shortcut slots of the one-row Adaptive bar: three before the address and two after it, with
++ * the menu at the end. Each slot holds one of nine shortcuts, chosen by holding it. The menu can
++ * sit on either end, and the slots mirror with it. A window too narrow for all five keeps three.
+  *
+  * <p>uBlock Origin and the extensions button are the browser's own views. They are moved into a
+  * slot when it holds them and keep working as they did.
+@@ -58,7 +58,11 @@ public final class AdaptiveRowController {
+     public static final int BOOKMARKS = 6;
+     public static final int RELOAD = 7;
+     public static final int DOWNLOADS = 8;
+-    private static final int[] DEFAULTS = {VERTICAL_TABS, UBO, EXTENSIONS};
++    // Slots 0 to 2 are the first three there were; 3 and 4 are the two a narrow window drops.
++    private static final int[] DEFAULTS = {VERTICAL_TABS, UBO, EXTENSIONS, RELOAD, SHARE};
++    private static final int SLOTS = 5;
++    /** What a saved choice of three gets in the two new slots, first unused first. */
++    private static final int[] ADDED = {RELOAD, SHARE, BOOKMARKS};
+     /** The order of the choices in the sheet. */
+     private static final int[] ORDER = {
+         VERTICAL_TABS, EXTENSIONS, NEW_TAB, UBO, TAB_SWITCHER, SHARE, BOOKMARKS, RELOAD, DOWNLOADS
+@@ -75,7 +79,7 @@ public final class AdaptiveRowController {
+     private final Supplier<Tab> mTab;
+     private final Runnable mOpenSwitcher;
+     private final IntConsumer mMenuAction;
+-    private final SlotHost[] mHosts = new SlotHost[3];
++    private final SlotHost[] mHosts = new SlotHost[SLOTS];
+     private final int mSlotPx;
+     private final float mDp;
+ 
+@@ -102,7 +106,7 @@ public final class AdaptiveRowController {
+         mMenuAction = menuAction;
+         mDp = activity.getResources().getDisplayMetrics().density;
+         mSlotPx = activity.getResources().getDimensionPixelSize(R.dimen.bare_extension_button_width);
+-        for (int i = 0; i < 3; i++) {
++        for (int i = 0; i < SLOTS; i++) {
+             final int slot = i;
+             mHosts[i] = new SlotHost(activity, () -> showShortcutSheet(slot));
+             toolbar.addView(mHosts[i], new FrameLayout.LayoutParams(mSlotPx, mSlotPx));
+@@ -137,40 +141,55 @@ public final class AdaptiveRowController {
+ 
+     // The choices
+ 
+-    /** What slot 0, 1 or 2 holds. */
++    /** What a slot holds. */
+     static int choiceOf(int slot) {
++        return choices()[slot];
++    }
++
++    private static int[] choices() {
+         String stored =
+                 ChromeSharedPreferences.getInstance()
+                         .readString(ChromePreferenceKeys.BARE_ADAPTIVE_SLOTS, "");
+         String[] parts = stored.split(",");
+-        if (parts.length == 3) {
++        int[] now = DEFAULTS.clone();
++        if (parts.length != 3 && parts.length != SLOTS) return now;
++        for (int i = 0; i < parts.length; i++) {
+             try {
+-                int value = Integer.parseInt(parts[slot].trim());
+-                if (value >= 0 && value <= DOWNLOADS) return value;
++                int value = Integer.parseInt(parts[i].trim());
++                if (value >= 0 && value <= DOWNLOADS) now[i] = value;
+             } catch (NumberFormatException e) {
+-                // Falls through to the default.
++                // Keeps the default.
++            }
++        }
++        if (parts.length == 3) {
++            // Someone's three stay; the new slots take what they do not use.
++            int next = 3;
++            for (int choice : ADDED) {
++                if (next < SLOTS && choice != now[0] && choice != now[1] && choice != now[2]) {
++                    now[next++] = choice;
++                }
+             }
+         }
+-        return DEFAULTS[slot];
++        return now;
+     }
+ 
+     private void choose(int slot, int choice) {
+-        int[] now = {choiceOf(0), choiceOf(1), choiceOf(2)};
++        int[] now = choices();
+         // A shortcut lives in one slot only: choosing one that is in another slot swaps them.
+-        for (int i = 0; i < 3; i++) {
++        for (int i = 0; i < SLOTS; i++) {
+             if (i != slot && now[i] == choice) now[i] = now[slot];
+         }
+         now[slot] = choice;
++        StringBuilder stored = new StringBuilder();
++        for (int i = 0; i < SLOTS; i++) stored.append(i == 0 ? "" : ",").append(now[i]);
+         ChromeSharedPreferences.getInstance()
+-                .writeString(
+-                        ChromePreferenceKeys.BARE_ADAPTIVE_SLOTS,
+-                        now[0] + "," + now[1] + "," + now[2]);
++                .writeString(ChromePreferenceKeys.BARE_ADAPTIVE_SLOTS, stored.toString());
+         bind();
+     }
+ 
+     private void bind() {
+         for (SlotHost host : mHosts) host.removeAllViews();
+-        for (int slot = 0; slot < 3; slot++) {
++        for (int slot = 0; slot < SLOTS; slot++) {
+             int choice = choiceOf(slot);
+             SlotHost host = mHosts[slot];
+             if (choice == UBO && mUbo != null) {
+@@ -299,15 +318,19 @@ public final class AdaptiveRowController {
+ 
+     // Placement
+ 
+-    /** Lays the three slots out on the two sides of the address, mirrored when the menu is left. */
++    /** Lays the slots out on the two sides of the address, mirrored when the menu is left. */
+     void place() {
+         boolean menuLeft = BottomBarConfigUtils.isMenuOnLeft();
+         int menuWidth = mMenu != null && mMenu.getWidth() > 0 ? mMenu.getWidth() : mSlotPx;
+         int edge = Math.round(4 * mDp);
+-        // Slots 0 and 1 are on the side away from the menu, slot 2 is beside the menu.
+-        setPlace(mHosts[0], menuLeft ? Gravity.END : Gravity.START, edge);
+-        setPlace(mHosts[1], menuLeft ? Gravity.END : Gravity.START, edge + mSlotPx);
+-        setPlace(mHosts[2], menuLeft ? Gravity.START : Gravity.END, menuWidth);
++        // Slots 0, 1 and 3 are on the side away from the menu; 2 and 4 are beside the menu.
++        int away = menuLeft ? Gravity.END : Gravity.START;
++        int beside = menuLeft ? Gravity.START : Gravity.END;
++        setPlace(mHosts[0], away, edge);
++        setPlace(mHosts[1], away, edge + mSlotPx);
++        setPlace(mHosts[3], away, edge + 2 * mSlotPx);
++        setPlace(mHosts[2], beside, menuWidth);
++        setPlace(mHosts[4], beside, menuWidth + mSlotPx);
+         mToolbar.applyBareMenuSide();
+     }
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+index a4eb578422c..dee98fc34e9 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+@@ -67,6 +67,7 @@ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+ import org.chromium.cc.input.BrowserControlsState;
+ import org.chromium.chrome.R;
++import org.chromium.chrome.browser.bare.BareAddressBarSheet;
+ import org.chromium.chrome.browser.bare.adaptive.AdaptiveBarController;
+ import org.chromium.chrome.browser.bare.adaptive.AdaptiveRowController;
+ import org.chromium.chrome.browser.ActivityTabProvider;
+@@ -1265,6 +1266,10 @@ public class ToolbarManager
+                         this::onSendTabToSelfClicked);
+         // Bare: "Scroll to top" in the address bar's long-press menu.
+         mToolbarLongPressMenuHandler.setScrollToTop(this::scrollActiveTabToTop);
++        if (!mIsCustomTab) {
++            mToolbarLongPressMenuHandler.setBareSheet(
++                    actions -> BareAddressBarSheet.show(mActivity, actions));
++        }
+         // Bare: a thumb on the page's right edge that can be held and dragged to scroll.
+         installBareScrollThumb();
+         OnLongClickListener onLongClickListener =
+@@ -3352,7 +3357,8 @@ public class ToolbarManager
+                         () ->
+                                 mLayoutManager == null
+                                         ? null
+-                                        : mLayoutManager.getToolbarSwipeHandler());
++                                        : mLayoutManager.getToolbarSwipeHandler(),
++                        mToolbarLongPressMenuHandler::showBareSheet);
+         mControlContainer.setBareAdaptiveTouch(mAdaptiveBar);
+         ViewGroup toolbarView = mControlContainer.findViewById(R.id.toolbar);
+         if (mExtensionsToolbarCoordinator != null
+diff --git a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java
+index 1157bc79e2c..1c16088a1d0 100644
+--- a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java
++++ b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java
+@@ -565,9 +565,19 @@ public class UrlBar extends AutocompleteEditText {
+                 mDesiredCursorVisible && hasWindowFocus() && isFocused() && isSelected());
+     }
+ 
++    // Bare: set while the Adaptive bar shows a site's name in place of its address.
++    private static boolean sBareShortNames;
++
++    /** Bare: whether the resting bar shows short names, which fade at the end when cut. */
++    public static void setBareShortNames(boolean shortNames) {
++        sBareShortNames = shortNames;
++    }
++
+     @Override
+     protected float getRightFadingEdgeStrength() {
+-        return 0.0f;
++        if (!sBareShortNames || isFocused() || getLayout() == null) return 0.0f;
++        float room = getWidth() - getCompoundPaddingLeft() - getCompoundPaddingRight();
++        return getLayout().getLineWidth(0) - getScrollX() > room ? 1.0f : 0.0f;
+     }
+ 
+     @Override
+@@ -599,7 +609,8 @@ public class UrlBar extends AutocompleteEditText {
+     // Bare: bounds ellipsis follows the setting alone, so a name that does not fit ends in an
+     // ellipsis whichever toolbar is shown.
+     private boolean shouldApplyBoundsEllipsis() {
+-        return mBoundsEllipsisEnabled;
++        // Bare: a short name fades instead.
++        return mBoundsEllipsisEnabled && !sBareShortNames;
+     }
+ 
+     /** Sets whether this {@link UrlBar} should allow multiline input. */
+@@ -1126,6 +1137,10 @@ public class UrlBar extends AutocompleteEditText {
+     @Override
+     public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
+         super.onInitializeAccessibilityNodeInfo(info);
++        // Bare: what is read out is the whole address, not the name the pill shows.
++        if (sBareShortNames && !isFocused() && !TextUtils.isEmpty(mTextForAutofillServices)) {
++            info.setText(mTextForAutofillServices);
++        }
+         if (!TextUtils.isEmpty(mAccessibilityWarning)) {
+             CharSequence text = info.getText();
+             if (text != null) {
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareAdaptiveHostname.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareAdaptiveHostname.java
+index 641250891f2..c6820e30ab3 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareAdaptiveHostname.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareAdaptiveHostname.java
+@@ -5,10 +5,13 @@
+ package org.chromium.chrome.browser.toolbar;
+ 
+ import org.chromium.build.annotations.NullMarked;
++import org.chromium.chrome.browser.omnibox.UrlBar;
+ import org.chromium.chrome.browser.omnibox.UrlBarData;
+ import org.chromium.chrome.browser.ui.bottombar.BottomBarConfigUtils;
+ import org.chromium.url.GURL;
+ import org.chromium.components.embedder_support.util.UrlConstants;
++import org.chromium.components.embedder_support.util.UrlUtilities;
++import org.chromium.components.security_state.ConnectionSecurityLevel;
+ 
+ /**
+  * The Adaptive address bar shows only the host of a web page, such as apple.com for
+@@ -19,9 +22,15 @@ import org.chromium.components.embedder_support.util.UrlConstants;
+ public final class BareAdaptiveHostname {
+     private BareAdaptiveHostname() {}
+ 
+-    /** The data the bar should show: the host only on the Adaptive bar, else unchanged. */
+-    public static UrlBarData apply(UrlBarData data) {
+-        if (!BottomBarConfigUtils.isAdaptiveLayout()) return data;
++    /**
++     * The data the bar should show: on the Adaptive bar the site's name alone where the connection
++     * is secure, the host where it is not, and otherwise unchanged.
++     */
++    public static UrlBarData apply(UrlBarData data, int securityLevel) {
++        boolean adaptive = BottomBarConfigUtils.isAdaptiveLayout();
++        // The bar's text fades when it is cut, and is read out in full.
++        UrlBar.setBareShortNames(adaptive);
++        if (!adaptive) return data;
+         GURL url = data.url;
+         if (url == null || GURL.isEmptyOrInvalid(url)) return data;
+         String scheme = url.getScheme();
+@@ -30,10 +39,37 @@ public final class BareAdaptiveHostname {
+         }
+         String host = hostOf(data.displayText.toString(), data.originEndIndex);
+         if (host.isEmpty()) return data;
++        if (securityLevel == ConnectionSecurityLevel.SECURE) host = siteName(url, host);
+         return UrlBarData.create(
+                 url, host, 0, host.length(), data.getEditingOrDisplayText().toString());
+     }
+ 
++    /**
++     * The name of the site without its suffix, "youtube" for m.youtube.com, or {@code host} as it
++     * is wherever shortening it could mislead: anything not https, an explicit port, an address,
++     * a one-word host, a suffix that hands names to the public (user.github.io) and a name the bar
++     * shows as punycode. Only the pill shows this.
++     */
++    public static String siteName(GURL url, String host) {
++        if (!UrlConstants.HTTPS_SCHEME.equals(url.getScheme()) || !url.getPort().isEmpty()) {
++            return host;
++        }
++        String spec = url.getSpec();
++        String domain = UrlUtilities.getDomainAndRegistry(spec, /* includePrivateRegistries= */ true);
++        String registered =
++                UrlUtilities.getDomainAndRegistry(spec, /* includePrivateRegistries= */ false);
++        if (domain == null || domain.isEmpty() || !domain.equals(registered)) return host;
++        String[] shown = host.split("\\.");
++        String full = url.getHost();
++        if (full.startsWith("www.")) full = full.substring(4);
++        if (full.split("\\.").length != shown.length) return host;
++        for (String label : shown) {
++            if (label.startsWith("xn--")) return host;
++        }
++        int name = shown.length - domain.split("\\.").length;
++        return name < 0 || shown[name].isEmpty() ? host : shown[name];
++    }
++
+     /**
+      * The host out of the text the bar would have shown: the part up to the end of the origin,
+      * without a scheme, a leading www. or a path. Taken from that text and not from the URL so that
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/LocationBarModel.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/LocationBarModel.java
+index 8f98bdd6739..a911ab64ce3 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/LocationBarModel.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/LocationBarModel.java
+@@ -473,7 +473,7 @@ public class LocationBarModel implements ToolbarDataProvider, LocationBarDataPro
+ 
+     @Override
+     public UrlBarData getUrlBarData() {
+-        return BareAdaptiveHostname.apply(getStockUrlBarData());
++        return BareAdaptiveHostname.apply(getStockUrlBarData(), getSecurityLevel());
+     }
+ 
+     private UrlBarData getStockUrlBarData() {
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/ToolbarLongPressMenuHandler.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/ToolbarLongPressMenuHandler.java
+index d57bbab9147..aa7254e9441 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/ToolbarLongPressMenuHandler.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/ToolbarLongPressMenuHandler.java
+@@ -12,6 +12,7 @@ import android.content.res.Configuration;
+ import android.graphics.Color;
+ import android.graphics.Rect;
+ import android.graphics.drawable.ColorDrawable;
++import android.util.Pair;
+ import android.view.Gravity;
+ import android.view.View;
+ import android.view.View.OnLongClickListener;
+@@ -51,6 +52,8 @@ import org.chromium.url.GURL;
+ 
+ import java.lang.annotation.Retention;
+ import java.lang.annotation.RetentionPolicy;
++import java.util.ArrayList;
++import java.util.List;
+ import java.util.function.BooleanSupplier;
+ import java.util.function.Predicate;
+ import java.util.function.Supplier;
+@@ -202,7 +205,45 @@ public class ToolbarLongPressMenuHandler implements ConfigurationChangedObserver
+         mScrollToTop = scrollToTop;
+     }
+ 
++    /** Bare: shows the address bar sheet in place of the popup menu. */
++    public interface BareSheet {
++        void show(List<Pair<Integer, Runnable>> actions);
++    }
++
++    private @Nullable BareSheet mBareSheet;
++
++    public void setBareSheet(BareSheet sheet) {
++        mBareSheet = sheet;
++    }
++
++    /** Bare: opens the sheet for a hold the Adaptive bar saw itself. */
++    public void showBareSheet() {
++        if (mBareSheet == null || mSuppressLongPressSupplier.getAsBoolean()) return;
++        mBareSheet.show(bareActions());
++    }
++
++    // The entries of the menu that are actions; where the bar sits and its layout are the
++    // sheet's own choices.
++    private List<Pair<Integer, Runnable>> bareActions() {
++        List<Pair<Integer, Runnable>> actions = new ArrayList<>();
++        ModelList items = buildMenuItems(AddressBarPreference.isToolbarConfiguredToShowOnTop());
++        for (int i = 0; i < items.size(); i++) {
++            int id = items.get(i).model.get(ListMenuItemProperties.MENU_ITEM_ID);
++            int title = items.get(i).model.get(ListMenuItemProperties.TITLE_ID);
++            if (id == MenuItemType.MOVE_ADDRESS_BAR_TO
++                    || id == MenuItemType.TOGGLE_MINIMAL_LAYOUT) {
++                continue;
++            }
++            actions.add(new Pair<>(title, () -> handleMenuClick(id)));
++        }
++        return actions;
++    }
++
+     private void displayMenu(View view) {
++        if (mBareSheet != null) {
++            mBareSheet.show(bareActions());
++            return;
++        }
+         boolean onTop = AddressBarPreference.isToolbarConfiguredToShowOnTop();
+ 
+         BasicListMenu listMenu =
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+index ea89313273d..0fe2807d17f 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+@@ -833,6 +833,7 @@ public class ToolbarPhone extends ToolbarLayout
+             super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+             return;
+         }
++        mBareWidth = MeasureSpec.getSize(widthMeasureSpec);
+         enforceAdaptiveRow();
+         if (!mDisableLocationBarRelayout) {
+             super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+@@ -1194,9 +1195,23 @@ public class ToolbarPhone extends ToolbarLayout
+     private int adaptiveSideReserve() {
+         int slot = getResources().getDimensionPixelSize(R.dimen.bare_extension_button_width);
+         int menu = Math.max(slot, mToolbarButtonsContainer.getMeasuredWidth());
+-        // Two shortcut slots on one side; a slot and the menu on the other. Both sides reserve
++        // Three shortcut slots on one side; two and the menu on the other. Both sides reserve
+         // the larger so the address stays centered.
+-        return 2 * slot + mToolbarSidePaddingForNtp + Math.max(0, menu - slot);
++        int slots = bareFiveSlotsFit() ? 3 : 2;
++        return slots * slot + mToolbarSidePaddingForNtp + Math.max(0, menu - slot);
++    }
++
++    private int mBareWidth;
++
++    /** Bare: whether five slots still leave the site's name about 70dp. */
++    private boolean bareFiveSlotsFit() {
++        if (mBareWidth == 0) return true;
++        float dp = getResources().getDisplayMetrics().density;
++        int slot = getResources().getDimensionPixelSize(R.dimen.bare_extension_button_width);
++        int menu = Math.max(slot, mToolbarButtonsContainer.getMeasuredWidth());
++        int side = 3 * slot + mToolbarSidePaddingForNtp + Math.max(0, menu - slot);
++        // The site icon and the text's padding take about 48dp of the pill.
++        return mBareWidth - 2 * side - 48 * dp >= 70 * dp;
+     }
+ 
+     private View[] mBareRowViews = new View[0];
+@@ -1228,6 +1243,11 @@ public class ToolbarPhone extends ToolbarLayout
+     /** Bare: what the Adaptive row does not show, kept hidden whatever stock decides. */
+     private void enforceAdaptiveRow() {
+         if (!BottomBarConfigUtils.isAdaptiveLayout() || mToolbarButtonsContainer == null) return;
++        boolean five = bareFiveSlotsFit();
++        for (int i = 3; i < mBareRowViews.length; i++) {
++            int wanted = five ? View.VISIBLE : View.GONE;
++            if (mBareRowViews[i].getVisibility() != wanted) mBareRowViews[i].setVisibility(wanted);
++        }
+         bareHide(mHomeButton);
+         bareHide(mToolbarBackButton);
+         bareHide(mToolbarButtonsContainer.findViewById(R.id.tab_switcher_button));
