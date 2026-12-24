@@ -1,0 +1,475 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/contextualsearch/ContextualSearchPolicy.java b/chrome/android/java/src/org/chromium/chrome/browser/contextualsearch/ContextualSearchPolicy.java
+index 2e455a2dd65..3e9cdd414cb 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/contextualsearch/ContextualSearchPolicy.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/contextualsearch/ContextualSearchPolicy.java
+@@ -23,6 +23,7 @@ import org.chromium.chrome.browser.compositor.overlay_panel.contextualsearch.Con
+ import org.chromium.chrome.browser.contextualsearch.ContextualSearchInternalStateController.InternalState;
+ import org.chromium.chrome.browser.contextualsearch.ContextualSearchSelectionController.SelectionType;
+ import org.chromium.chrome.browser.contextualsearch.ContextualSearchUma.ContextualSearchPreference;
++import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
+ import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+ import org.chromium.chrome.browser.preferences.Pref;
+ import org.chromium.chrome.browser.prefetch.settings.PreloadPagesSettingsBridge;
+@@ -114,7 +115,13 @@ class ContextualSearchPolicy {
+      * @return Whether a Tap gesture is currently supported as a trigger for the feature.
+      */
+     boolean isTapSupported() {
+-        return isContextualSearchFullyEnabled() ? true : (getPromoTapsRemaining() != 0);
++        return isBareTouchToSearchOn();
++    }
++
++    /** Bare's own switch, Settings > Browsing > Search engine. Off unless the user turns it on. */
++    static boolean isBareTouchToSearchOn() {
++        return ChromeSharedPreferences.getInstance()
++                .readBoolean(ChromePreferenceKeys.BARE_TOUCH_TO_SEARCH, false);
+     }
+ 
+     /**
+@@ -244,11 +251,6 @@ class ContextualSearchPolicy {
+     boolean doSendBasePageUrl() {
+         if (!isContextualSearchFullyEnabled()) return false;
+ 
+-        // Ensure that the default search provider is Google.
+-        if (!TemplateUrlServiceFactory.getForProfile(mProfile).isDefaultSearchEngineGoogle()) {
+-            return false;
+-        }
+-
+         // Only allow HTTP or HTTPS URLs.
+         GURL url = mNetworkCommunicator.getBasePageUrl();
+ 
+@@ -308,12 +310,8 @@ class ContextualSearchPolicy {
+      * @return Whether the Contextual Search feature was disabled by the user explicitly.
+      */
+     static boolean isContextualSearchDisabled(Profile profile) {
+-        // Bare: Touch to Search is always off. It sends selected text to Google.
+-        if (true) return true;
+-        if (OmniboxCapabilities.isDesktopPlatform()) return true;
+-        return UserPrefs.get(profile)
+-                .getString(Pref.CONTEXTUAL_SEARCH_ENABLED)
+-                .equals(CONTEXTUAL_SEARCH_DISABLED);
++        // Bare: only Bare's own switch counts. Chromium's opt-in preference is not used.
++        return !isBareTouchToSearchOn() || OmniboxCapabilities.isDesktopPlatform();
+     }
+ 
+     /**
+@@ -518,8 +516,8 @@ class ContextualSearchPolicy {
+     boolean isUserUndecided() {
+         if (mDidOverrideFullyEnabledForTesting) return !mFullyEnabledForTesting;
+ 
+-        return isContextualSearchUninitialized(mProfile)
+-                && isContextualSearchOptInUninitialized(mProfile);
++        // Bare: there is no opt-in to ask about, so there is never a promo.
++        return false;
+     }
+ 
+     /**
+@@ -528,7 +526,10 @@ class ContextualSearchPolicy {
+     boolean isContextualSearchFullyEnabled() {
+         if (mDidOverrideFullyEnabledForTesting) return mFullyEnabledForTesting;
+ 
+-        return isContextualSearchResolutionUrlValid() && isContextualSearchEnabled(mProfile);
++        // Bare: the "fully enabled" state is the one that sends page text and the page address to
++        // the search server to resolve a tap. Bare never does that, so this stays false and a tap
++        // or long press is a plain search for the selected text.
++        return false;
+     }
+ 
+     /**
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/contextualsearch/ContextualSearchRequest.java b/chrome/android/java/src/org/chromium/chrome/browser/contextualsearch/ContextualSearchRequest.java
+index db6e6a46b1d..3615acd6dfe 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/contextualsearch/ContextualSearchRequest.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/contextualsearch/ContextualSearchRequest.java
+@@ -212,16 +212,8 @@ class ContextualSearchRequest {
+      * @param targetLanguage The language the that the user prefers.
+      */
+     void forceTranslation(String sourceLanguage, String targetLanguage) {
++        // Bare: the translate parameters are Google's. The search URL is left as it is.
+         mIsTranslationForced = true;
+-        // If the server is providing a full URL then we shouldn't alter it.
+-        if (mIsFullSearchUrlProvided || TextUtils.isEmpty(targetLanguage)) {
+-            return;
+-        }
+-
+-        if (mLowPriorityUri != null) {
+-            mLowPriorityUri = makeTranslateUri(mLowPriorityUri, sourceLanguage, targetLanguage);
+-        }
+-        mNormalPriorityUri = makeTranslateUri(mNormalPriorityUri, sourceLanguage, targetLanguage);
+     }
+ 
+     /**
+@@ -261,15 +253,12 @@ class ContextualSearchRequest {
+             boolean shouldPrefetch) {
+         // TODO(crbug.com/40549331): Avoid parsing the GURL as a Uri, and update
+         // makeKPTriggeringUri to operate on GURLs.
++        // Bare: the user's own search engine, its ordinary search URL, with exactly this text.
++        // No contextual search parameters are added for any engine.
+         Uri uri =
+                 Uri.parse(
+                         TemplateUrlServiceFactory.getForProfile(mProfile)
+-                                .getUrlForContextualSearchQuery(
+-                                        query,
+-                                        alternateTerm,
+-                                        shouldPrefetch,
+-                                        CTXS_TWO_REQUEST_PROTOCOL)
+-                                .getSpec());
++                                .getUrlForSearchQuery(query == null ? "" : query));
+         if (!TextUtils.isEmpty(mid)) uri = makeKPTriggeringUri(uri, mid);
+         return uri;
+     }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/contextualsearch/ContextualSearchTabHelper.java b/chrome/android/java/src/org/chromium/chrome/browser/contextualsearch/ContextualSearchTabHelper.java
+index a0fae8896e1..cf40508ee2b 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/contextualsearch/ContextualSearchTabHelper.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/contextualsearch/ContextualSearchTabHelper.java
+@@ -445,15 +445,12 @@ public class ContextualSearchTabHelper
+         assert manager != null;
+ 
+         Profile profile = Profile.fromWebContents(webContents);
+-        boolean isDseGoogle =
+-                TemplateUrlServiceFactory.getForProfile(profile).isDefaultSearchEngineGoogle();
+         boolean isActive =
+                 !webContents.isIncognito()
+                         && FirstRunStatus.getFirstRunFlowComplete()
+                         && !ForcedSigninStatusProvider.getForProfile(profile)
+                                 .isForcedSigninShowing()
+                         && !ContextualSearchPolicy.isContextualSearchDisabled(profile)
+-                        && isDseGoogle
+                         && !LocaleManager.getInstance().needToCheckForSearchEnginePromo()
+                         // Svelte and Accessibility devices are incompatible with the first-run flow
+                         // and Talkback has poor interaction with Contextual Search (see
+@@ -467,7 +464,7 @@ public class ContextualSearchTabHelper
+             Log.w(
+                     TAG,
+                     "!isIncognito: %s getFirstRunFlowComplete: %s isForcedSigninShowing: %s"
+-                            + " !isContextualSearchDisabled: %s isDefaultSearchEngineGoogle: %s"
++                            + " !isContextualSearchDisabled: %s"
+                             + " !needToCheckForSearchEnginePromo: %s"
+                             + " !isRunningInCompatibilityMode: %s !isShowingErrorPage: %s"
+                             + " isDeviceOnline: %s",
+@@ -475,7 +472,6 @@ public class ContextualSearchTabHelper
+                     FirstRunStatus.getFirstRunFlowComplete(),
+                     ForcedSigninStatusProvider.getForProfile(profile).isForcedSigninShowing(),
+                     !ContextualSearchManager.isContextualSearchDisabled(profile),
+-                    isDseGoogle,
+                     !LocaleManager.getInstance().needToCheckForSearchEnginePromo(),
+                     !manager.isRunningInCompatibilityMode(),
+                     !mTab.isShowingErrorPage(),
+diff --git a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
+index 231563b76d6..d699c0867a7 100644
+--- a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
++++ b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
+@@ -484,6 +484,9 @@ public final class ChromePreferenceKeys {
+      */
+     public static final String BARE_ADAPTIVE_ADDRESS_BAR = "Bare.Appearance.AdaptiveAddressBar";
+ 
++    /** Search setting: tap a word to search for it in a bottom panel. Off unless turned on. */
++    public static final String BARE_TOUCH_TO_SEARCH = "Bare.Search.TouchToSearch";
++
+     /** Toolbar setting: the menu button on the left end of the bottom bar and the first button on the right. */
+     public static final String BARE_MENU_ON_LEFT = "Bare.Toolbar.MenuOnLeft";
+ 
+@@ -1602,6 +1605,7 @@ public final class ChromePreferenceKeys {
+                 BARE_NEW_ICON_IN_USE,
+                 BARE_MINIMAL_LAYOUT,
+                 BARE_ADAPTIVE_ADDRESS_BAR,
++                BARE_TOUCH_TO_SEARCH,
+                 BARE_MENU_ON_LEFT,
+                 BARE_FILTER_ENABLED,
+                 BARE_SMOOTH_SCROLLING,
+diff --git a/chrome/browser/search_engines/android/java/res/layout/bare_suggestion_switches.xml b/chrome/browser/search_engines/android/java/res/layout/bare_suggestion_switches.xml
+index f3bd5287fd1..e069436f0f8 100644
+--- a/chrome/browser/search_engines/android/java/res/layout/bare_suggestion_switches.xml
++++ b/chrome/browser/search_engines/android/java/res/layout/bare_suggestion_switches.xml
+@@ -89,4 +89,43 @@ found in the LICENSE file.
+             android:clickable="false"
+             android:focusable="false" />
+     </LinearLayout>
++
++    <LinearLayout
++        android:id="@+id/bare_touch_to_search_row"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:minHeight="64dp"
++        android:orientation="horizontal"
++        android:gravity="center_vertical"
++        android:paddingStart="16dp"
++        android:paddingEnd="16dp"
++        android:background="?attr/selectableItemBackground">
++
++        <LinearLayout
++            android:layout_width="0dp"
++            android:layout_height="wrap_content"
++            android:layout_weight="1"
++            android:orientation="vertical">
++
++            <TextView
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:text="@string/bare_touch_to_search_title"
++                android:textAppearance="@style/TextAppearance.TextLarge.Primary" />
++
++            <TextView
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:text="@string/bare_touch_to_search_summary"
++                android:textAppearance="@style/TextAppearance.TextMedium.Secondary" />
++        </LinearLayout>
++
++        <Switch
++            android:id="@+id/bare_touch_to_search_switch"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_marginStart="16dp"
++            android:clickable="false"
++            android:focusable="false" />
++    </LinearLayout>
+ </LinearLayout>
+diff --git a/chrome/browser/search_engines/android/java/src/org/chromium/chrome/browser/search_engines/settings/BareSuggestionSwitches.java b/chrome/browser/search_engines/android/java/src/org/chromium/chrome/browser/search_engines/settings/BareSuggestionSwitches.java
+index cd2b866670b..a91c3c280a3 100644
+--- a/chrome/browser/search_engines/android/java/src/org/chromium/chrome/browser/search_engines/settings/BareSuggestionSwitches.java
++++ b/chrome/browser/search_engines/android/java/src/org/chromium/chrome/browser/search_engines/settings/BareSuggestionSwitches.java
+@@ -10,6 +10,8 @@ import android.view.ViewGroup;
+ import android.widget.CompoundButton;
+ 
+ import org.chromium.build.annotations.NullMarked;
++import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
++import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+ import org.chromium.chrome.browser.preferences.Pref;
+ import org.chromium.chrome.browser.profiles.Profile;
+ import org.chromium.chrome.browser.search_engines.R;
+@@ -44,6 +46,15 @@ final class BareSuggestionSwitches {
+                 prefs.getBoolean(PREF_SUGGEST_HISTORY_URLS),
+                 true,
+                 checked -> prefs.setBoolean(PREF_SUGGEST_HISTORY_URLS, checked));
++        bind(
++                view.findViewById(R.id.bare_touch_to_search_row),
++                view.findViewById(R.id.bare_touch_to_search_switch),
++                ChromeSharedPreferences.getInstance()
++                        .readBoolean(ChromePreferenceKeys.BARE_TOUCH_TO_SEARCH, false),
++                true,
++                checked ->
++                        ChromeSharedPreferences.getInstance()
++                                .writeBoolean(ChromePreferenceKeys.BARE_TOUCH_TO_SEARCH, checked));
+         return view;
+     }
+ 
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index a930a23a8ee..9d41c79faca 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -4840,6 +4840,12 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_BARE_MINIMAL_LAYOUT_SUMMARY" desc="Summary of the setting that removes the bottom button bar. Applies after a restart.">
+         One row only: the address bar with New tab, Tabs and Menu. Applies after a restart.
+       </message>
++      <message name="IDS_BARE_TOUCH_TO_SEARCH_TITLE" desc="Setting title: tap a word on a page to search for it in a panel. [CHAR_LIMIT=40]">
++        Touch to Search
++      </message>
++      <message name="IDS_BARE_TOUCH_TO_SEARCH_SUMMARY" desc="Setting summary under Touch to Search: what the setting does and what is sent. The panel is at the bottom of the screen.">
++        Tap a word on a page to search for it in a panel at the bottom of the screen. Only the word you tap is sent to your search engine.
++      </message>
+       <message name="IDS_BARE_ADDRESS_BAR_STYLE_TITLE" desc="Setting title: which address bar layout to use. [CHAR_LIMIT=40]">
+         Address bar style
+       </message>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ar.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ar.xtb
+index 12cc32c449b..f7e72c37131 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ar.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ar.xtb
+@@ -1864,6 +1864,7 @@
+ <translation id="7170930892977483182">‏سيتم حذف كل رموز الأمان المحفوظة على جهازك وفي "محفظة Google"</translation>
+ <translation id="7173114856073700355">فتح الإعدادات</translation>
+ <translation id="7173338713290252554">سجلّ سعر المنتج على الويب</translation>
++<translation id="7175458686564374966">انقر على كلمة في صفحة للبحث عنها في لوحة أسفل الشاشة. لا يُرسل إلى محرك البحث إلا الكلمة التي تنقر عليها.</translation>
+ <translation id="7177466738963138057">يمكنك تغيير ذلك لاحقًا من "الإعدادات"</translation>
+ <translation id="7177873915659574692">‏يتعذّر إنشاء رمز الاستجابة السريعة. يجب ألّا يزيد عدد أحرف عنوان URL عن <ph name="CHARACTER_LIMIT" />.</translation>
+ <translation id="7182051712900867547">استخدام حساب مختلف</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_bn.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_bn.xtb
+index f4ed0bb0124..37eff2b4a3e 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_bn.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_bn.xtb
+@@ -1861,6 +1861,7 @@
+ <translation id="7170930892977483182">আপনার ডিভাইস ও Google Wallet-এ সেভ করা সব নিরাপত্তা কোড মুছে যাবে</translation>
+ <translation id="7173114856073700355">সেটিংস খুলুন</translation>
+ <translation id="7173338713290252554">ওয়েব জুড়ে দাম সম্পর্কিত ইতিহাস</translation>
++<translation id="7175458686564374966">পেজের কোনো শব্দে ট্যাপ করলে স্ক্রিনের নিচের প্যানেলে সেটি সার্চ হবে। আপনি যে শব্দে ট্যাপ করবেন, শুধু সেটিই আপনার সার্চ ইঞ্জিনে পাঠানো হয়।</translation>
+ <translation id="7177466738963138057">আপনি পরে সেটিংসে এই পরিবর্তন করতে পারবেন</translation>
+ <translation id="7177873915659574692">QR কোড তৈরি করা যায়নি। URL-এ <ph name="CHARACTER_LIMIT" />টির বেশি অক্ষর রয়েছে।</translation>
+ <translation id="7182051712900867547">অন্য কোনও অ্যাকাউন্ট ব্যবহার করুন</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_de.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_de.xtb
+index 8799262221b..fbd77e14a98 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_de.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_de.xtb
+@@ -1861,6 +1861,7 @@ Wenn du diese Einstellung ändern möchtest, <ph name="BEGIN_LINK" />lösche die
+ <translation id="7170930892977483182">Alle auf deinem Gerät und in Google Wallet gespeicherten Sicherheitscodes werden gelöscht</translation>
+ <translation id="7173114856073700355">Einstellungen öffnen</translation>
+ <translation id="7173338713290252554">Preisentwicklung im Web</translation>
++<translation id="7175458686564374966">Tippe auf ein Wort auf einer Seite, um es in einem Bereich am unteren Bildschirmrand zu suchen. Nur das angetippte Wort wird an deine Suchmaschine gesendet.</translation>
+ <translation id="7177466738963138057">Dies kann später in den Einstellungen geändert werden</translation>
+ <translation id="7177873915659574692">Der QR-Code konnte nicht erstellt werden. Die URL ist länger als <ph name="CHARACTER_LIMIT" /> Zeichen.</translation>
+ <translation id="7182051712900867547">Ein anderes Konto verwenden</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_es-419.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_es-419.xtb
+index be89fb98ecf..1bc3b67a4cd 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_es-419.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_es-419.xtb
+@@ -1861,6 +1861,7 @@ Para cambiar este parámetro de configuración, <ph name="BEGIN_LINK" />borra lo
+ <translation id="7170930892977483182">Se borrarán todos los códigos de seguridad guardados en tu dispositivo y en la Billetera de Google</translation>
+ <translation id="7173114856073700355">Abrir la configuración</translation>
+ <translation id="7173338713290252554">Historial de precios en la Web</translation>
++<translation id="7175458686564374966">Toca una palabra de una página para buscarla en un panel en la parte inferior de la pantalla. Solo se envía a tu buscador la palabra que toques.</translation>
+ <translation id="7177466738963138057">Puedes cambiar esta opción más tarde en Configuración</translation>
+ <translation id="7177873915659574692">No se puede crear un código QR. La dirección URL tiene más de <ph name="CHARACTER_LIMIT" /> caracteres.</translation>
+ <translation id="7182051712900867547">Usar otra cuenta</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_es.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_es.xtb
+index a49f6f28a6a..2c3e57e78d5 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_es.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_es.xtb
+@@ -1862,6 +1862,7 @@ Para cambiar este ajuste, <ph name="BEGIN_LINK" />elimina los datos de Chrome de
+ <translation id="7170930892977483182">Se eliminarán todos los códigos de seguridad guardados en tu dispositivo y en Google Wallet</translation>
+ <translation id="7173114856073700355">Abrir Configuración</translation>
+ <translation id="7173338713290252554">Historial de precios en la Web</translation>
++<translation id="7175458686564374966">Toca una palabra de una página para buscarla en un panel en la parte inferior de la pantalla. Solo se envía a tu buscador la palabra que toques.</translation>
+ <translation id="7177466738963138057">Puedes cambiar esta opción más tarde en Configuración</translation>
+ <translation id="7177873915659574692">No se puede crear el código QR. La URL contiene más de <ph name="CHARACTER_LIMIT" /> caracteres.</translation>
+ <translation id="7182051712900867547">Usar otra cuenta</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_fr.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_fr.xtb
+index 50836656e58..5698cbd089e 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_fr.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_fr.xtb
+@@ -1862,6 +1862,7 @@ Pour modifier ce paramètre, <ph name="BEGIN_LINK" />supprimez les données Chro
+ <translation id="7170930892977483182">Tous les codes de sécurité enregistrés sur votre appareil et dans Google Wallet seront supprimés</translation>
+ <translation id="7173114856073700355">Paramètres</translation>
+ <translation id="7173338713290252554">Historique des prix sur le Web</translation>
++<translation id="7175458686564374966">Appuyez sur un mot d'une page pour le rechercher dans un panneau en bas de l'écran. Seul le mot sur lequel vous appuyez est envoyé à votre moteur de recherche.</translation>
+ <translation id="7177466738963138057">Vous pourrez modifier le moteur de recherche plus tard dans les paramètres</translation>
+ <translation id="7177873915659574692">Impossible de créer le QR code, car l'URL comporte plus de <ph name="CHARACTER_LIMIT" /> caractères.</translation>
+ <translation id="7182051712900867547">Utiliser un autre compte</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_hi.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_hi.xtb
+index b6eef6474e7..ad206fa856b 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_hi.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_hi.xtb
+@@ -1862,6 +1862,7 @@ Chrome के अनुभव को बेहतर बनाने के ल
+ <translation id="7170930892977483182">आपके डिवाइस और Google Wallet में सेव किए गए सभी सुरक्षा कोड मिटा दिए जाएंगे</translation>
+ <translation id="7173114856073700355">सेटिंग खोलें</translation>
+ <translation id="7173338713290252554">वेब पर, कीमत के इतिहास से जुड़ा डेटा</translation>
++<translation id="7175458686564374966">किसी पेज पर शब्द को टैप करें और उसे स्क्रीन के नीचे बने पैनल में खोजें. सिर्फ़ वही शब्द आपके खोज इंजन को भेजा जाता है जिस पर आप टैप करते हैं.</translation>
+ <translation id="7177466738963138057">आप इसे बाद में सेटिंग में जाकर बदल सकते हैं</translation>
+ <translation id="7177873915659574692">क्यूआर कोड नहीं बनाया जा सकता. यूआरएल <ph name="CHARACTER_LIMIT" /> वर्णों से ज़्यादा का है.</translation>
+ <translation id="7182051712900867547">किसी दूसरे खाते का इस्तेमाल करें</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_id.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_id.xtb
+index 90359362ee2..a0018d1ab9e 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_id.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_id.xtb
+@@ -1862,6 +1862,7 @@ Untuk mengubah setelan ini, <ph name="BEGIN_LINK" />hapus data Chrome di akun An
+ <translation id="7170930892977483182">Semua kode keamanan yang disimpan di perangkat Anda dan di Google Wallet akan dihapus</translation>
+ <translation id="7173114856073700355">Buka Setelan</translation>
+ <translation id="7173338713290252554">Histori harga di seluruh web</translation>
++<translation id="7175458686564374966">Ketuk kata di halaman untuk menelusurinya di panel di bagian bawah layar. Hanya kata yang kamu ketuk yang dikirim ke mesin telusurmu.</translation>
+ <translation id="7177466738963138057">Anda dapat mengubah ini nanti di Setelan</translation>
+ <translation id="7177873915659574692">Tidak dapat membuat Kode QR. URL berisi lebih dari <ph name="CHARACTER_LIMIT" /> karakter.</translation>
+ <translation id="7182051712900867547">Gunakan akun lain</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
+index 2dd055c0c8a..fcd96c095c0 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
+@@ -1859,6 +1859,7 @@ Chrome を使いやすくするためにデータを使用するその他の設
+ <translation id="7170930892977483182">デバイスと Google ウォレットに保存されているセキュリティ コードがすべて削除されます</translation>
+ <translation id="7173114856073700355">設定を開く</translation>
+ <translation id="7173338713290252554">ウェブ全体での価格の推移</translation>
++<translation id="7175458686564374966">ページ上の単語をタップすると、画面下部のパネルでその単語を検索できます。検索エンジンに送信されるのは、タップした単語だけです。</translation>
+ <translation id="7177466738963138057">これは後から [設定] で変更できます</translation>
+ <translation id="7177873915659574692">QR コードを作成できません。URL が <ph name="CHARACTER_LIMIT" /> 文字を超えています。</translation>
+ <translation id="7182051712900867547">別のアカウントを使用</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ms.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ms.xtb
+index 80183d1eb8c..d475b9f123e 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ms.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ms.xtb
+@@ -1861,6 +1861,7 @@ Untuk menukar tetapan ini, <ph name="BEGIN_LINK" />padamkan data Chrome dalam ak
+ <translation id="7170930892977483182">Semua kod keselamatan yang disimpan pada peranti anda dan dalam Google Wallet akan dipadamkan</translation>
+ <translation id="7173114856073700355">Buka Tetapan</translation>
+ <translation id="7173338713290252554">Sejarah harga merentas web</translation>
++<translation id="7175458686564374966">Ketik perkataan pada halaman untuk mencarinya dalam panel di bahagian bawah skrin. Hanya perkataan yang anda ketik dihantar ke enjin carian anda.</translation>
+ <translation id="7177466738963138057">Anda boleh menukar perkara ini selepas ini dalam Tetapan</translation>
+ <translation id="7177873915659574692">Tidak dapat membuat Kod QR. URL melebihi <ph name="CHARACTER_LIMIT" /> aksara.</translation>
+ <translation id="7182051712900867547">Gunakan akaun lain</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_pl.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_pl.xtb
+index 8200d59d8cf..e1f428d7530 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_pl.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_pl.xtb
+@@ -1861,6 +1861,7 @@ Aby zmienić to ustawienie, <ph name="BEGIN_LINK" />wyczyść dane Chrome na swo
+ <translation id="7170930892977483182">Zostaną usunięte wszystkie kody zabezpieczające zapisane na Twoim urządzeniu i w Portfelu Google</translation>
+ <translation id="7173114856073700355">Otwórz Ustawienia</translation>
+ <translation id="7173338713290252554">Historia cen w internecie</translation>
++<translation id="7175458686564374966">Dotknij słowa na stronie, aby wyszukać je w panelu u dołu ekranu. Do Twojej wyszukiwarki jest wysyłane tylko dotknięte słowo.</translation>
+ <translation id="7177466738963138057">Możesz zmienić to później w Ustawieniach</translation>
+ <translation id="7177873915659574692">Nie udało się utworzyć kodu QR. URL ma za dużo znaków – ponad <ph name="CHARACTER_LIMIT" />.</translation>
+ <translation id="7182051712900867547">Użyj innego konta</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_pt-BR.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_pt-BR.xtb
+index cf47b77bdfc..5c17197f800 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_pt-BR.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_pt-BR.xtb
+@@ -1861,6 +1861,7 @@ Para mudar essa configuração, <ph name="BEGIN_LINK" />exclua os dados do Chrom
+ <translation id="7170930892977483182">Todos os códigos de segurança salvos no seu dispositivo e na Carteira do Google serão excluídos</translation>
+ <translation id="7173114856073700355">Configurações</translation>
+ <translation id="7173338713290252554">Histórico de preços na Web</translation>
++<translation id="7175458686564374966">Toque em uma palavra na página para pesquisá-la em um painel na parte inferior da tela. Só a palavra em que você tocar é enviada ao seu mecanismo de pesquisa.</translation>
+ <translation id="7177466738963138057">Você poderá alterar isso mais tarde nas configurações</translation>
+ <translation id="7177873915659574692">Não é possível criar o QR code. O URL tem mais de <ph name="CHARACTER_LIMIT" /> caracteres.</translation>
+ <translation id="7182051712900867547">Usar outra conta</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ru.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ru.xtb
+index eecf0b8e985..db9e9f46f19 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ru.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ru.xtb
+@@ -1860,6 +1860,7 @@
+ <translation id="7170930892977483182">Все защитные коды, сохраненные на вашем устройстве и в Google Кошельке, будут удалены.</translation>
+ <translation id="7173114856073700355">Открыть настройки</translation>
+ <translation id="7173338713290252554">История изменения цен в интернете</translation>
++<translation id="7175458686564374966">Коснитесь слова на странице, чтобы найти его в панели внизу экрана. В вашу поисковую систему отправляется только то слово, которого вы коснулись.</translation>
+ <translation id="7177466738963138057">Вы всегда можете изменить свой выбор в настройках</translation>
+ <translation id="7177873915659574692">Не удалось создать QR-код. Количество символов в URL превышает <ph name="CHARACTER_LIMIT" />.</translation>
+ <translation id="7182051712900867547">Использовать другой аккаунт</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_tr.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_tr.xtb
+index e02bbb20715..f8657fd5f47 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_tr.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_tr.xtb
+@@ -1862,6 +1862,7 @@ Bu ayarı değiştirmek için <ph name="BEGIN_LINK" />hesabınızdaki Chrome ver
+ <translation id="7170930892977483182">Cihazınızda ve Google Cüzdan'da kayıtlı tüm güvenlik kodları silinecek</translation>
+ <translation id="7173114856073700355">Ayarları Aç</translation>
+ <translation id="7173338713290252554">Web genelindeki fiyat geçmişi</translation>
++<translation id="7175458686564374966">Bir sayfadaki kelimeye dokunarak ekranın altındaki bir panelde aratın. Arama motorunuza yalnızca dokunduğunuz kelime gönderilir.</translation>
+ <translation id="7177466738963138057">Bunu daha sonra Ayarlar'da değiştirebilirsiniz</translation>
+ <translation id="7177873915659574692">QR Kodu oluşturulamıyor. URL, <ph name="CHARACTER_LIMIT" /> karakterden fazlasını içeriyor.</translation>
+ <translation id="7182051712900867547">Farklı bir hesap kullan</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_zh-CN.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_zh-CN.xtb
+index 987699c9c5d..0a30b11d1d0 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_zh-CN.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_zh-CN.xtb
+@@ -1904,6 +1904,7 @@
+ <translation id="7170930892977483182">您的设备和 Google 钱包中保存的所有安全码都将删除</translation>
+ <translation id="7173114856073700355">打开“设置”</translation>
+ <translation id="7173338713290252554">网上的既往价格</translation>
++<translation id="7175458686564374966">轻触页面上的字词，即可在屏幕底部的面板中搜索。只有您轻触的字词会发送到您的搜索引擎。</translation>
+ <translation id="7177466738963138057">以后，您可以在“设置”中更改此设置。</translation>
+ <translation id="7177873915659574692">无法创建二维码。网址长度超出了 <ph name="CHARACTER_LIMIT" /> 个字符（上限）。</translation>
+ <translation id="7182051712900867547">使用其他账号</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_zh-HK.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_zh-HK.xtb
+index 43ea352b252..44ef1109fa0 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_zh-HK.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_zh-HK.xtb
+@@ -1906,6 +1906,7 @@
+ <translation id="7170930892977483182">系統將刪除已儲存在裝置上和「Google 錢包」中的所有安全碼</translation>
+ <translation id="7173114856073700355">開啟設定</translation>
+ <translation id="7173338713290252554">網絡上的價格記錄</translation>
++<translation id="7175458686564374966">輕按網頁上的字詞，即可在畫面底部的面板中搜尋。只有您輕按的字詞會傳送到您的搜尋引擎。</translation>
+ <translation id="7177466738963138057">您稍後可在「設定」中作出變更</translation>
+ <translation id="7177873915659574692">無法建立 QR 碼。網址超過 <ph name="CHARACTER_LIMIT" /> 個字元。</translation>
+ <translation id="7182051712900867547">使用另一個帳戶</translation>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_zh-TW.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_zh-TW.xtb
+index 0e831855493..08433601127 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_zh-TW.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_zh-TW.xtb
+@@ -1906,6 +1906,7 @@
+ <translation id="7170930892977483182">存在裝置和 Google 錢包的安全碼會全數刪除</translation>
+ <translation id="7173114856073700355">開啟設定</translation>
+ <translation id="7173338713290252554">網路上的價格記錄</translation>
++<translation id="7175458686564374966">輕觸網頁上的字詞，即可在畫面底部的面板中搜尋。只有您輕觸的字詞會傳送到您的搜尋引擎。</translation>
+ <translation id="7177466738963138057">日後可前往設定頁面進行變更</translation>
+ <translation id="7177873915659574692">無法建立 QR 圖碼。網址包含的字元數超過 <ph name="CHARACTER_LIMIT" /> 個。</translation>
+ <translation id="7182051712900867547">使用其他帳戶</translation>
