@@ -1,0 +1,67 @@
+diff --git a/chrome/browser/extensions/bare_bundled_extension_recovery.cc b/chrome/browser/extensions/bare_bundled_extension_recovery.cc
+index bbd2c03a4a5..ecfa7e8baff 100644
+--- a/chrome/browser/extensions/bare_bundled_extension_recovery.cc
++++ b/chrome/browser/extensions/bare_bundled_extension_recovery.cc
+@@ -29,7 +29,6 @@
+ #include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/navigation_throttle.h"
+ #include "content/public/browser/navigation_throttle_registry.h"
+-#include "content/public/browser/restore_type.h"
+ #include "content/public/browser/reload_type.h"
+ #include "content/public/browser/web_contents.h"
+ #include "extensions/browser/event_router.h"
+@@ -64,7 +63,7 @@ constexpr base::TimeDelta kEarlyPageWindow = base::Seconds(6);
+ // filter lists are in memory, so it says that requests are now filtered.
+ constexpr char kBlockerReadyEvent[] = "runtime.onUpdateAvailable";
+ 
+-// The longest a restored page is held. A blocker that never reports must not
++// The longest a page is held. A blocker that never reports must not
+ // keep the page from loading.
+ constexpr base::TimeDelta kLongestHold = base::Seconds(5);
+ 
+@@ -295,8 +294,10 @@ class BundledExtensionRecovery : public ExtensionRegistryObserver,
+       }
+       content::NavigationEntry* entry =
+           contents->GetController().GetLastCommittedEntry();
+-      // Never resubmit a form.
++      // Never resubmit a form. A page still on its way, or held for uBO, is left
++      // alone: reloading it would start its wait over.
+       if (!entry || entry->GetHasPostData() ||
++          contents->GetController().GetPendingEntry() ||
+           entry->GetTimestamp() >= loaded_before) {
+         return true;
+       }
+@@ -380,7 +381,7 @@ class BundledBlockerThrottle : public content::NavigationThrottle {
+         found->second->GiveUp();
+       }
+     }
+-    LOG(INFO) << "Bare: restored page held " << base::TimeTicks::Now() - held_at_
++    LOG(INFO) << "Bare: page held " << base::TimeTicks::Now() - held_at_
+               << (timed_out ? ", gave up waiting for uBO" : "");
+     Resume();
+   }
+@@ -397,7 +398,6 @@ void MaybeAddBundledBlockerThrottle(
+   content::NavigationHandle& handle = registry.GetNavigationHandle();
+   if (!handle.IsInPrimaryMainFrame() ||
+       !handle.GetURL().SchemeIsHTTPOrHTTPS() ||
+-      handle.GetRestoreType() != content::RestoreType::kRestored ||
+       handle.GetWebContents()->GetBrowserContext()->IsOffTheRecord()) {
+     return;
+   }
+diff --git a/chrome/browser/extensions/bare_bundled_extension_recovery.h b/chrome/browser/extensions/bare_bundled_extension_recovery.h
+index ff6961ffca6..4c0840be03b 100644
+--- a/chrome/browser/extensions/bare_bundled_extension_recovery.h
++++ b/chrome/browser/extensions/bare_bundled_extension_recovery.h
+@@ -36,9 +36,9 @@ void StartBundledExtensionRecovery(
+     Profile* profile,
+     scoped_refptr<BareBundledExtensionsLoader> loader);
+ 
+-// Holds a page restored at a cold start until uBlock Origin is filtering, for
+-// a few seconds at most. Does nothing for any other navigation, in private tabs,
+-// or when uBlock Origin is off or removed.
++// Holds a page asked for at a cold start, restored or opened from another app,
++// until uBlock Origin is filtering, for a few seconds at most. Does nothing
++// once it has reported, in private tabs, or when it is off or removed.
+ void MaybeAddBundledBlockerThrottle(
+     content::NavigationThrottleRegistry& registry);
+ 
