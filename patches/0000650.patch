@@ -1,0 +1,80 @@
+diff --git a/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java b/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java
+index 2d821827fdd..ca4d106d44a 100644
+--- a/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java
++++ b/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java
+@@ -3191,8 +3191,9 @@ public class ExternalNavigationHandler implements ExternalNavigationHelper {
+     /**
+      * Bare: stops an app link from sending the tab to the page it already shows, or to the same
+      * address twice in a row. A page that fires an intent: or app address on every load would
+-     * otherwise reload itself for ever, whatever the open-in-apps setting says. A tap on the page
+-     * still goes through.
++     * otherwise reload itself for ever, whatever the open-in-apps setting says. A tap still goes
++     * through to another page, twice in a row too. It does not reload the page already shown: the
++     * gesture flag can be set on a navigation the page starts by itself.
+      */
+     private OverrideUrlLoadingResult stopNavigateLoop(
+             ExternalNavigationParams params, OverrideUrlLoadingResult result) {
+@@ -3208,7 +3209,7 @@ public class ExternalNavigationHandler implements ExternalNavigationHelper {
+         boolean tapped = params.hasUserGesture() && params.isRendererInitiated();
+         mLastNavigateTarget = target;
+         mLastNavigateAtMs = now;
+-        if (tapped || !(again || mDelegate.isCurrentPage(target))) return result;
++        if (!mDelegate.isCurrentPage(target) && (tapped || !again)) return result;
+         if (debug()) Log.i(TAG, "App link would load the same page again, page left as it is.");
+         return stayOnPage(params);
+     }
+diff --git a/components/external_intents/android/javatests/src/org/chromium/components/external_intents/ExternalNavigationHandlerTest.java b/components/external_intents/android/javatests/src/org/chromium/components/external_intents/ExternalNavigationHandlerTest.java
+index ead28a4f7b0..8aa361dcd8a 100644
+--- a/components/external_intents/android/javatests/src/org/chromium/components/external_intents/ExternalNavigationHandlerTest.java
++++ b/components/external_intents/android/javatests/src/org/chromium/components/external_intents/ExternalNavigationHandlerTest.java
+@@ -303,6 +303,7 @@ public class ExternalNavigationHandlerTest {
+     public void testHeldAppLinkToTheCurrentPageStays() {
+         mDelegate.add(new IntentActivity(YOUTUBE_URL, YOUTUBE_PACKAGE_NAME));
+         mDelegate.setAllowLinkToOpenApp(false);
++        mDelegate.setAllowExternalNavigationForHttpProtocols(false);
+         mDelegate.setCurrentPage(YOUTUBE_URL);
+ 
+         // A page that opens its own address as an intent: on every load must not reload itself.
+@@ -316,6 +317,7 @@ public class ExternalNavigationHandlerTest {
+     public void testHeldAppLinkToAnotherPageLoadsOnceOnly() {
+         mDelegate.add(new IntentActivity(YOUTUBE_URL, YOUTUBE_PACKAGE_NAME));
+         mDelegate.setAllowLinkToOpenApp(false);
++        mDelegate.setAllowExternalNavigationForHttpProtocols(false);
+         mDelegate.setCurrentPage("http://example.com/");
+         String intent =
+                 "intent://youtube.com/#Intent;scheme=http;package=" + YOUTUBE_PACKAGE_NAME + ";end";
+@@ -334,12 +336,33 @@ public class ExternalNavigationHandlerTest {
+     public void testHeldAppLinkTapIsNotCountedAsALoop() {
+         mDelegate.add(new IntentActivity(YOUTUBE_URL, YOUTUBE_PACKAGE_NAME));
+         mDelegate.setAllowLinkToOpenApp(false);
++        mDelegate.setAllowExternalNavigationForHttpProtocols(false);
++        mDelegate.setCurrentPage("http://example.com/");
++        String intent =
++                "intent://youtube.com/#Intent;scheme=http;package=" + YOUTUBE_PACKAGE_NAME + ";end";
++
++        checkUrl(intent, redirectHandlerForLinkClick())
++                .withIsRendererInitiated(true)
++                .withHasUserGesture(true)
++                .expecting(OverrideUrlLoadingResultType.OVERRIDE_WITH_NAVIGATE_TAB, IGNORE);
++        checkUrl(intent, redirectHandlerForLinkClick())
++                .withIsRendererInitiated(true)
++                .withHasUserGesture(true)
++                .expecting(OverrideUrlLoadingResultType.OVERRIDE_WITH_NAVIGATE_TAB, IGNORE);
++    }
++
++    @Test
++    @SmallTest
++    public void testHeldAppLinkToTheCurrentPageStaysWithAGesture() {
++        mDelegate.add(new IntentActivity(YOUTUBE_URL, YOUTUBE_PACKAGE_NAME));
++        mDelegate.setAllowLinkToOpenApp(false);
++        mDelegate.setAllowExternalNavigationForHttpProtocols(false);
+         mDelegate.setCurrentPage(YOUTUBE_URL);
+ 
+         checkUrl("intent://youtube.com/#Intent;scheme=http;package=" + YOUTUBE_PACKAGE_NAME + ";end", redirectHandlerForLinkClick())
+                 .withIsRendererInitiated(true)
+                 .withHasUserGesture(true)
+-                .expecting(OverrideUrlLoadingResultType.OVERRIDE_WITH_NAVIGATE_TAB, IGNORE);
++                .expecting(OverrideUrlLoadingResultType.NO_OVERRIDE, IGNORE);
+     }
+ 
+     @Test
