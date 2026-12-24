@@ -1,0 +1,126 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java
+index 948c1321c11..927c7f6e041 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java
+@@ -223,9 +223,11 @@ final class AdaptiveRailView extends View {
+             canvas.drawText(initial, mRect.centerX() - tw / 2f, -(fm.ascent + fm.descent) / 2f, mText);
+         }
+         mText.setAlpha(a);
+-        float textLeft = iconLeft + icon + 8f * mDp;
+-        float room = half - pad - textLeft;
++        float start = iconLeft + icon + 8f * mDp;
+         CharSequence label = chip.mLabel;
++        // Centred on the chip as in the resting pill, unless that would run into the icon.
++        float textLeft = Math.max(start, -mText.measureText(label, 0, label.length()) / 2f);
++        float room = half - pad - textLeft;
+         int fit = mText.breakText(label, 0, label.length(), true, room, null);
+         String shown =
+                 fit < label.length() && fit > 1 ? label.subSequence(0, fit - 1) + "…" : label.subSequence(0, fit).toString();
+diff --git a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java
+index 3dd9b72002f..86cd1839c8a 100644
+--- a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java
++++ b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java
+@@ -6,6 +6,7 @@ package org.chromium.chrome.browser.omnibox;
+ 
+ import static org.chromium.build.NullUtil.assumeNonNull;
+ 
++import android.animation.ValueAnimator;
+ import android.content.Context;
+ import android.graphics.Canvas;
+ import android.graphics.Paint;
+@@ -28,6 +29,7 @@ import android.view.MenuItem;
+ import android.view.MotionEvent;
+ import android.view.View;
+ import android.view.ViewGroup.LayoutParams;
++import android.view.ViewTreeObserver;
+ import android.view.accessibility.AccessibilityEvent;
+ import android.view.accessibility.AccessibilityNodeInfo;
+ import android.view.autofill.AutofillManager;
+@@ -536,6 +538,12 @@ public class UrlBar extends AutocompleteEditText {
+             mPendingScrollOriginChanged = false;
+         }
+         fixupTextDirection();
++        if (focused) {
++            bareSlideToStart();
++        } else if (mBareSlide != null) {
++            mBareSlide.cancel();
++            mBareSlide = null;
++        }
+ 
+         if (shouldApplyBoundsEllipsis()) {
+             // While focused for editing, clear all ellipsis overrides so the raw URL stream remains
+@@ -579,6 +587,74 @@ public class UrlBar extends AutocompleteEditText {
+         sBareShortNames = shortNames;
+     }
+ 
++    // Bare: kept up to date before each draw, since the name, the hint and the icons beside the
++    // bar all change its place.
++    private final ViewTreeObserver.OnPreDrawListener mBareCentring =
++            () -> {
++                bareCentre();
++                return true;
++            };
++    private @Nullable ValueAnimator mBareSlide;
++
++    @Override
++    protected void onAttachedToWindow() {
++        super.onAttachedToWindow();
++        getViewTreeObserver().addOnPreDrawListener(mBareCentring);
++    }
++
++    @Override
++    protected void onDetachedFromWindow() {
++        getViewTreeObserver().removeOnPreDrawListener(mBareCentring);
++        super.onDetachedFromWindow();
++    }
++
++    /**
++     * Bare: on the Adaptive bar the resting name, or the hint, sits in the middle of the whole
++     * pill. One too long for that starts after the site icon.
++     */
++    private void bareCentre() {
++        if (!sBareShortNames || isFocused() || mBareSlide != null) return;
++        Layout layout = getLayout();
++        if (layout == null || !(getParent() instanceof LocationBarPhone)) return;
++        boolean empty = length() == 0;
++        CharSequence text = empty ? getHint() : getText();
++        if (TextUtils.isEmpty(text)) return;
++        float width = getPaint().measureText(text, 0, text.length());
++        float start = getCompoundPaddingLeft();
++        float room = getWidth() - start - getCompoundPaddingRight();
++        float pill = ((View) getParent()).getWidth();
++        float left = pill / 2f - getLeft() - getTranslationX() - width / 2f;
++        left = Math.max(start, Math.min(left, start + Math.max(0f, room - width)));
++        // Where the text begins inside the very wide layout of a single line.
++        float origin;
++        if (!empty) {
++            origin = layout.getLineLeft(0);
++        } else if (getLayoutDirection() == LAYOUT_DIRECTION_RTL) {
++            origin = layout.getPrimaryHorizontal(0) - width;
++        } else {
++            origin = 0f;
++        }
++        int scroll = Math.round(start + origin - left);
++        if (scroll != getScrollX()) scrollTo(scroll, getScrollY());
++    }
++
++    /** Bare: slides the centred name to the left as editing starts, so it does not jump. */
++    private void bareSlideToStart() {
++        if (mBareSlide != null) mBareSlide.cancel();
++        int from = getScrollX();
++        if (!sBareShortNames || from >= 0 || !(getParent() instanceof LocationBarPhone)) return;
++        ValueAnimator slide = ValueAnimator.ofInt(from, 0);
++        slide.setDuration(200);
++        slide.addUpdateListener(
++                a -> {
++                    if (!isFocused()) return;
++                    scrollTo((int) a.getAnimatedValue(), getScrollY());
++                    if (a.getAnimatedFraction() >= 1f) mBareSlide = null;
++                });
++        mBareSlide = slide;
++        slide.start();
++    }
++
+     @Override
+     protected float getRightFadingEdgeStrength() {
+         if (!sBareShortNames || isFocused() || getLayout() == null) return 0.0f;
