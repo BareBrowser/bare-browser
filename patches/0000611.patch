@@ -1,0 +1,181 @@
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 5082a125c01..cd0e48b0111 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -369,6 +369,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/bare/player/BarePlayerView.java",
+   "java/src/org/chromium/chrome/browser/bare/BareWhatsNewOverlay.java",
+   "java/src/org/chromium/chrome/browser/bare/BareAdaptiveIntro.java",
++  "java/src/org/chromium/chrome/browser/bare/BareStartCover.java",
+   "java/src/org/chromium/chrome/browser/bare/BareAdaptiveIntroLayout.java",
+   "java/src/org/chromium/chrome/browser/bare/BareAdaptiveIntroPicture.java",
+   "java/src/org/chromium/chrome/browser/bare/BareUpgradePagesOverlay.java",
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareStartCover.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareStartCover.java
+new file mode 100644
+index 00000000000..6625fc1766f
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareStartCover.java
+@@ -0,0 +1,75 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.bare;
++
++import android.app.Activity;
++import android.view.View;
++import android.view.ViewGroup;
++
++import androidx.annotation.ColorInt;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++
++/**
++ * Keeps the colour the welcome ended on over an activity rebuilt for the Adaptive bar, until that
++ * bar is in place, so the full toolbar is never seen on the way.
++ */
++@NullMarked
++public final class BareStartCover {
++    private static final int FADE_MS = 200;
++    // Never left up, whatever happens to the bar.
++    private static final int LIMIT_MS = 3000;
++
++    private static @Nullable Integer sColor;
++    private static @Nullable View sCover;
++
++    private BareStartCover() {}
++
++    /** Asks for the next activity to start covered. */
++    static void hold(@ColorInt int color) {
++        sColor = color;
++    }
++
++    public static void show(Activity activity) {
++        if (sColor == null) return;
++        View cover = new View(activity);
++        cover.setBackgroundColor(sColor);
++        cover.setClickable(true);
++        sColor = null;
++        sCover = cover;
++        ((ViewGroup) activity.getWindow().getDecorView())
++                .addView(
++                        cover,
++                        new ViewGroup.LayoutParams(
++                                ViewGroup.LayoutParams.MATCH_PARENT,
++                                ViewGroup.LayoutParams.MATCH_PARENT));
++        cover.postDelayed(BareStartCover::lift, LIMIT_MS);
++    }
++
++    /** The bar is built: fades once it has had two frames to be laid out and drawn. */
++    public static void lift() {
++        View cover = sCover;
++        if (cover == null) return;
++        sCover = null;
++        // The new bar can be built after the window last sent its edges, and then it sits on the
++        // gesture handle. Ask for them again while still covered.
++        cover.getRootView().requestApplyInsets();
++        cover.postOnAnimation(
++                () ->
++                        cover.postOnAnimation(
++                                () ->
++                                        cover.animate()
++                                                .alpha(0f)
++                                                .setDuration(FADE_MS)
++                                                .withEndAction(
++                                                        () -> {
++                                                            if (cover.getParent()
++                                                                    instanceof ViewGroup parent) {
++                                                                parent.removeView(cover);
++                                                            }
++                                                        })));
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareWelcomeOverlay.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareWelcomeOverlay.java
+index ba8343260aa..961d9e18a1b 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareWelcomeOverlay.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareWelcomeOverlay.java
+@@ -53,6 +53,7 @@ import android.widget.TextView;
+ 
+ import androidx.activity.ComponentActivity;
+ import androidx.activity.OnBackPressedCallback;
++import androidx.annotation.ColorInt;
+ import androidx.annotation.RequiresApi;
+ import androidx.annotation.VisibleForTesting;
+ import androidx.appcompat.app.AlertDialog;
+@@ -1783,11 +1784,23 @@ public class BareWelcomeOverlay {
+             mOverlay.getViewTreeObserver().removeOnWindowFocusChangeListener(mFocusListener);
+         }
+ 
+-        /** Grows the Start circle until it covers the screen, then drops the overlay. */
++        /** For a rebuilt activity; a restarted process starts in the right layout by itself. */
++        private void holdCover(@ColorInt int color) {
++            if (!mRestartAfter) BareStartCover.hold(color);
++        }
++
++        /** Grows the Start circle until it covers the screen, then leaves. */
+         private void finish(Button circle) {
+             release();
++            // A rebuild or a restart follows: the setup stays up until then, so the browser behind,
++            // still in its old layout, is never seen.
++            boolean switching = mRestartAfter || mChoices.adaptive;
+             if (!mAnimate) {
+-                mRoot.removeView(mOverlay);
++                if (switching) {
++                    holdCover(mActivity.getColor(R.color.bare_welcome_bg));
++                } else {
++                    mRoot.removeView(mOverlay);
++                }
+                 applyLayout();
+                 return;
+             }
+@@ -1826,14 +1839,27 @@ public class BareWelcomeOverlay {
+             vanish.setDuration(120);
+ 
+             AnimatorSet wipe = new AnimatorSet();
+-            wipe.playTogether(growX, growY, vanish);
++            if (switching) {
++                wipe.playTogether(growX, growY);
++            } else {
++                wipe.playTogether(growX, growY, vanish);
++            }
+             wipe.setDuration(WIPE_MS);
+             wipe.setInterpolator(new AccelerateInterpolator(1.4f));
+             wipe.addListener(
+                     new AnimatorListenerAdapter() {
+                         @Override
+                         public void onAnimationEnd(Animator animation) {
+-                            mRoot.removeView(mOverlay);
++                            if (switching) {
++                                // The theme may tint the circle, so the cover takes what is on screen.
++                                ColorStateList tint = circle.getBackgroundTintList();
++                                holdCover(
++                                        tint != null
++                                                ? tint.getDefaultColor()
++                                                : mActivity.getColor(R.color.bare_welcome_accent));
++                            } else {
++                                mRoot.removeView(mOverlay);
++                            }
+                             // The browser behind was built with the full layout.
+                             applyLayout();
+                         }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+index dd9bf4552c5..fd7a264ec10 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+@@ -2931,6 +2931,7 @@ public class ToolbarManager
+             @Nullable ContextMenuPopulatorFactory contextMenuPopulatorFactory,
+             @Nullable SelectionDropdownMenuDelegate selectionDropdownMenuDelegate) {
+         TraceEvent.begin("ToolbarManager.initializeWithNative");
++        org.chromium.chrome.browser.bare.BareStartCover.show(mActivity);
+         assert !mInitializedWithNative;
+         TabModelSelector tabModelSelector = mTabModelSelectorSupplier.get();
+         assert tabModelSelector != null;
+@@ -3388,6 +3389,7 @@ public class ToolbarManager
+                             id -> mAppMenuDelegate.onOptionsItemSelected(id, null),
+                             mExtensionsToolbarCoordinator::refreshBareIcons);
+         }
++        org.chromium.chrome.browser.bare.BareStartCover.lift();
+     }
+ 
+     public void destroy() {
