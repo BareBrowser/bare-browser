@@ -1,0 +1,230 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+index 5531a54bfb8..d5b51c4df98 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+@@ -13,11 +13,14 @@ import android.content.ComponentCallbacks;
+ import android.content.Context;
+ import android.content.res.Configuration;
+ import android.graphics.Bitmap;
++import android.graphics.Rect;
+ import android.os.Handler;
+ import android.os.Looper;
+ import android.os.SystemClock;
+ import android.util.LruCache;
+ import android.util.Size;
++import android.view.PixelCopy;
++import android.view.SurfaceView;
+ import android.view.Gravity;
+ import android.view.MotionEvent;
+ import android.view.View;
+@@ -30,6 +33,8 @@ import androidx.activity.OnBackPressedCallback;
+ import androidx.annotation.Nullable;
+ import androidx.core.view.ViewCompat;
+ 
++import org.chromium.base.ActivityState;
++import org.chromium.base.ApplicationStatus;
+ import org.chromium.chrome.R;
+ import org.chromium.chrome.browser.hub.BareHubDrive;
+ import org.chromium.chrome.browser.tab.Tab;
+@@ -151,17 +156,31 @@ public final class AdaptiveBarController
+             new ComponentCallbacks() {
+                 @Override
+                 public void onConfigurationChanged(Configuration newConfig) {
+-                    // Sizes change with rotation or a fold; start again from the resting bar.
+-                    endPageSwipe();
+-                    if (mHubRequested) cancelHub();
+-                    closeCarouselNow();
+-                    collapseNow();
++                    resetForWindowChange();
+                 }
+ 
+                 @Override
+                 public void onLowMemory() {}
+             };
+ 
++    // Split screen, picture-in-picture and a fold can change the window without a new app
++    // configuration, so the window's own size is watched too.
++    private final View.OnLayoutChangeListener mWindowSizeListener =
++            (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
++                if (oldRight == oldLeft) return;
++                if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
++                    mHandler.post(this::resetForWindowChange);
++                }
++            };
++
++    // Leaving Bare is when private tabs lock: nothing private stays on the cards.
++    private final ApplicationStatus.ActivityStateListener mActivityStateListener =
++            (activity, state) -> {
++                if (state != ActivityState.PAUSED && state != ActivityState.STOPPED) return;
++                TabModel model = currentModel();
++                if (model != null && model.isIncognito()) resetForWindowChange();
++            };
++
+     public AdaptiveBarController(
+             Context context,
+             ToolbarControlContainer container,
+@@ -218,6 +237,7 @@ public final class AdaptiveBarController
+ 
+                     @Override
+                     public void tabRemoved(Tab tab) {
++                        if (tab.isIncognito()) mCarousel.removePicture(tab.getId());
+                         refreshSoon();
+                     }
+ 
+@@ -231,14 +251,44 @@ public final class AdaptiveBarController
+                         refreshSoon();
+                     }
+                 };
+-        selector.getCurrentTabModelSupplier().addSyncObserver(model -> refreshSoon());
++        selector.getCurrentTabModelSupplier()
++                .addSyncObserver(
++                        model -> {
++                            // Back on normal tabs: whatever was copied of private ones goes.
++                            if (!model.isIncognito()) mCarousel.clearPictures();
++                            refreshSoon();
++                        });
+         if (context instanceof ComponentActivity) {
+             ((ComponentActivity) context).getOnBackPressedDispatcher().addCallback(mBackCallback);
+         }
+         context.registerComponentCallbacks(mConfigCallbacks);
++        if (context instanceof Activity) {
++            Activity activity = (Activity) context;
++            activity.getWindow().getDecorView().addOnLayoutChangeListener(mWindowSizeListener);
++            ApplicationStatus.registerStateListenerForActivity(mActivityStateListener, activity);
++        }
+         mContainer.post(this::installAccessibilityActions);
+     }
+ 
++    private @Nullable TabModel currentModel() {
++        return mSelector.getCurrentModel();
++    }
++
++    /**
++     * Gives up any gesture and goes back to the resting bar over the page: the window has changed
++     * size or turned, or private tabs are being left.
++     */
++    private void resetForWindowChange() {
++        if (mDestroyed) return;
++        // A switcher that is already on its way in after the finger lifted is left to arrive.
++        if (mHubRequested && !(mHubSettling && mHubForward)) cancelHub();
++        if (mMachine.isGestureActive()) mMachine.onCancel();
++        endPageSwipe();
++        closeCarouselNow();
++        collapseNow();
++        mRail.setLabel(null);
++    }
++
+     /** TalkBack and switch users get the same moves as the gestures, as actions on the address. */
+     private void installAccessibilityActions() {
+         View locationBar = mContainer.findViewById(R.id.location_bar);
+@@ -299,6 +349,13 @@ public final class AdaptiveBarController
+         mPictureStore.evictAll();
+         mBackCallback.remove();
+         mContext.unregisterComponentCallbacks(mConfigCallbacks);
++        if (mContext instanceof Activity) {
++            ((Activity) mContext)
++                    .getWindow()
++                    .getDecorView()
++                    .removeOnLayoutChangeListener(mWindowSizeListener);
++            ApplicationStatus.unregisterActivityStateListener(mActivityStateListener);
++        }
+         mHandler.removeCallbacksAndMessages(null);
+         cancelAnimators();
+         mModelObserver.destroy();
+@@ -857,9 +914,14 @@ public final class AdaptiveBarController
+                     new Size(
+                             Math.max(1, (int) mCarousel.cardWidth()),
+                             Math.max(1, (int) mCarousel.cardHeight()));
+-            if (tab == current && !incognito) {
+-                // The tab on screen is drawn right now; take its picture from that. Never for a
+-                // private tab.
++            if (tab == current && incognito) {
++                // A private tab is copied off the screen for this card alone: the copy is never
++                // kept, stored or written to disk. The New tab page is not drawn on the surface
++                // that is copied, so it is left alone.
++                if (!tab.isNativePage()) copyPrivatePage(tabId);
++                loadSavedPicture(tabId, size, incognito);
++            } else if (tab == current) {
++                // The tab on screen is drawn right now; take its picture from that.
+                 mTabContent.cacheTabThumbnailWithCallback(
+                         tab,
+                         /* returnBitmap= */ true,
+@@ -877,6 +939,61 @@ public final class AdaptiveBarController
+         }
+     }
+ 
++    private void copyPrivatePage(int tabId) {
++        if (!(mContext instanceof Activity)) return;
++        View holder = ((Activity) mContext).findViewById(R.id.compositor_view_holder);
++        SurfaceView surface = holder == null ? null : liveSurface(holder);
++        if (surface == null) return;
++        int[] surfaceAt = new int[2];
++        int[] barAt = new int[2];
++        surface.getLocationInWindow(surfaceAt);
++        mContainer.getLocationInWindow(barAt);
++        boolean barOnTop = ToolbarPositionController.isToolbarSetToTop();
++        int top = barOnTop ? barAt[1] + mContainer.getHeight() - surfaceAt[1] : 0;
++        int bottom = barOnTop ? surface.getHeight() : barAt[1] - surfaceAt[1];
++        top = Math.max(0, top);
++        bottom = Math.min(surface.getHeight(), bottom);
++        if (bottom <= top || surface.getWidth() == 0) return;
++        Rect page = new Rect(0, top, surface.getWidth(), bottom);
++        int width = Math.max(1, (int) mCarousel.cardWidth());
++        Bitmap copy =
++                Bitmap.createBitmap(
++                        width,
++                        Math.max(1, width * page.height() / page.width()),
++                        Bitmap.Config.ARGB_8888);
++        try {
++            PixelCopy.request(
++                    surface,
++                    page,
++                    copy,
++                    result -> {
++                        TabModel model = currentModel();
++                        boolean wanted =
++                                !mDestroyed
++                                        && result == PixelCopy.SUCCESS
++                                        && (mCarouselOpen || mCarousel.getProgress() > 0f)
++                                        && model != null
++                                        && model.isIncognito();
++                        if (wanted) mCarousel.setPicture(tabId, copy);
++                    },
++                    mHandler);
++        } catch (IllegalArgumentException e) {
++            // The surface went away; the card stays without a picture.
++        }
++    }
++
++    private static @Nullable SurfaceView liveSurface(View view) {
++        if (view instanceof SurfaceView surface) {
++            return surface.isShown() && surface.getHolder().getSurface().isValid() ? surface : null;
++        }
++        if (!(view instanceof ViewGroup group)) return null;
++        for (int i = group.getChildCount() - 1; i >= 0; i--) {
++            SurfaceView found = liveSurface(group.getChildAt(i));
++            if (found != null) return found;
++        }
++        return null;
++    }
++
+     private void loadSavedPicture(int tabId, Size size, boolean incognito) {
+         if (mTabContent == null) return;
+         mTabContent.getTabThumbnailWithCallback(
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveCarouselView.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveCarouselView.java
+index 494d0385e5b..54c8b7d74f6 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveCarouselView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveCarouselView.java
+@@ -179,6 +179,12 @@ final class AdaptiveCarouselView extends View {
+ 
+     void clearPictures() {
+         mPictures.clear();
++        invalidate();
++    }
++
++    void removePicture(int tabId) {
++        mPictures.remove(tabId);
++        invalidate();
+     }
+ 
+     /** The card under x, or -1. */
