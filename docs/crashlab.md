@@ -18,4 +18,4 @@ are not in the app's logcat.
 
 Every GitHub release has a CrashLab APK for each ABI. The Play build does not have one.
 
-Version codes for 2.2.0: 802020007 for arm64, 802020002 for 32-bit ARM.
+Version codes for 2.3.0: 802030007 for arm64, 802030002 for 32-bit ARM.

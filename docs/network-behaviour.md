@@ -105,8 +105,12 @@ out. Sites can still tell it isn't really that browser, from `navigator.platform
 
 **Page translation sends the page's text where you point it.** Translate pages goes to the
 server whose address you typed in Settings, Translate pages, after you confirm each time. The
-separate Google Translate choice is off by default and uses Chromium's own Translate when you
-turn it on. Both come from reading patches 0000174 and 0000195 and were not captured.
+separate Google Translate choice uses Chromium's own Translate. Quick start turns it on; with
+Advanced setup it stays off until you turn it on. Both translation paths come from reading patches
+0000174 and 0000195 and were not captured.
+
+**The search engine you start with depends on the setup you pick.** Quick start sets Google, and
+Advanced setup starts with DuckDuckGo (No AI).
 
 **Some things reach Google only when you do them:**
 

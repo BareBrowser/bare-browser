@@ -9,11 +9,11 @@
 Bare removes Google sign-in, browser telemetry and AI features from Chromium. Desktop extensions
 work, and uBlock Origin comes installed.
 
-- Version: `2.2.0`. versionCode `802020005` (arm64) and `802020000`
+- Version: `2.3.0`. versionCode `802030005` (arm64) and `802030000`
   (32-bit arm).
 - Base: Chromium `159.0.8154.112` (commit `320e043c`).
 - Runs on: Android 10 or newer, on arm64 or 32-bit ARM. There is no x86 build.
-- Size: 438 patches, 144,306 insertions and 4,777 deletions across 1,781 files.
+- Size: 524 patches, 160,780 insertions and 4,861 deletions across 1,887 files.
 
 ## What you can do
 
@@ -36,7 +36,8 @@ work, and uBlock Origin comes installed.
   install a `.crx` when it finishes downloading, and the Chrome Web Store is laid out as a phone
   list.
 - Translate pages by sending their text to a LibreTranslate-compatible server that you enter,
-  after you confirm. Google Translate is a separate choice and stays off until you turn it on.
+  after you confirm. Google Translate is a separate choice. Quick start turns it on; with Advanced setup
+  it stays off until you turn it on.
 - Lock Incognito with fingerprint or face only, wipe it after 1, 3 or 5 failed unlocks, and allow
   or block screenshots in it.
 - Turn on security options: secure connections, third-party cookie blocking, hiding your local
@@ -46,8 +47,8 @@ work, and uBlock Origin comes installed.
   another manager. The other app gets the page address and the User-Agent, and your cookies only if
   you allow it, never from Incognito. Long press a video that a page streams and choose Download
   video to fetch the file the page names.
-- Choose your search engine. DuckDuckGo is the default; Google (No AI) is available, and you can
-  add your own.
+- Choose your search engine. Quick start sets Google, and Advanced setup starts with DuckDuckGo
+  (No AI). Google (No AI) is available, and you can add your own.
 
 <p align="center">
   <img src="assets/screens/welcome.png" width="185" alt="Bare welcome screen">
