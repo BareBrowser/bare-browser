@@ -1,0 +1,101 @@
+diff --git a/components/browser_ui/widget/android/java/src/org/chromium/components/browser_ui/widget/RiseSheet.java b/components/browser_ui/widget/android/java/src/org/chromium/components/browser_ui/widget/RiseSheet.java
+index ac41b562a67..0c8ab55b139 100644
+--- a/components/browser_ui/widget/android/java/src/org/chromium/components/browser_ui/widget/RiseSheet.java
++++ b/components/browser_ui/widget/android/java/src/org/chromium/components/browser_ui/widget/RiseSheet.java
+@@ -9,6 +9,7 @@ import android.animation.AnimatorListenerAdapter;
+ import android.animation.ValueAnimator;
+ import android.content.Context;
+ import android.content.res.Configuration;
++import android.view.KeyEvent;
+ import android.widget.TextView;
+ import android.widget.ImageView;
+ import android.content.res.ColorStateList;
+@@ -37,6 +38,8 @@ import android.widget.Button;
+ import android.widget.FrameLayout;
+ import android.widget.LinearLayout;
+ import android.widget.PopupWindow;
++import android.window.OnBackInvokedCallback;
++import android.window.OnBackInvokedDispatcher;
+ 
+ import androidx.annotation.ColorInt;
+ import androidx.core.view.WindowInsetsCompat;
+@@ -663,6 +666,62 @@ public final class RiseSheet {
+         if (observer.isAlive()) observer.removeOnGlobalLayoutListener(listener);
+     }
+ 
++    private @Nullable Runnable mBackHandler;
++    // An OnBackInvokedCallback, held as an Object so the class loads below Android 13.
++    private @Nullable Object mBackCallback;
++
++    /**
++     * Gives system Back to {@code onBack} instead of closing the card, until it is set to null.
++     * For a card whose content has pages of its own.
++     */
++    public void setBackHandler(@Nullable Runnable onBack) {
++        mBackHandler = onBack;
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
++            OnBackInvokedDispatcher dispatcher = mFrame.findOnBackInvokedDispatcher();
++            if (dispatcher == null) return;
++            if (mBackCallback != null) {
++                dispatcher.unregisterOnBackInvokedCallback((OnBackInvokedCallback) mBackCallback);
++                mBackCallback = null;
++            }
++            if (onBack != null) {
++                OnBackInvokedCallback callback = onBack::run;
++                dispatcher.registerOnBackInvokedCallback(
++                        OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback);
++                mBackCallback = callback;
++            }
++        } else if (onBack != null) {
++            // Older versions send Back as a key, which reaches the card only while it has focus.
++            mFrame.setFocusableInTouchMode(true);
++            if (!mFrame.hasFocus()) mFrame.requestFocus();
++        }
++    }
++
++    /**
++     * Makes a page card as tall as {@code contentHeight} of page, up to the usual limit, when its
++     * page changes.
++     */
++    public void fitPage(@Px int contentHeight) {
++        if (mClosing || mKeyboard || contentHeight <= 0) return;
++        float density = mFrame.getResources().getDisplayMetrics().density;
++        int height =
++                Math.min(
++                        contentHeight + Math.round(HANDLE_SPACE_DP * density),
++                        Math.round(mPopup.getHeight() * HEIGHT));
++        if (height == mHeight) return;
++        float shown = mHeight - mCard.getTranslationY();
++        stop();
++        mHeight = height;
++        mMaxHeight = height;
++        mCompactY = 0;
++        mHidden = 0f;
++        ViewGroup.LayoutParams params = mCard.getLayoutParams();
++        params.height = height;
++        mCard.setLayoutParams(params);
++        // A taller card rises to its new top; a shorter one is simply there.
++        moveTo(Math.max(0, height - shown));
++        animateTo(0, SETTLE_MS, Interpolators.EMPHASIZED_DECELERATE, null);
++    }
++
+     /** Folds the card away with its closing animation. */
+     public void fold() {
+         close();
+@@ -1095,6 +1154,16 @@ public final class RiseSheet {
+             return mCard.getTop() + mCard.getTranslationY();
+         }
+ 
++        @Override
++        public boolean dispatchKeyEventPreIme(KeyEvent event) {
++            Runnable back = mBackHandler;
++            if (back != null && event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
++                if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) back.run();
++                return true;
++            }
++            return super.dispatchKeyEventPreIme(event);
++        }
++
+         @Override
+         public boolean onInterceptTouchEvent(MotionEvent event) {
+             if (mClosing) return true;
