@@ -1,0 +1,937 @@
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index a9f8831223f..43f483bfe25 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -331,6 +331,9 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/bare/BareClearVeil.java",
+   "java/src/org/chromium/chrome/browser/bare/BareFrostBackdrop.java",
+   "java/src/org/chromium/chrome/browser/bare/BareAddressBarPreviewView.java",
++  "java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java",
++  "java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachine.java",
++  "java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java",
+   "java/src/org/chromium/chrome/browser/bare/BareGoldenGateView.java",
+   "java/src/org/chromium/chrome/browser/bare/BareLauncherIcon.java",
+   "java/src/org/chromium/chrome/browser/bare/BareVerticalTabsDrawer.java",
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+new file mode 100644
+index 00000000000..32b6932274e
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveBarController.java
+@@ -0,0 +1,404 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.bare.adaptive;
++
++import android.animation.ValueAnimator;
++import android.content.Context;
++import android.graphics.Bitmap;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.SystemClock;
++import android.view.Gravity;
++import android.view.MotionEvent;
++import android.view.View;
++import android.view.ViewConfiguration;
++import android.widget.FrameLayout;
++
++import androidx.annotation.Nullable;
++
++import org.chromium.chrome.R;
++import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.chrome.browser.tab.TabFavicon;
++import org.chromium.chrome.browser.tabmodel.TabModel;
++import org.chromium.chrome.browser.tabmodel.TabModelSelector;
++import org.chromium.chrome.browser.tabmodel.TabModelSelectorTabModelObserver;
++import org.chromium.chrome.browser.tabmodel.TabModelUtils;
++import org.chromium.chrome.browser.toolbar.ToolbarPositionController;
++import org.chromium.chrome.browser.toolbar.top.BareAdaptiveTouch;
++import org.chromium.chrome.browser.toolbar.top.ToolbarControlContainer;
++import org.chromium.chrome.browser.ui.actions.ActionHaptics;
++import org.chromium.components.url_formatter.UrlFormatter;
++import org.chromium.url.GURL;
++
++import java.util.ArrayList;
++import java.util.List;
++
++/**
++ * Runs the Adaptive address bar: the row of tab chips that opens over the pill, and the gestures
++ * that move it. It keeps no tab list of its own; every time it opens or the tab model changes it
++ * reads the current model again.
++ */
++public final class AdaptiveBarController
++        implements BareAdaptiveTouch, AdaptiveGestureMachine.Listener {
++    private static final long COLLAPSE_DELAY_MS = 600;
++    private static final long IDLE_COLLAPSE_MS = 3000;
++    private static final long TAP_TIMEOUT_MS = 300;
++
++    private final Context mContext;
++    private final ToolbarControlContainer mContainer;
++    private final TabModelSelector mSelector;
++    private final AdaptiveRailView mRail;
++    private final AdaptiveGestureMachine mMachine;
++    private final TabModelSelectorTabModelObserver mModelObserver;
++    private final Handler mHandler = new Handler(Looper.getMainLooper());
++    private final Runnable mCollapse = this::collapse;
++    private final int[] mTemp = new int[2];
++
++    private boolean mExpanded;
++    private boolean mRefreshPending;
++    private float mDragBase;
++    private @Nullable ValueAnimator mPositionAnimator;
++    private @Nullable ValueAnimator mExpansionAnimator;
++
++    public AdaptiveBarController(
++            Context context, ToolbarControlContainer container, TabModelSelector selector) {
++        mContext = context;
++        mContainer = container;
++        mSelector = selector;
++        float dp = context.getResources().getDisplayMetrics().density;
++        mRail = new AdaptiveRailView(context);
++        mContainer.addView(
++                mRail,
++                new FrameLayout.LayoutParams(
++                        FrameLayout.LayoutParams.MATCH_PARENT,
++                        FrameLayout.LayoutParams.WRAP_CONTENT,
++                        Gravity.TOP | Gravity.START));
++        float slop = ViewConfiguration.get(context).getScaledTouchSlop();
++        mMachine =
++                new AdaptiveGestureMachine(
++                        this,
++                        slop,
++                        70 * dp,
++                        160 * dp,
++                        60 * dp,
++                        ToolbarPositionController.isToolbarSetToTop(),
++                        TAP_TIMEOUT_MS);
++        mModelObserver =
++                new TabModelSelectorTabModelObserver(selector) {
++                    @Override
++                    public void didSelectTab(Tab tab, int type, int lastId) {
++                        refreshSoon();
++                    }
++
++                    @Override
++                    public void didAddTab(Tab tab, int type, int creationState, boolean markedForSelection) {
++                        refreshSoon();
++                    }
++
++                    @Override
++                    public void tabRemoved(Tab tab) {
++                        refreshSoon();
++                    }
++
++                    @Override
++                    public void didMoveTab(Tab tab, int newIndex, int curIndex) {
++                        refreshSoon();
++                    }
++
++                    @Override
++                    public void onTabsSelectionChanged() {
++                        refreshSoon();
++                    }
++                };
++        selector.getCurrentTabModelSupplier().addSyncObserver(model -> refreshSoon());
++    }
++
++    public void destroy() {
++        mHandler.removeCallbacksAndMessages(null);
++        cancelAnimators();
++        mModelObserver.destroy();
++        mContainer.removeView(mRail);
++    }
++
++    // BareAdaptiveTouch
++
++    @Override
++    public boolean onInterceptTouch(MotionEvent event) {
++        if (event.getActionMasked() != MotionEvent.ACTION_DOWN) return false;
++        if (mMachine.isGestureActive()) return false;
++        TabModel model = mSelector.getCurrentModel();
++        if (model == null || model.getCount() == 0) return false;
++        View locationBar = mContainer.findViewById(R.id.location_bar);
++        View urlBar = mContainer.findViewById(R.id.url_bar);
++        if (locationBar == null || locationBar.getWidth() == 0) return false;
++        // While the address is being typed the stock bar owns every touch.
++        if (urlBar != null && urlBar.hasFocus()) return false;
++        float x = event.getRawX();
++        float y = event.getRawY();
++        locationBar.getLocationOnScreen(mTemp);
++        boolean inPill =
++                x >= mTemp[0]
++                        && x <= mTemp[0] + locationBar.getWidth()
++                        && y >= mTemp[1]
++                        && y <= mTemp[1] + locationBar.getHeight();
++        boolean inRail = false;
++        if (mExpanded) {
++            mRail.getLocationOnScreen(mTemp);
++            inRail = y >= mTemp[1] && y <= mTemp[1] + mRail.getHeight();
++        }
++        if (!inPill && !inRail) return false;
++        mMachine.setBarOnTop(ToolbarPositionController.isToolbarSetToTop());
++        mMachine.onDown(x, y, event.getEventTime());
++        return true;
++    }
++
++    @Override
++    public boolean isGestureActive() {
++        return mMachine.isGestureActive();
++    }
++
++    @Override
++    public boolean onTouch(MotionEvent event) {
++        float x = event.getRawX();
++        float y = event.getRawY();
++        switch (event.getActionMasked()) {
++            case MotionEvent.ACTION_MOVE:
++                mMachine.onMove(x, y, event.getEventTime());
++                return true;
++            case MotionEvent.ACTION_UP:
++                mMachine.onUp(x, y, event.getEventTime());
++                return true;
++            case MotionEvent.ACTION_CANCEL:
++            case MotionEvent.ACTION_POINTER_DOWN:
++                // One finger only: a second one ends the gesture.
++                mMachine.onCancel();
++                return true;
++            default:
++                return true;
++        }
++    }
++
++    // AdaptiveGestureMachine.Listener
++
++    @Override
++    public void onTap(float rawX) {
++        if (!mExpanded) {
++            expand();
++            scheduleCollapse(IDLE_COLLAPSE_MS);
++            return;
++        }
++        mRail.getLocationOnScreen(mTemp);
++        int index = mRail.indexAt(rawX - mTemp[0]);
++        int active = mSelector.getCurrentModel().index();
++        if (index == active) {
++            collapseNow();
++            editAddress();
++        } else if (index >= 0) {
++            selectTab(index);
++            scheduleCollapse();
++        } else {
++            collapse();
++        }
++    }
++
++    @Override
++    public void onDragStart() {
++        mHandler.removeCallbacks(mCollapse);
++        if (!mExpanded) expand();
++        cancelPositionAnimator();
++        mDragBase = mRail.getPosition();
++    }
++
++    @Override
++    public void onDrag(float dx) {
++        float max = Math.max(0, mRail.chipCount() - 1);
++        float p = mDragBase - dx / mRail.step();
++        // Past the first or last tab the row gives a little and then holds.
++        if (p < 0) p = p * 0.25f;
++        if (p > max) p = max + (p - max) * 0.25f;
++        mRail.setPosition(p);
++    }
++
++    @Override
++    public void onDragEnd(float dx, float velocityX) {
++        int max = mRail.chipCount() - 1;
++        float flick = -velocityX * 0.12f / mRail.step();
++        int target = Math.max(0, Math.min(max, Math.round(mRail.getPosition() + flick)));
++        animatePosition(target);
++        if (target != mSelector.getCurrentModel().index()) {
++            ActionHaptics.tick(mRail);
++            selectTab(target);
++        }
++        scheduleCollapse();
++    }
++
++    @Override
++    public void onPullStart() {}
++
++    @Override
++    public void onPull(float distance) {}
++
++    @Override
++    public void onPullEnd(int stage) {
++        if (mExpanded) scheduleCollapse();
++    }
++
++    @Override
++    public void onStageCrossed(int stage) {
++        ActionHaptics.tick(mRail);
++    }
++
++    @Override
++    public void onCancel() {
++        if (mExpanded) scheduleCollapse();
++    }
++
++    // The row
++
++    private void expand() {
++        TabModel model = mSelector.getCurrentModel();
++        if (model == null || model.getCount() == 0) return;
++        View locationBar = mContainer.findViewById(R.id.location_bar);
++        if (locationBar == null) return;
++        mContainer.getLocationOnScreen(mTemp);
++        int containerLeft = mTemp[0];
++        int containerTop = mTemp[1];
++        locationBar.getLocationOnScreen(mTemp);
++        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) mRail.getLayoutParams();
++        lp.height = locationBar.getHeight();
++        lp.topMargin = mTemp[1] - containerTop;
++        lp.leftMargin = 0;
++        mRail.setLayoutParams(lp);
++        mRail.setCardWidth(locationBar.getWidth());
++        refreshNow();
++        mRail.setPosition(model.index());
++        mExpanded = true;
++        animateExpansion(1f);
++        setButtonsAlpha(0f);
++    }
++
++    private void collapse() {
++        if (!mExpanded) return;
++        mExpanded = false;
++        animateExpansion(0f);
++        setButtonsAlpha(1f);
++    }
++
++    private void collapseNow() {
++        mHandler.removeCallbacks(mCollapse);
++        mExpanded = false;
++        if (mExpansionAnimator != null) mExpansionAnimator.cancel();
++        mRail.setExpansion(0f);
++        setButtonsAlpha(1f);
++    }
++
++    private void scheduleCollapse() {
++        scheduleCollapse(COLLAPSE_DELAY_MS);
++    }
++
++    private void scheduleCollapse(long delayMs) {
++        mHandler.removeCallbacks(mCollapse);
++        mHandler.postDelayed(mCollapse, delayMs);
++    }
++
++    private void setButtonsAlpha(float alpha) {
++        View buttons = mContainer.findViewById(R.id.toolbar_buttons);
++        if (buttons != null) buttons.animate().alpha(alpha).setDuration(180).start();
++    }
++
++    private void animateExpansion(float to) {
++        if (mExpansionAnimator != null) mExpansionAnimator.cancel();
++        ValueAnimator a = ValueAnimator.ofFloat(mRail.getExpansion(), to);
++        a.setDuration(220);
++        a.addUpdateListener(v -> mRail.setExpansion((float) v.getAnimatedValue()));
++        mExpansionAnimator = a;
++        a.start();
++    }
++
++    private void animatePosition(float to) {
++        cancelPositionAnimator();
++        ValueAnimator a = ValueAnimator.ofFloat(mRail.getPosition(), to);
++        a.setDuration(320);
++        a.setInterpolator(new android.view.animation.DecelerateInterpolator(2f));
++        a.addUpdateListener(v -> mRail.setPosition((float) v.getAnimatedValue()));
++        mPositionAnimator = a;
++        a.start();
++    }
++
++    private void cancelPositionAnimator() {
++        if (mPositionAnimator != null) mPositionAnimator.cancel();
++        mPositionAnimator = null;
++    }
++
++    private void cancelAnimators() {
++        cancelPositionAnimator();
++        if (mExpansionAnimator != null) mExpansionAnimator.cancel();
++        mExpansionAnimator = null;
++    }
++
++    private void selectTab(int index) {
++        TabModel model = mSelector.getCurrentModel();
++        if (index < 0 || index >= model.getCount()) return;
++        TabModelUtils.setIndex(model, index);
++        animatePosition(index);
++    }
++
++    /** Hands a tap to the stock address bar, which starts editing as it always does. */
++    private void editAddress() {
++        View locationBar = mContainer.findViewById(R.id.location_bar);
++        if (locationBar == null) return;
++        long now = SystemClock.uptimeMillis();
++        float cx = locationBar.getWidth() / 2f;
++        float cy = locationBar.getHeight() / 2f;
++        MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cx, cy, 0);
++        MotionEvent up = MotionEvent.obtain(now, now + 40, MotionEvent.ACTION_UP, cx, cy, 0);
++        locationBar.dispatchTouchEvent(down);
++        locationBar.dispatchTouchEvent(up);
++        down.recycle();
++        up.recycle();
++    }
++
++    // Tab data
++
++    private void refreshSoon() {
++        // Not while a finger is on the row: the data changes under it only after it lets go.
++        if (mRefreshPending) return;
++        mRefreshPending = true;
++        mHandler.post(
++                () -> {
++                    mRefreshPending = false;
++                    if (mMachine.isGestureActive()) {
++                        refreshSoon();
++                        return;
++                    }
++                    if (mExpanded) refreshNow();
++                });
++    }
++
++    private void refreshNow() {
++        TabModel model = mSelector.getCurrentModel();
++        List<AdaptiveRailView.Chip> chips = new ArrayList<>();
++        for (int i = 0; i < model.getCount(); i++) {
++            Tab tab = model.getTabAt(i);
++            chips.add(chipFor(tab));
++        }
++        mRail.setChips(chips);
++        if (mPositionAnimator == null || !mPositionAnimator.isRunning()) {
++            mRail.setPosition(Math.max(0, model.index()));
++        }
++    }
++
++    private AdaptiveRailView.Chip chipFor(@Nullable Tab tab) {
++        if (tab == null) return new AdaptiveRailView.Chip("", null);
++        GURL url = tab.getUrl();
++        String label = "";
++        if (url != null && url.isValid() && url.getScheme().startsWith("http")) {
++            label = UrlFormatter.formatUrlForDisplayOmitSchemePathAndTrivialSubdomains(url);
++        }
++        if (label.isEmpty()) label = tab.getTitle();
++        Bitmap favicon = TabFavicon.getBitmap(tab);
++        return new AdaptiveRailView.Chip(label == null ? "" : label, favicon);
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachine.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachine.java
+new file mode 100644
+index 00000000000..3998a614c5c
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachine.java
+@@ -0,0 +1,201 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.bare.adaptive;
++
++/**
++ * The gesture rules of the Adaptive address bar, apart from any view so they can be tested with
++ * recorded touches. One finger, one gesture: the direction is fixed when the finger first leaves
++ * the touch slop and does not change until it lifts.
++ *
++ * <p>Vertical distance is always measured toward the web page: down on a top bar, up on a bottom
++ * bar.
++ */
++public final class AdaptiveGestureMachine {
++    /** What the machine reports. All distances are in pixels. */
++    public interface Listener {
++        /** A touch that never left the slop and ended soon enough. */
++        void onTap(float x);
++
++        void onDragStart();
++
++        /** Horizontal distance since the drag started. */
++        void onDrag(float dx);
++
++        void onDragEnd(float dx, float velocityX);
++
++        void onPullStart();
++
++        /** Distance toward the page since the pull started; negative while pulling back. */
++        void onPull(float distance);
++
++        /** {@code stage} is 0 for nothing, 1 for thumbnails, 2 for the tab switcher, -1 to close. */
++        void onPullEnd(int stage);
++
++        /** A stage line was crossed on the way out; used for the haptic tick. */
++        void onStageCrossed(int stage);
++
++        void onCancel();
++    }
++
++    private enum Mode {
++        IDLE,
++        PENDING,
++        DRAG,
++        PULL,
++        IGNORE
++    }
++
++    private final Listener mListener;
++    private final float mSlop;
++    private final float mFirstPull;
++    private final float mSecondPull;
++    private final float mSecondPullFromCarousel;
++    private int mToward;
++    private final long mTapTimeoutMs;
++
++    private Mode mMode = Mode.IDLE;
++    private boolean mCarouselOpen;
++    private float mDownX;
++    private float mDownY;
++    private long mDownTime;
++    private float mOriginX;
++    private float mOriginY;
++    private float mLastX;
++    private long mLastTime;
++    private float mVelocityX;
++    private int mStage;
++
++    public AdaptiveGestureMachine(
++            Listener listener,
++            float slop,
++            float firstPull,
++            float secondPull,
++            float secondPullFromCarousel,
++            boolean barOnTop,
++            long tapTimeoutMs) {
++        mListener = listener;
++        mSlop = slop;
++        mFirstPull = firstPull;
++        mSecondPull = secondPull;
++        mSecondPullFromCarousel = secondPullFromCarousel;
++        mToward = barOnTop ? 1 : -1;
++        mTapTimeoutMs = tapTimeoutMs;
++    }
++
++    /** The bar can be moved between top and bottom while the app runs. */
++    public void setBarOnTop(boolean barOnTop) {
++        mToward = barOnTop ? 1 : -1;
++    }
++
++    /** Whether the thumbnail carousel is showing, which changes what a pull means. */
++    public void setCarouselOpen(boolean open) {
++        mCarouselOpen = open;
++    }
++
++    public boolean isGestureActive() {
++        return mMode != Mode.IDLE;
++    }
++
++    public void onDown(float x, float y, long timeMs) {
++        if (mMode != Mode.IDLE) onCancel();
++        mMode = Mode.PENDING;
++        mDownX = x;
++        mDownY = y;
++        mDownTime = timeMs;
++        mLastX = x;
++        mLastTime = timeMs;
++        mVelocityX = 0f;
++        mStage = 0;
++    }
++
++    public void onMove(float x, float y, long timeMs) {
++        if (mMode == Mode.IDLE || mMode == Mode.IGNORE) return;
++        updateVelocity(x, timeMs);
++        if (mMode == Mode.PENDING) {
++            float dx = x - mDownX;
++            float dy = y - mDownY;
++            if (Math.hypot(dx, dy) < mSlop) return;
++            if (Math.abs(dy) > Math.abs(dx)) {
++                boolean towardPage = mToward * dy > 0;
++                if (!towardPage && !mCarouselOpen) {
++                    mMode = Mode.IGNORE;
++                    return;
++                }
++                mMode = Mode.PULL;
++                mOriginY = y;
++                mListener.onPullStart();
++            } else {
++                mMode = Mode.DRAG;
++                mOriginX = x;
++                mListener.onDragStart();
++            }
++        }
++        if (mMode == Mode.DRAG) {
++            mListener.onDrag(x - mOriginX);
++        } else if (mMode == Mode.PULL) {
++            float distance = mToward * (y - mOriginY);
++            // A pull that starts with the carousel up is measured from the carousel's own rest.
++            mListener.onPull(distance);
++            int stage = stageFor(distance);
++            if (stage > mStage) mListener.onStageCrossed(stage);
++            mStage = stage;
++        }
++    }
++
++    public void onUp(float x, float y, long timeMs) {
++        Mode mode = mMode;
++        mMode = Mode.IDLE;
++        switch (mode) {
++            case PENDING:
++                if (timeMs - mDownTime <= mTapTimeoutMs) mListener.onTap(x);
++                else mListener.onCancel();
++                break;
++            case DRAG:
++                updateVelocity(x, timeMs);
++                mListener.onDragEnd(x - mOriginX, mVelocityX);
++                break;
++            case PULL:
++                {
++                    float distance = mToward * (y - mOriginY);
++                    int stage = stageFor(distance);
++                    if (mCarouselOpen && distance <= -mSlop) stage = -1;
++                    mListener.onPullEnd(stage);
++                    break;
++                }
++            case IGNORE:
++                mListener.onCancel();
++                break;
++            default:
++                break;
++        }
++    }
++
++    public void onCancel() {
++        if (mMode == Mode.IDLE) return;
++        mMode = Mode.IDLE;
++        mListener.onCancel();
++    }
++
++    /** 0, 1 or 2 for how far the pull has gone. */
++    private int stageFor(float distance) {
++        if (mCarouselOpen) {
++            if (distance >= mSecondPullFromCarousel) return 2;
++            return 1;
++        }
++        if (distance >= mSecondPull) return 2;
++        if (distance >= mFirstPull) return 1;
++        return 0;
++    }
++
++    private void updateVelocity(float x, long timeMs) {
++        long dt = timeMs - mLastTime;
++        if (dt > 0) {
++            float v = (x - mLastX) / dt * 1000f;
++            mVelocityX = mVelocityX == 0f ? v : 0.5f * mVelocityX + 0.5f * v;
++            mLastX = x;
++            mLastTime = timeMs;
++        }
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java
+new file mode 100644
+index 00000000000..4424a3f30d5
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveRailView.java
+@@ -0,0 +1,180 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.bare.adaptive;
++
++import android.content.Context;
++import android.content.res.Configuration;
++import android.graphics.Bitmap;
++import android.graphics.Canvas;
++import android.graphics.Paint;
++import android.graphics.RectF;
++import android.view.View;
++
++import androidx.annotation.Nullable;
++
++import java.util.ArrayList;
++import java.util.List;
++
++/**
++ * The row of tab chips that opens over the address bar. It draws the tabs of the current model,
++ * keeps none of its own, and is told where the row is: {@code position} is the index (fractional
++ * while a finger moves it) that sits in the middle.
++ */
++final class AdaptiveRailView extends View {
++    /** One tab as the row shows it. */
++    static final class Chip {
++        final String mLabel;
++        final @Nullable Bitmap mFavicon;
++
++        Chip(String label, @Nullable Bitmap favicon) {
++            mLabel = label;
++            mFavicon = favicon;
++        }
++    }
++
++    private final List<Chip> mChips = new ArrayList<>();
++    private final Paint mFill = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Paint mText = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Paint mIcon = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
++    private final RectF mRect = new RectF();
++    private final float mDp;
++    private final boolean mNight;
++    private float mPosition;
++    private float mExpansion;
++    private float mCardWidth;
++
++    AdaptiveRailView(Context context) {
++        super(context);
++        mDp = context.getResources().getDisplayMetrics().density;
++        mNight =
++                (context.getResources().getConfiguration().uiMode
++                                & Configuration.UI_MODE_NIGHT_MASK)
++                        == Configuration.UI_MODE_NIGHT_YES;
++        mText.setTextSize(14f * mDp);
++        mText.setColor(mNight ? 0xFFEDEDF0 : 0xFF1B1B1F);
++        setVisibility(GONE);
++        setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
++    }
++
++    void setChips(List<Chip> chips) {
++        mChips.clear();
++        mChips.addAll(chips);
++        invalidate();
++    }
++
++    void setCardWidth(float widthPx) {
++        mCardWidth = widthPx;
++        invalidate();
++    }
++
++    float getCardWidth() {
++        return mCardWidth;
++    }
++
++    /** Distance between the middles of two neighbouring chips. */
++    float step() {
++        return mCardWidth + 10f * mDp;
++    }
++
++    void setPosition(float position) {
++        mPosition = position;
++        invalidate();
++    }
++
++    float getPosition() {
++        return mPosition;
++    }
++
++    void setExpansion(float expansion) {
++        mExpansion = expansion;
++        setVisibility(expansion > 0f ? VISIBLE : GONE);
++        invalidate();
++    }
++
++    float getExpansion() {
++        return mExpansion;
++    }
++
++    int chipCount() {
++        return mChips.size();
++    }
++
++    /** The chip under x, or -1 for the gaps and the edges. */
++    int indexAt(float x) {
++        float offset = (x - getWidth() / 2f) / step();
++        int index = Math.round(mPosition + offset);
++        if (index < 0 || index >= mChips.size()) return -1;
++        float centre = getWidth() / 2f + (index - mPosition) * step();
++        return Math.abs(x - centre) <= mCardWidth / 2f ? index : -1;
++    }
++
++    @Override
++    protected void onDraw(Canvas canvas) {
++        if (mExpansion <= 0f || mChips.isEmpty() || mCardWidth <= 0f) return;
++        float w = getWidth();
++        float h = getHeight();
++        int nearest = Math.round(mPosition);
++        for (int i = Math.max(0, nearest - 2); i <= Math.min(mChips.size() - 1, nearest + 2); i++) {
++            float d = i - mPosition;
++            float centre = w / 2f + d * step();
++            if (centre + mCardWidth / 2f < 0 || centre - mCardWidth / 2f > w) continue;
++            float ad = Math.min(1f, Math.abs(d));
++            float alpha = 1f - ad * (1f - mExpansion);
++            float scale = 1f - 0.06f * ad;
++            boolean candidate = Math.abs(d) < 0.5f;
++            drawChip(canvas, mChips.get(i), centre, h, scale, alpha, candidate);
++        }
++    }
++
++    private void drawChip(
++            Canvas canvas,
++            Chip chip,
++            float centre,
++            float height,
++            float scale,
++            float alpha,
++            boolean candidate) {
++        int a = Math.round(255 * alpha);
++        canvas.save();
++        canvas.translate(centre, height / 2f);
++        canvas.scale(scale, scale);
++        float half = mCardWidth / 2f;
++        float chipH = height - 8f * mDp;
++        mRect.set(-half, -chipH / 2f, half, chipH / 2f);
++        int fill =
++                candidate ? (mNight ? 0xFF3A3B42 : 0xFFFFFFFF) : (mNight ? 0xFF2A2B30 : 0xFFE7E8EE);
++        mFill.setColor(fill);
++        mFill.setAlpha(a);
++        canvas.drawRoundRect(mRect, chipH / 2f, chipH / 2f, mFill);
++
++        float icon = 22f * mDp;
++        float pad = 13f * mDp;
++        float iconLeft = -half + pad;
++        mRect.set(iconLeft, -icon / 2f, iconLeft + icon, icon / 2f);
++        if (chip.mFavicon != null && !chip.mFavicon.isRecycled()) {
++            mIcon.setAlpha(a);
++            canvas.drawBitmap(chip.mFavicon, null, mRect, mIcon);
++        } else {
++            mFill.setColor(mNight ? 0xFF4B4C55 : 0xFFD3D5DE);
++            mFill.setAlpha(a);
++            canvas.drawRoundRect(mRect, 7f * mDp, 7f * mDp, mFill);
++            mText.setAlpha(a);
++            String initial = chip.mLabel.isEmpty() ? "" : chip.mLabel.substring(0, 1).toUpperCase();
++            float tw = mText.measureText(initial);
++            Paint.FontMetrics fm = mText.getFontMetrics();
++            canvas.drawText(initial, mRect.centerX() - tw / 2f, -(fm.ascent + fm.descent) / 2f, mText);
++        }
++        mText.setAlpha(a);
++        float textLeft = iconLeft + icon + 8f * mDp;
++        float room = half - pad - textLeft;
++        CharSequence label = chip.mLabel;
++        int fit = mText.breakText(label, 0, label.length(), true, room, null);
++        String shown =
++                fit < label.length() && fit > 1 ? label.subSequence(0, fit - 1) + "…" : label.subSequence(0, fit).toString();
++        Paint.FontMetrics fm = mText.getFontMetrics();
++        canvas.drawText(shown, textLeft, -(fm.ascent + fm.descent) / 2f, mText);
++        canvas.restore();
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+index 5f89ec4e712..679bcda308a 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+@@ -66,6 +66,7 @@ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+ import org.chromium.cc.input.BrowserControlsState;
+ import org.chromium.chrome.R;
++import org.chromium.chrome.browser.bare.adaptive.AdaptiveBarController;
+ import org.chromium.chrome.browser.ActivityTabProvider;
+ import org.chromium.chrome.browser.ActivityTabProvider.ActivityTabTabObserver;
+ import org.chromium.chrome.browser.IntentHandler;
+@@ -3073,6 +3074,7 @@ public class ToolbarManager
+                     // Bare: the Adaptive bar has room for the menu and one pinned icon at the
+                     // end; the rest stay pinned and are reached from the menu.
+                     if (BottomBarConfigUtils.isAdaptiveLayout()) {
++                        startAdaptiveBar();
+                         mExtensionsToolbarCoordinator
+                                 .getActionListWidthConsumer()
+                                 .updateVisibility(
+@@ -3320,7 +3322,22 @@ public class ToolbarManager
+ 
+     /** Call to tear down all of the toolbar dependencies. */
+     @SuppressWarnings("NullAway")
++    /** Bare: the Adaptive address bar's tab row and gestures. */
++    private @Nullable AdaptiveBarController mAdaptiveBar;
++
++    private void startAdaptiveBar() {
++        TabModelSelector selector = mTabModelSelectorSupplier.get();
++        if (mAdaptiveBar != null || selector == null || mIsCustomTab) return;
++        mAdaptiveBar = new AdaptiveBarController(mActivity, mControlContainer, selector);
++        mControlContainer.setBareAdaptiveTouch(mAdaptiveBar);
++    }
++
+     public void destroy() {
++        if (mAdaptiveBar != null) {
++            mControlContainer.setBareAdaptiveTouch(null);
++            mAdaptiveBar.destroy();
++            mAdaptiveBar = null;
++        }
+         if (mIsDestroyed) return;
+         mIsDestroyed = true;
+ 
+diff --git a/chrome/browser/ui/android/toolbar/BUILD.gn b/chrome/browser/ui/android/toolbar/BUILD.gn
+index 0b110ac1f9c..44962867d3b 100644
+--- a/chrome/browser/ui/android/toolbar/BUILD.gn
++++ b/chrome/browser/ui/android/toolbar/BUILD.gn
+@@ -204,6 +204,7 @@ android_library("core_java") {
+     "java/src/org/chromium/chrome/browser/toolbar/signin_button/SigninButtonViewBinder.java",
+     "java/src/org/chromium/chrome/browser/toolbar/tips/BottomOmniboxTipsPromoHandler.java",
+     "java/src/org/chromium/chrome/browser/toolbar/top/ActionModeController.java",
++    "java/src/org/chromium/chrome/browser/toolbar/top/BareAdaptiveTouch.java",
+     "java/src/org/chromium/chrome/browser/toolbar/top/AiOverlayMicrophoneButtonView.java",
+     "java/src/org/chromium/chrome/browser/toolbar/top/CaptureReadinessResult.java",
+     "java/src/org/chromium/chrome/browser/toolbar/top/NavigationPopup.java",
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/BareAdaptiveTouch.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/BareAdaptiveTouch.java
+new file mode 100644
+index 00000000000..f70f1e3dd40
+--- /dev/null
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/BareAdaptiveTouch.java
+@@ -0,0 +1,22 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.toolbar.top;
++
++import android.view.MotionEvent;
++
++/**
++ * The Adaptive address bar's hold on touches in the toolbar container. It sees a touch before the
++ * stock toolbar swipe does, so the two never run together.
++ */
++public interface BareAdaptiveTouch {
++    /** Whether this touch starts a gesture that the Adaptive bar takes. */
++    boolean onInterceptTouch(MotionEvent event);
++
++    /** Whether a gesture it took is still going. */
++    boolean isGestureActive();
++
++    /** The rest of a gesture it took. */
++    boolean onTouch(MotionEvent event);
++}
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarControlContainer.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarControlContainer.java
+index 08a2f0b05fd..81c9a5f3b65 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarControlContainer.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarControlContainer.java
+@@ -142,6 +142,13 @@ public class ToolbarControlContainer extends OptimizedFrameLayout
+     // Whether the current touch gesture started on mTabStripInputView.
+     private boolean mIsTabStripInputViewGesture;
+     private final ObserverList<TouchEventObserver> mTouchEventObservers = new ObserverList<>();
++
++    /** Bare: the Adaptive address bar, which takes its touches before the stock swipe does. */
++    private @Nullable BareAdaptiveTouch mBareAdaptiveTouch;
++
++    public void setBareAdaptiveTouch(@Nullable BareAdaptiveTouch touch) {
++        mBareAdaptiveTouch = touch;
++    }
+     private final Callback<Boolean> mOnXrSpaceModeChanged = this::onXrSpaceModeChanged;
+     private final Callback<Resource> mOnResourceCaptureCallback = this::onToolbarCaptureUpdated;
+     private final Callback<Integer> mVerticalTabsWidthObserver =
+@@ -1233,6 +1240,9 @@ public class ToolbarControlContainer extends OptimizedFrameLayout
+ 
+     @Override
+     public boolean onTouchEvent(MotionEvent event) {
++        if (mBareAdaptiveTouch != null && mBareAdaptiveTouch.isGestureActive()) {
++            return mBareAdaptiveTouch.onTouch(event);
++        }
+         // Don't eat the event if we don't have a handler.
+         if (mSwipeGestureListener == null) return false;
+ 
+@@ -1278,6 +1288,8 @@ public class ToolbarControlContainer extends OptimizedFrameLayout
+         // a drag in the find toolbar's text field) or in the uncovered area around it.
+         if (getBelowToolbarTouchArea(event) != BelowToolbarTouchArea.NOT_APPLICABLE) return false;
+ 
++        if (mBareAdaptiveTouch != null && mBareAdaptiveTouch.onInterceptTouch(event)) return true;
++
+         if (mSwipeGestureListener != null && mSwipeGestureListener.onTouchEvent(event)) return true;
+ 
+         for (TouchEventObserver o : mTouchEventObservers) {
