@@ -1,0 +1,309 @@
+diff --git a/chrome/android/junit/BUILD.gn b/chrome/android/junit/BUILD.gn
+index 3c96a880ac9..8fd5ff3b49b 100644
+--- a/chrome/android/junit/BUILD.gn
++++ b/chrome/android/junit/BUILD.gn
+@@ -452,6 +452,8 @@ if (is_android) {
+       "src/org/chromium/chrome/browser/bare/BareWelcomeTranslatePageUnitTest.java",
+       "src/org/chromium/chrome/browser/bare/settings/BareTranslateSettingsScreenUnitTest.java",
+       "src/org/chromium/chrome/browser/bare/BareTabSwitcherUnitTest.java",
++      "src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachineUnitTest.java",
++      "src/org/chromium/chrome/browser/bare/adaptive/BareAdaptiveHostnameUnitTest.java",
+       "src/org/chromium/chrome/browser/bare/BareToolbarActionCatalogueUnitTest.java",
+       "src/org/chromium/chrome/browser/bare/BareVerticalTabsDrawerUnitTest.java",
+       "src/org/chromium/chrome/browser/bare/settings/BareSettingsLayoutUnitTest.java",
+diff --git a/chrome/android/junit/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachineUnitTest.java b/chrome/android/junit/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachineUnitTest.java
+new file mode 100644
+index 00000000000..e8ee020b1b1
+--- /dev/null
++++ b/chrome/android/junit/src/org/chromium/chrome/browser/bare/adaptive/AdaptiveGestureMachineUnitTest.java
+@@ -0,0 +1,221 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.bare.adaptive;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++import org.junit.Test;
++
++import java.util.ArrayList;
++import java.util.List;
++
++/** Unit tests for {@link AdaptiveGestureMachine}, with touches written out by hand. */
++public class AdaptiveGestureMachineUnitTest {
++    private static final float SLOP = 8f;
++    private static final float FIRST = 70f;
++    private static final float SECOND = 160f;
++    private static final float SECOND_FROM_CAROUSEL = 60f;
++
++    private final List<String> mEvents = new ArrayList<>();
++    private float mLastDrag;
++    private float mLastPull;
++
++    private final AdaptiveGestureMachine.Listener mListener =
++            new AdaptiveGestureMachine.Listener() {
++                @Override
++                public void onTap(float x, float y) {
++                    mEvents.add("tap");
++                }
++
++                @Override
++                public void onDragStart() {
++                    mEvents.add("dragStart");
++                }
++
++                @Override
++                public void onDrag(float dx) {
++                    mLastDrag = dx;
++                }
++
++                @Override
++                public void onDragEnd(float dx, float velocityX) {
++                    mEvents.add("dragEnd");
++                }
++
++                @Override
++                public void onPullStart() {
++                    mEvents.add("pullStart");
++                }
++
++                @Override
++                public void onPull(float distance) {
++                    mLastPull = distance;
++                }
++
++                @Override
++                public void onPullEnd(int stage) {
++                    mEvents.add("pullEnd" + stage);
++                }
++
++                @Override
++                public void onStageCrossed(int stage) {
++                    mEvents.add("cross" + stage);
++                }
++
++                @Override
++                public void onCancel() {
++                    mEvents.add("cancel");
++                }
++            };
++
++    private AdaptiveGestureMachine machine(boolean barOnTop) {
++        return new AdaptiveGestureMachine(
++                mListener, SLOP, FIRST, SECOND, SECOND_FROM_CAROUSEL, barOnTop, 300);
++    }
++
++    @Test
++    public void quickTouchIsATap() {
++        AdaptiveGestureMachine m = machine(false);
++        m.onDown(100, 100, 0);
++        m.onMove(102, 101, 20);
++        m.onUp(102, 101, 80);
++        assertEquals(List.of("tap"), mEvents);
++    }
++
++    @Test
++    public void longStillTouchIsNotATap() {
++        AdaptiveGestureMachine m = machine(false);
++        m.onDown(100, 100, 0);
++        m.onUp(100, 100, 900);
++        assertEquals(List.of("cancel"), mEvents);
++    }
++
++    @Test
++    public void sidewaysMoveIsADragFromWhereTheSlopEnded() {
++        AdaptiveGestureMachine m = machine(false);
++        m.onDown(100, 100, 0);
++        m.onMove(120, 103, 20);
++        assertEquals(List.of("dragStart"), mEvents);
++        assertEquals(0f, mLastDrag, 0.01f);
++        m.onMove(170, 103, 60);
++        assertEquals(50f, mLastDrag, 0.01f);
++        m.onUp(170, 103, 80);
++        assertEquals(List.of("dragStart", "dragEnd"), mEvents);
++    }
++
++    @Test
++    public void directionStaysLockedOnceChosen() {
++        AdaptiveGestureMachine m = machine(false);
++        m.onDown(100, 500, 0);
++        m.onMove(130, 502, 20);
++        m.onMove(135, 300, 40);
++        m.onUp(135, 300, 60);
++        assertFalse(mEvents.contains("pullStart"));
++        assertEquals(List.of("dragStart", "dragEnd"), mEvents);
++    }
++
++    @Test
++    public void pullTowardThePageFromABottomBarGoesUp() {
++        AdaptiveGestureMachine m = machine(false);
++        m.onDown(100, 1000, 0);
++        m.onMove(101, 980, 20);
++        assertEquals(List.of("pullStart"), mEvents);
++        m.onMove(101, 900, 60);
++        assertEquals(List.of("pullStart", "cross1"), mEvents);
++        m.onMove(101, 800, 100);
++        assertEquals(List.of("pullStart", "cross1", "cross2"), mEvents);
++        m.onUp(101, 800, 120);
++        assertEquals("pullEnd2", mEvents.get(mEvents.size() - 1));
++    }
++
++    @Test
++    public void shortPullEndsAtStageOne() {
++        AdaptiveGestureMachine m = machine(false);
++        m.onDown(100, 1000, 0);
++        m.onMove(100, 990, 10);
++        m.onMove(100, 900, 50);
++        m.onUp(100, 900, 70);
++        assertEquals("pullEnd1", mEvents.get(mEvents.size() - 1));
++    }
++
++    @Test
++    public void pullTooShortForThumbnailsEndsAtZero() {
++        AdaptiveGestureMachine m = machine(false);
++        m.onDown(100, 1000, 0);
++        m.onMove(100, 985, 10);
++        m.onMove(100, 960, 30);
++        m.onUp(100, 960, 50);
++        assertEquals("pullEnd0", mEvents.get(mEvents.size() - 1));
++    }
++
++    @Test
++    public void topBarPullsDown() {
++        AdaptiveGestureMachine m = machine(true);
++        m.onDown(100, 100, 0);
++        m.onMove(100, 125, 20);
++        m.onMove(100, 200, 60);
++        // Measured from where the pull began, just past the slop.
++        assertEquals(75f, mLastPull, 0.01f);
++        m.onUp(100, 200, 80);
++        assertEquals("pullEnd1", mEvents.get(mEvents.size() - 1));
++    }
++
++    @Test
++    public void pullAwayFromThePageIsIgnoredWithoutCarousel() {
++        AdaptiveGestureMachine m = machine(false);
++        m.onDown(100, 1000, 0);
++        m.onMove(100, 1030, 20);
++        m.onMove(100, 1100, 40);
++        m.onUp(100, 1100, 60);
++        assertFalse(mEvents.contains("pullStart"));
++        assertEquals(List.of("cancel"), mEvents);
++    }
++
++    @Test
++    public void withCarouselOpenASecondShortPullOpensTheSwitcher() {
++        AdaptiveGestureMachine m = machine(false);
++        m.setCarouselOpen(true);
++        m.onDown(100, 1000, 0);
++        m.onMove(100, 980, 20);
++        m.onMove(100, 910, 50);
++        m.onUp(100, 910, 70);
++        assertEquals("pullEnd2", mEvents.get(mEvents.size() - 1));
++    }
++
++    @Test
++    public void withCarouselOpenPullingBackCloses() {
++        AdaptiveGestureMachine m = machine(false);
++        m.setCarouselOpen(true);
++        m.onDown(100, 1000, 0);
++        m.onMove(100, 1020, 20);
++        m.onMove(100, 1060, 50);
++        m.onUp(100, 1060, 70);
++        assertEquals("pullEnd-1", mEvents.get(mEvents.size() - 1));
++    }
++
++    @Test
++    public void cancelEndsAGestureOnce() {
++        AdaptiveGestureMachine m = machine(false);
++        m.onDown(100, 100, 0);
++        m.onMove(150, 100, 20);
++        assertTrue(m.isGestureActive());
++        m.onCancel();
++        m.onCancel();
++        assertFalse(m.isGestureActive());
++        assertEquals(List.of("dragStart", "cancel"), mEvents);
++    }
++
++    @Test
++    public void aNewTouchEndsAnUnfinishedOne() {
++        AdaptiveGestureMachine m = machine(false);
++        m.onDown(100, 100, 0);
++        m.onMove(150, 100, 20);
++        m.onDown(300, 300, 40);
++        assertEquals(List.of("dragStart", "cancel"), mEvents);
++        assertTrue(m.isGestureActive());
++    }
++}
+diff --git a/chrome/android/junit/src/org/chromium/chrome/browser/bare/adaptive/BareAdaptiveHostnameUnitTest.java b/chrome/android/junit/src/org/chromium/chrome/browser/bare/adaptive/BareAdaptiveHostnameUnitTest.java
+new file mode 100644
+index 00000000000..8957503bd2b
+--- /dev/null
++++ b/chrome/android/junit/src/org/chromium/chrome/browser/bare/adaptive/BareAdaptiveHostnameUnitTest.java
+@@ -0,0 +1,50 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.bare.adaptive;
++
++import static org.junit.Assert.assertEquals;
++
++import org.junit.Test;
++
++import org.chromium.chrome.browser.toolbar.BareAdaptiveHostname;
++
++/** Unit tests for {@link BareAdaptiveHostname#hostOf}. */
++public class BareAdaptiveHostnameUnitTest {
++    @Test
++    public void dropsSchemeWwwAndPath() {
++        String text = "https://www.apple.com/iphone/compare/";
++        assertEquals("apple.com", BareAdaptiveHostname.hostOf(text, "https://www.apple.com".length()));
++    }
++
++    @Test
++    public void keepsOtherSubdomains() {
++        assertEquals("mail.google.com", BareAdaptiveHostname.hostOf("mail.google.com/inbox", 15));
++    }
++
++    @Test
++    public void keepsThePort() {
++        assertEquals("localhost:8080", BareAdaptiveHostname.hostOf("localhost:8080/x", 14));
++    }
++
++    @Test
++    public void dropsCredentials() {
++        assertEquals("example.org", BareAdaptiveHostname.hostOf("http://user:pw@example.org/", 26));
++    }
++
++    @Test
++    public void keepsAnInternationalNameAsShown() {
++        assertEquals("münchen.de", BareAdaptiveHostname.hostOf("münchen.de/a", 10));
++    }
++
++    @Test
++    public void wwwAloneStays() {
++        assertEquals("www.", BareAdaptiveHostname.hostOf("www.", 4));
++    }
++
++    @Test
++    public void noOriginEndUsesTheWholeText() {
++        assertEquals("example.com", BareAdaptiveHostname.hostOf("example.com/path", 0));
++    }
++}
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareAdaptiveHostname.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareAdaptiveHostname.java
+index 24ca832a540..641250891f2 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareAdaptiveHostname.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareAdaptiveHostname.java
+@@ -39,7 +39,7 @@ public final class BareAdaptiveHostname {
+      * without a scheme, a leading www. or a path. Taken from that text and not from the URL so that
+      * a name written in other scripts shows as the bar shows it, not as punycode.
+      */
+-    static String hostOf(String displayText, int originEnd) {
++    public static String hostOf(String displayText, int originEnd) {
+         int end = originEnd > 0 && originEnd <= displayText.length() ? originEnd : displayText.length();
+         String origin = displayText.substring(0, end);
+         int schemeEnd = origin.indexOf("://");
