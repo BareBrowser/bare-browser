@@ -1,0 +1,253 @@
+diff --git a/chrome/android/java/res/xml/bare_toolbar_preferences.xml b/chrome/android/java/res/xml/bare_toolbar_preferences.xml
+index 90a4dab722c..ea8dedc6325 100644
+--- a/chrome/android/java/res/xml/bare_toolbar_preferences.xml
++++ b/chrome/android/java/res/xml/bare_toolbar_preferences.xml
+@@ -18,12 +18,11 @@ found in the LICENSE file.
+             android:persistent="false"
+             android:title="@string/address_bar_settings" />
+ 
+-        <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
++        <androidx.preference.ListPreference
+             android:key="bare_toolbar_minimal"
+             android:order="1"
+             android:persistent="false"
+-            android:title="@string/bare_welcome_opt_minimal"
+-            android:summary="@string/bare_welcome_hint_minimal" />
++            android:title="@string/bare_address_bar_style_title" />
+ 
+         <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
+             android:key="bare_toolbar_always_visible"
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/settings/BareToolbarSettingsFragment.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/settings/BareToolbarSettingsFragment.java
+index 7d4024746c2..6c0fdc81712 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/settings/BareToolbarSettingsFragment.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/settings/BareToolbarSettingsFragment.java
+@@ -105,6 +105,7 @@ public class BareToolbarSettingsFragment extends ChromeBaseSettingsFragment {
+                     return true;
+                 });
+         updateMenuLeftAvailability();
++        updateAddressBarSwipeAvailability();
+ 
+         ChromeSwitchPreference addressBarSwipe = findPreference(PREF_ADDRESS_BAR_SWIPE);
+         assert addressBarSwipe != null;
+@@ -134,10 +135,8 @@ public class BareToolbarSettingsFragment extends ChromeBaseSettingsFragment {
+         super.onResume();
+         // The address bar's long press menu may have changed the layout or the position while
+         // this screen was behind another.
+-        ChromeSwitchPreference minimal = findPreference(PREF_MINIMAL);
+-        if (minimal != null && minimal.isVisible()) {
+-            minimal.setChecked(BottomBarConfigUtils.isMinimalLayoutChosen());
+-        }
++        ListPreference style = findPreference(PREF_MINIMAL);
++        if (style != null && style.isVisible()) updateStylePref(style);
+         ListPreference position = findPreference(PREF_ADDRESS_BAR_POSITION);
+         if (position != null && position.isVisible()) updateAddressBarPositionPref(position);
+         updateShortcutInPreview();
+@@ -159,6 +158,23 @@ public class BareToolbarSettingsFragment extends ChromeBaseSettingsFragment {
+                         : R.string.bare_toolbar_menu_left_summary);
+     }
+ 
++    private void updateStylePref(ListPreference style) {
++        String chosen = BareMinimalLayoutToggle.getStyle();
++        style.setValue(chosen);
++        style.setSummary(
++                BareMinimalLayoutToggle.STYLE_MINIMAL.equals(chosen)
++                        ? R.string.bare_address_bar_style_minimal_summary
++                        : BareMinimalLayoutToggle.STYLE_ADAPTIVE.equals(chosen)
++                                ? R.string.bare_address_bar_style_adaptive_summary
++                                : R.string.bare_address_bar_style_full_summary);
++    }
++
++    /** The Adaptive bar has its own sideways drag, so the older switch is out of the way. */
++    private void updateAddressBarSwipeAvailability() {
++        ChromeSwitchPreference swipe = findPreference(PREF_ADDRESS_BAR_SWIPE);
++        if (swipe != null) swipe.setVisible(!BottomBarConfigUtils.isAdaptiveLayoutChosen());
++    }
++
+     private static final String POSITION_TOP = "top";
+     private static final String POSITION_BOTTOM = "bottom";
+ 
+@@ -325,21 +341,35 @@ public class BareToolbarSettingsFragment extends ChromeBaseSettingsFragment {
+      * toolbar.
+      */
+     private void initGeneralPrefs() {
+-        ChromeSwitchPreference minimal = findPreference(PREF_MINIMAL);
+-        assert minimal != null;
++        ListPreference style = findPreference(PREF_MINIMAL);
++        assert style != null;
+         if (BareMinimalLayoutToggle.isAvailable(getContext())) {
+-            minimal.setChecked(BottomBarConfigUtils.isMinimalLayoutChosen());
+-            minimal.setOnPreferenceChangeListener(
++            style.setEntries(
++                    new CharSequence[] {
++                        getString(R.string.bare_address_bar_style_full),
++                        getString(R.string.bare_address_bar_style_minimal),
++                        getString(R.string.bare_address_bar_style_adaptive)
++                    });
++            style.setEntryValues(
++                    new CharSequence[] {
++                        BareMinimalLayoutToggle.STYLE_FULL,
++                        BareMinimalLayoutToggle.STYLE_MINIMAL,
++                        BareMinimalLayoutToggle.STYLE_ADAPTIVE
++                    });
++            updateStylePref(style);
++            style.setOnPreferenceChangeListener(
+                     (pref, newValue) -> {
+-                        BareMinimalLayoutToggle.set(getContext(), (boolean) newValue);
++                        BareMinimalLayoutToggle.setStyle(getContext(), (String) newValue);
++                        updateStylePref(style);
+                         // The shortcuts on offer, and where the shortcut is drawn, follow the
+                         // layout.
+                         updateShortcutInPreview();
+                         updateMenuLeftAvailability();
++                        updateAddressBarSwipeAvailability();
+                         return true;
+                     });
+         } else {
+-            minimal.setVisible(false);
++            style.setVisible(false);
+         }
+ 
+         ChromeSwitchPreference alwaysVisible = findPreference(PREF_ALWAYS_VISIBLE);
+diff --git a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
+index 5cd5ba0dafe..231563b76d6 100644
+--- a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
++++ b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
+@@ -478,6 +478,12 @@ public final class ChromePreferenceKeys {
+      */
+     public static final String BARE_MINIMAL_LAYOUT = "Bare.Appearance.MinimalLayout";
+ 
++    /**
++     * Toolbar setting: the Adaptive address bar, a centered pill that switches tabs and previews
++     * pages. Read once when the process starts, like the minimal layout.
++     */
++    public static final String BARE_ADAPTIVE_ADDRESS_BAR = "Bare.Appearance.AdaptiveAddressBar";
++
+     /** Toolbar setting: the menu button on the left end of the bottom bar and the first button on the right. */
+     public static final String BARE_MENU_ON_LEFT = "Bare.Toolbar.MenuOnLeft";
+ 
+@@ -1595,6 +1601,7 @@ public final class ChromePreferenceKeys {
+                 BARE_NEW_ICON_UNLOCKED,
+                 BARE_NEW_ICON_IN_USE,
+                 BARE_MINIMAL_LAYOUT,
++                BARE_ADAPTIVE_ADDRESS_BAR,
+                 BARE_MENU_ON_LEFT,
+                 BARE_FILTER_ENABLED,
+                 BARE_SMOOTH_SCROLLING,
+diff --git a/chrome/browser/ui/android/bottombar/java/src/org/chromium/chrome/browser/ui/bottombar/BottomBarConfigUtils.java b/chrome/browser/ui/android/bottombar/java/src/org/chromium/chrome/browser/ui/bottombar/BottomBarConfigUtils.java
+index 17cefa6faef..673c98788ab 100644
+--- a/chrome/browser/ui/android/bottombar/java/src/org/chromium/chrome/browser/ui/bottombar/BottomBarConfigUtils.java
++++ b/chrome/browser/ui/android/bottombar/java/src/org/chromium/chrome/browser/ui/bottombar/BottomBarConfigUtils.java
+@@ -149,6 +149,39 @@ public class BottomBarConfigUtils {
+     public static void setMinimalLayoutChosen(boolean minimal) {
+         ChromeSharedPreferences.getInstance()
+                 .writeBoolean(ChromePreferenceKeys.BARE_MINIMAL_LAYOUT, minimal);
++        // One style at a time: Adaptive only replaces the full layout.
++        if (minimal) setAdaptiveLayoutChosen(false);
++    }
++
++    /** What the Adaptive address bar setting said when the process started. */
++    private static @Nullable Boolean sAdaptiveLayout;
++
++    /**
++     * Whether this run uses the Adaptive address bar: chosen at start, and never together with the
++     * minimal layout, which stays as it is. Phone layouts only; the setting is not offered on
++     * tablets.
++     */
++    public static boolean isAdaptiveLayout() {
++        if (sAdaptiveLayout == null) {
++            sAdaptiveLayout = !isMinimalLayout() && isAdaptiveLayoutChosen();
++        }
++        return sAdaptiveLayout;
++    }
++
++    /** What the user has chosen, which is what the next start will use. */
++    public static boolean isAdaptiveLayoutChosen() {
++        return ChromeSharedPreferences.getInstance()
++                .readBoolean(ChromePreferenceKeys.BARE_ADAPTIVE_ADDRESS_BAR, false);
++    }
++
++    public static void setAdaptiveLayoutChosen(boolean adaptive) {
++        ChromeSharedPreferences.getInstance()
++                .writeBoolean(ChromePreferenceKeys.BARE_ADAPTIVE_ADDRESS_BAR, adaptive);
++    }
++
++    /** Whether the Adaptive choice differs from what is running. */
++    public static boolean isAdaptiveLayoutChangePending() {
++        return (!isMinimalLayoutChosen() && isAdaptiveLayoutChosen()) != isAdaptiveLayout();
+     }
+ 
+     /** Whether the menu button sits on the left end of the bar, swapped with the first button. */
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 11920b627d4..119ccc36593 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -4840,6 +4840,27 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_BARE_MINIMAL_LAYOUT_SUMMARY" desc="Summary of the setting that removes the bottom button bar. Applies after a restart.">
+         One row only: the address bar with New tab, Tabs and Menu. Applies after a restart.
+       </message>
++      <message name="IDS_BARE_ADDRESS_BAR_STYLE_TITLE" desc="Setting title: which address bar layout to use. [CHAR_LIMIT=40]">
++        Address bar style
++      </message>
++      <message name="IDS_BARE_ADDRESS_BAR_STYLE_FULL" desc="Address bar style choice: the address bar with the button bar. [CHAR_LIMIT=20]">
++        Full
++      </message>
++      <message name="IDS_BARE_ADDRESS_BAR_STYLE_MINIMAL" desc="Address bar style choice: the address bar only. [CHAR_LIMIT=20]">
++        Minimal
++      </message>
++      <message name="IDS_BARE_ADDRESS_BAR_STYLE_ADAPTIVE" desc="Address bar style choice: the address bar that switches tabs and previews pages. [CHAR_LIMIT=20]">
++        Adaptive
++      </message>
++      <message name="IDS_BARE_ADDRESS_BAR_STYLE_FULL_SUMMARY" desc="Explains the Full address bar style.">
++        The address bar with the button bar. Applies after a restart.
++      </message>
++      <message name="IDS_BARE_ADDRESS_BAR_STYLE_MINIMAL_SUMMARY" desc="Explains the Minimal address bar style.">
++        One row only: the address bar with New tab, Tabs and Menu. Applies after a restart.
++      </message>
++      <message name="IDS_BARE_ADDRESS_BAR_STYLE_ADAPTIVE_SUMMARY" desc="Explains the Adaptive address bar style.">
++        Switch between tabs and preview open pages directly from the address bar. Applies after a restart.
++      </message>
+       <message name="IDS_BARE_INCOGNITO_BIOMETRIC_ONLY_TITLE" desc="Incognito lock option: unlock with fingerprint or face only. [CHAR_LIMIT=48]">
+         Unlock with fingerprint or face only
+       </message>
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareMinimalLayoutToggle.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareMinimalLayoutToggle.java
+index f848e0d74bd..7fe0d2c76b6 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareMinimalLayoutToggle.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareMinimalLayoutToggle.java
+@@ -42,10 +42,36 @@ public final class BareMinimalLayoutToggle {
+         set(context, !BottomBarConfigUtils.isMinimalLayoutChosen());
+     }
+ 
++    /** Address bar styles. Adaptive replaces only the full layout; minimal is unchanged. */
++    public static final String STYLE_FULL = "full";
++    public static final String STYLE_MINIMAL = "minimal";
++    public static final String STYLE_ADAPTIVE = "adaptive";
++
++    /** The style the user has chosen, which the next start will use. */
++    public static String getStyle() {
++        if (BottomBarConfigUtils.isMinimalLayoutChosen()) return STYLE_MINIMAL;
++        return BottomBarConfigUtils.isAdaptiveLayoutChosen() ? STYLE_ADAPTIVE : STYLE_FULL;
++    }
++
++    /** Stores the style and offers a restart if it differs from what is running. */
++    public static void setStyle(Context context, String style) {
++        // Minimal first: choosing it clears Adaptive, and choosing the others clears minimal.
++        BottomBarConfigUtils.setMinimalLayoutChosen(STYLE_MINIMAL.equals(style));
++        BottomBarConfigUtils.setAdaptiveLayoutChosen(STYLE_ADAPTIVE.equals(style));
++        offerRestartIfPending(context);
++    }
++
+     /** Stores the choice and, if it differs from what is running, offers a restart. */
+     public static void set(Context context, boolean minimal) {
+         BottomBarConfigUtils.setMinimalLayoutChosen(minimal);
+-        if (!BottomBarConfigUtils.isMinimalLayoutChangePending()) return;
++        offerRestartIfPending(context);
++    }
++
++    private static void offerRestartIfPending(Context context) {
++        if (!BottomBarConfigUtils.isMinimalLayoutChangePending()
++                && !BottomBarConfigUtils.isAdaptiveLayoutChangePending()) {
++            return;
++        }
+         AlertDialog.Builder builder =
+                 new AlertDialog.Builder(context, R.style.ThemeOverlay_BrowserUI_AlertDialog)
+                         .setMessage(R.string.bare_minimal_layout_restart_message)
