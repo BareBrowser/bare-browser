@@ -1,0 +1,292 @@
+diff --git a/chrome/android/java/res/raw/bare_ubo_panel_js.js b/chrome/android/java/res/raw/bare_ubo_panel_js.js
+index 6a550d7121c..ee3390dfbc0 100644
+--- a/chrome/android/java/res/raw/bare_ubo_panel_js.js
++++ b/chrome/android/java/res/raw/bare_ubo_panel_js.js
+@@ -77,6 +77,8 @@
+   root.querySelectorAll('[data-action]').forEach(button => button.addEventListener('click', () => {
+     if (!ready) return;
+     const action = button.dataset.action;
++    // The browser closes the picker on Back, so it is told before uBlock closes this popup.
++    if (action === 'picker') document.title = 'bare-picker';
+     clickOriginal(action === 'reload' ? '#refresh' : '#gotoPick');
+     if (action === 'reload') q('.note').hidden = true;
+   }));
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+index fef086ff65b..32227fcc689 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -5537,6 +5537,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
+                 new BareTabReturn(
+                         getActivityTabProvider().asObservable(), this::getTabModelSelector);
+         mBackPressManager.addHandler(mBareTabReturn, BackPressHandler.Type.BARE_TAB_RETURN);
++        mBackPressManager.addHandler(mBareTabReturn.picker(), BackPressHandler.Type.BARE_PICKER);
+         // On desktop Android, OS back presses should not close tabs or minimize the Chrome app,
+         // so we skip creating and registering this handler.
+         if (!shouldUseDesktopBackConventions() && mMinimizeAppAndCloseTabBackPressHandler == null) {
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareTabReturn.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareTabReturn.java
+index cfc875d6e52..0d38dcbe95a 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareTabReturn.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareTabReturn.java
+@@ -4,6 +4,9 @@
+ 
+ package org.chromium.chrome.browser.bare;
+ 
++import android.view.KeyEvent;
++import android.view.View;
++
+ import org.chromium.base.Callback;
+ import org.chromium.base.lifetime.Destroyable;
+ import org.chromium.base.supplier.NonNullObservableSupplier;
+@@ -18,12 +21,19 @@ import org.chromium.chrome.browser.tabmodel.TabModel;
+ import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+ import org.chromium.chrome.browser.tabmodel.TabModelUtils;
+ import org.chromium.components.browser_ui.widget.gesture.BackPressHandler;
++import org.chromium.content_public.browser.GlobalRenderFrameHostId;
++import org.chromium.content_public.browser.NavigationHandle;
++import org.chromium.content_public.browser.WebContentsObserver;
++
++import java.util.HashSet;
++import java.util.Set;
+ 
+ import java.util.function.Supplier;
+ 
+ /**
+  * Back from a tab an extension opened or switched to, such as uBlock Origin's settings, returns to
+- * the page it was reached from and closes that tab instead of leaving Bare.
++ * the page it was reached from and closes that tab instead of leaving Bare. While uBlock's element
++ * picker is over a page, Back closes the picker.
+  */
+ @NullMarked
+ public class BareTabReturn implements BackPressHandler, Destroyable {
+@@ -35,12 +45,21 @@ public class BareTabReturn implements BackPressHandler, Destroyable {
+         sTarget.set(tab.getId());
+     }
+ 
++    private static final SettableNonNullObservableSupplier<Integer> sPickers =
++            ObservableSuppliers.createNonNull(0);
++
++    public static void pickerOpened() {
++        sPickers.set(sPickers.get() + 1);
++    }
++
+     private final NullableObservableSupplier<Tab> mActivityTab;
+     private final Supplier<TabModelSelector> mSelector;
+     private final SettableNonNullObservableSupplier<Boolean> mHandles =
+             ObservableSuppliers.createNonNull(false);
+     private final Callback<@Nullable Tab> mTabObserver = this::onTab;
+     private final Callback<Integer> mTargetObserver = id -> update();
++    private final Callback<Integer> mPickerObserver = count -> armPicker();
++    private final Picker mPicker = new Picker();
+     private int mCurrent = Tab.INVALID_TAB_ID;
+     private int mPrevious = Tab.INVALID_TAB_ID;
+ 
+@@ -50,6 +69,7 @@ public class BareTabReturn implements BackPressHandler, Destroyable {
+         mSelector = selector;
+         activityTab.addSyncObserverAndPostIfNonNull(mTabObserver);
+         sTarget.addSyncObserver(mTargetObserver);
++        sPickers.addSyncObserver(mPickerObserver);
+     }
+ 
+     private void onTab(@Nullable Tab tab) {
+@@ -65,6 +85,7 @@ public class BareTabReturn implements BackPressHandler, Destroyable {
+     private void update() {
+         Tab tab = mActivityTab.get();
+         mHandles.set(tab != null && tab.getId() == sTarget.get());
++        mPicker.update();
+     }
+ 
+     @Override
+@@ -88,6 +109,79 @@ public class BareTabReturn implements BackPressHandler, Destroyable {
+         return BackPressResult.SUCCESS;
+     }
+ 
++    /** To be registered ahead of page history: Back closes the picker before it leaves a page. */
++    public BackPressHandler picker() {
++        return mPicker;
++    }
++
++    private void armPicker() {
++        Tab tab = mActivityTab.get();
++        if (tab != null && tab.getWebContents() != null) mPicker.arm(tab);
++    }
++
++    /**
++     * The picker is a frame uBlock adds to the page, so it is taken to be open until the frames
++     * added since it was asked for are gone or the page is left.
++     */
++    private class Picker implements BackPressHandler {
++        private final SettableNonNullObservableSupplier<Boolean> mOpen =
++                ObservableSuppliers.createNonNull(false);
++        private final Set<GlobalRenderFrameHostId> mFrames = new HashSet<>();
++        private @Nullable Tab mTab;
++        private @Nullable WebContentsObserver mObserver;
++
++        void arm(Tab tab) {
++            disarm();
++            mTab = tab;
++            mObserver =
++                    new WebContentsObserver(tab.getWebContents()) {
++                        @Override
++                        public void renderFrameCreated(GlobalRenderFrameHostId id) {
++                            mFrames.add(id);
++                        }
++
++                        @Override
++                        public void renderFrameDeleted(GlobalRenderFrameHostId id) {
++                            if (mFrames.remove(id) && mFrames.isEmpty()) disarm();
++                        }
++
++                        @Override
++                        public void didStartNavigationInPrimaryMainFrame(NavigationHandle handle) {
++                            if (!handle.isSameDocument()) disarm();
++                        }
++                    };
++            update();
++        }
++
++        void disarm() {
++            if (mObserver != null) mObserver.observe(null);
++            mObserver = null;
++            mTab = null;
++            mFrames.clear();
++            update();
++        }
++
++        void update() {
++            mOpen.set(mTab != null && mTab == mActivityTab.get());
++        }
++
++        @Override
++        public @BackPressResult int handleBackPress() {
++            Tab tab = mTab;
++            View view = tab == null ? null : tab.getContentView();
++            if (view == null) return BackPressResult.FAILURE;
++            disarm();
++            view.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE));
++            view.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE));
++            return BackPressResult.SUCCESS;
++        }
++
++        @Override
++        public NonNullObservableSupplier<Boolean> getHandleBackPressChangedSupplier() {
++            return mOpen;
++        }
++    }
++
+     private static @Nullable Tab lastUsed(TabModel model, Tab except) {
+         Tab best = null;
+         for (Tab tab : model) {
+@@ -106,5 +200,7 @@ public class BareTabReturn implements BackPressHandler, Destroyable {
+     public void destroy() {
+         mActivityTab.removeObserver(mTabObserver);
+         sTarget.removeObserver(mTargetObserver);
++        sPickers.removeObserver(mPickerObserver);
++        mPicker.disarm();
+     }
+ }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/ProcessInitializationHandler.java b/chrome/android/java/src/org/chromium/chrome/browser/init/ProcessInitializationHandler.java
+index bb2dda595b2..781ac4397e0 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/ProcessInitializationHandler.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/ProcessInitializationHandler.java
+@@ -41,6 +41,7 @@ import org.chromium.build.BuildConfig;
+ import org.chromium.build.annotations.MonotonicNonNull;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.browser.bare.BareTabReturn;
+ import org.chromium.chrome.browser.bare.BareScrollThumb;
+ import org.chromium.chrome.browser.AppHooks;
+ import org.chromium.chrome.browser.BrowserExitReasonTracker;
+@@ -309,6 +310,7 @@ public class ProcessInitializationHandler {
+         // Google Play services if there is none.
+         InstanceIDWithSubtype.setTokenBroker(new BarePushSubscriber());
+         BareMinimalLayoutToggle.setRestartAction(() -> ApplicationLifetime.terminate(/* restart= */ true));
++        BareUboCard.setPickerListener(BareTabReturn::pickerOpened);
+         BareUboCard.setScript(BareUboPanel::script);
+         // ChromeLifetimeController is pure Java and safe to initialize pre-native. It is
+         // initialized early so that ApplicationLifetime.terminate() can restart the process
+diff --git a/chrome/browser/back_press/android/java/src/org/chromium/chrome/browser/back_press/BackPressManager.java b/chrome/browser/back_press/android/java/src/org/chromium/chrome/browser/back_press/BackPressManager.java
+index 865da7e891b..d22e9c5fb87 100644
+--- a/chrome/browser/back_press/android/java/src/org/chromium/chrome/browser/back_press/BackPressManager.java
++++ b/chrome/browser/back_press/android/java/src/org/chromium/chrome/browser/back_press/BackPressManager.java
+@@ -87,9 +87,10 @@ public class BackPressManager implements Destroyable, BackPressHandlerRegistry {
+         map.put(Type.TAB_SEARCH_OVERLAY, 29);
+         map.put(Type.SEND_TAB_TO_SELF, 30);
+         map.put(Type.BARE_TAB_RETURN, 31);
++        map.put(Type.BARE_PICKER, 32);
+ 
+         // Add new one here and update array size.
+-        sMetricsMaxValue = 32;
++        sMetricsMaxValue = 33;
+         sMetricsMap = map;
+     }
+ 
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareUboCard.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareUboCard.java
+index 067910d4d8b..46fd44dab39 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareUboCard.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/BareUboCard.java
+@@ -19,9 +19,19 @@ public final class BareUboCard {
+     }
+ 
+     private static @Nullable Script sScript;
++    private static @Nullable Runnable sPickerListener;
+ 
+     private BareUboCard() {}
+ 
++    public static void setPickerListener(Runnable listener) {
++        sPickerListener = listener;
++    }
++
++    /** uBlock's element picker was opened from the card. */
++    public static void onPickerOpened() {
++        if (sPickerListener != null) sPickerListener.run();
++    }
++
+     public static void setScript(Script script) {
+         sScript = script;
+     }
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionPopup.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionPopup.java
+index b6425cb1533..f7f21bb514d 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionPopup.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionPopup.java
+@@ -259,6 +259,7 @@ class ExtensionActionPopup implements Destroyable {
+                     new WebContentsObserver(webContents) {
+                         @Override
+                         public void titleWasSet(String title) {
++                            if (title.equals("bare-picker")) BareUboCard.onPickerOpened();
+                             if (title.startsWith("bare-count-")) {
+                                 BareBlockedCount.setShown(title.endsWith("on"));
+                             }
+diff --git a/components/browser_ui/widget/android/java/src/org/chromium/components/browser_ui/widget/gesture/BackPressHandler.java b/components/browser_ui/widget/android/java/src/org/chromium/components/browser_ui/widget/gesture/BackPressHandler.java
+index c998a7edee3..cda88a2ea23 100644
+--- a/components/browser_ui/widget/android/java/src/org/chromium/components/browser_ui/widget/gesture/BackPressHandler.java
++++ b/components/browser_ui/widget/android/java/src/org/chromium/components/browser_ui/widget/gesture/BackPressHandler.java
+@@ -43,6 +43,7 @@ public interface BackPressHandler {
+         Type.REALBOX,
+         Type.ACTOR_OVERLAY,
+         Type.BOTTOM_CONTROLS,
++        Type.BARE_PICKER,
+         Type.TAB_HISTORY,
+         Type.BOTTOM_SHEET,
+         Type.SHOW_READING_LIST,
+@@ -80,14 +81,15 @@ public interface BackPressHandler {
+         int CLOSE_WATCHER = 17;
+         int FIND_TOOLBAR = 18;
+         int BOTTOM_CONTROLS = 19;
+-        int TAB_HISTORY = 20;
+-        int NATIVE_PAGE = 21;
+-        int SHOW_READING_LIST = 22;
++        int BARE_PICKER = 20;
++        int TAB_HISTORY = 21;
++        int NATIVE_PAGE = 22;
++        int SHOW_READING_LIST = 23;
+         // Send tab to self must take precedence over minimize app and close tab
+         // to switch back to the parent tab instead of closing or minimizing.
+-        int SEND_TAB_TO_SELF = 23;
+-        int BARE_TAB_RETURN = 24;
+-        int MINIMIZE_APP_AND_CLOSE_TAB = 25;
++        int SEND_TAB_TO_SELF = 24;
++        int BARE_TAB_RETURN = 25;
++        int MINIMIZE_APP_AND_CLOSE_TAB = 26;
+         int NUM_TYPES = MINIMIZE_APP_AND_CLOSE_TAB + 1;
+     }
+ 
