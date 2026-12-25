@@ -1,5 +1,5 @@
 diff --git a/chrome/android/chrome_java_resources.gni b/chrome/android/chrome_java_resources.gni
-index 47790e50e35863bc84409a865d961eb6fffd4587..4be234037c378a39609838b65a8ec982b9f6b9ab 100644
+index 47790e50e35863bc84409a865d961eb6fffd4587..8f7d8cbfd2d9feb9afb6ea3f0a186f06348c651e 100644
 --- a/chrome/android/chrome_java_resources.gni
 +++ b/chrome/android/chrome_java_resources.gni
 @@ -526,6 +526,8 @@ chrome_java_resources = [
@@ -11,10 +11,11 @@ index 47790e50e35863bc84409a865d961eb6fffd4587..4be234037c378a39609838b65a8ec982
    "java/res/drawable/bare_desktop_thumb_auto.xml",
    "java/res/drawable/bare_desktop_thumb_desktop.xml",
    "java/res/drawable/bare_desktop_thumb_standard.xml",
-@@ -603,6 +605,9 @@ chrome_java_resources = [
+@@ -603,6 +605,10 @@ chrome_java_resources = [
    "java/res/layout/bare_welcome_page_finish.xml",
    "java/res/layout/bare_code_preference.xml",
    "java/res/layout/bare_desktop_option.xml",
++  "java/res/layout/bare_restart_bar.xml",
 +  "java/res/layout/bare_text_field.xml",
 +  "java/res/layout/bare_user_agent_add_site.xml",
 +  "java/res/layout/bare_user_agent_sheet.xml",
@@ -77,6 +78,52 @@ index 0000000000000000000000000000000000000000..93ad12a4e9dcddad98a5cf0ef1f3f07b
 +    </item>
 +    <item android:drawable="@android:color/transparent" />
 +</selector>
+diff --git a/chrome/android/java/res/layout/bare_restart_bar.xml b/chrome/android/java/res/layout/bare_restart_bar.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..8899834c978c810e5591f4106b6df4f5adcce692
+--- /dev/null
++++ b/chrome/android/java/res/layout/bare_restart_bar.xml
+@@ -0,0 +1,40 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 The Chromium Authors
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++<merge xmlns:android="http://schemas.android.com/apk/res/android">
++
++    <LinearLayout
++        android:id="@+id/bare_restart_bar"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginHorizontal="@dimen/settings_item_margin"
++        android:layout_marginVertical="16dp"
++        android:accessibilityLiveRegion="polite"
++        android:background="@drawable/bare_text_field"
++        android:elevation="3dp"
++        android:gravity="center_vertical"
++        android:minHeight="56dp"
++        android:orientation="horizontal"
++        android:paddingStart="16dp"
++        android:paddingEnd="4dp"
++        android:visibility="gone">
++
++        <TextView
++            android:layout_width="0dp"
++            android:layout_height="wrap_content"
++            android:layout_weight="1"
++            android:paddingVertical="8dp"
++            android:text="@string/bare_user_agent_sites_restart"
++            android:textAppearance="@style/TextAppearance.TextMedium.Primary" />
++
++        <org.chromium.ui.widget.ButtonCompat
++            android:id="@+id/bare_restart_button"
++            style="@style/TextButton"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:text="@string/bare_user_agent_restart" />
++    </LinearLayout>
++</merge>
 diff --git a/chrome/android/java/res/layout/bare_text_field.xml b/chrome/android/java/res/layout/bare_text_field.xml
 new file mode 100644
 index 0000000000000000000000000000000000000000..6e9815050a4bda2c9cc04a9c986d570991068bf6
@@ -864,10 +911,10 @@ index 67a684dde1a37091236e4058c10c1f22394ca95a..76a84fac534f78640dbffb9bccc9df72
      static int indexOf(String id) {
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tracing/settings/UserAgentSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/tracing/settings/UserAgentSettings.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..e1b32eaa50e839efc5bb341934547fc0ba003c90
+index 0000000000000000000000000000000000000000..e31e947fcf10096238fae37903e23daaa362d060
 --- /dev/null
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/tracing/settings/UserAgentSettings.java
-@@ -0,0 +1,231 @@
+@@ -0,0 +1,216 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -875,7 +922,10 @@ index 0000000000000000000000000000000000000000..e1b32eaa50e839efc5bb341934547fc0
 +package org.chromium.chrome.browser.tracing.settings;
 +
 +import android.content.Context;
++import android.content.res.ColorStateList;
 +import android.os.Bundle;
++import android.view.View;
++import android.view.ViewGroup;
 +
 +import androidx.annotation.StringRes;
 +import androidx.preference.Preference;
@@ -891,12 +941,11 @@ index 0000000000000000000000000000000000000000..e1b32eaa50e839efc5bb341934547fc0
 +import org.chromium.chrome.R;
 +import org.chromium.chrome.browser.lifetime.ApplicationLifetime;
 +import org.chromium.chrome.browser.settings.ChromeBaseSettingsFragment;
-+import org.chromium.chrome.browser.ui.messages.snackbar.Snackbar;
-+import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 +import org.chromium.components.browser_ui.settings.ChromeBasePreference;
 +import org.chromium.components.browser_ui.settings.ChromeImageViewPreference;
 +import org.chromium.components.browser_ui.settings.SettingsUtils;
 +import org.chromium.components.browser_ui.settings.TextMessagePreference;
++import org.chromium.components.browser_ui.styles.SemanticColorUtils;
 +
 +import java.util.ArrayList;
 +import java.util.LinkedHashMap;
@@ -906,15 +955,14 @@ index 0000000000000000000000000000000000000000..e1b32eaa50e839efc5bb341934547fc0
 +
 +/** The user agent for all sites, and the sites that have their own. */
 +@NullMarked
-+public class UserAgentSettings extends ChromeBaseSettingsFragment
-+        implements SnackbarManager.SnackbarController {
++public class UserAgentSettings extends ChromeBaseSettingsFragment {
 +    private final SettableMonotonicObservableSupplier<String> mPageTitle =
 +            ObservableSuppliers.createMonotonic();
 +    private final List<Preference> mSiteRows = new ArrayList<>();
 +    private Preference mAllSites;
 +    private PreferenceCategory mBySite;
 +    private AddSitePreference mAddSite;
-+    private boolean mRestartBarShown;
++    private View mRestartBar;
 +
 +    @Override
 +    @Initializer
@@ -957,16 +1005,23 @@ index 0000000000000000000000000000000000000000..e1b32eaa50e839efc5bb341934547fc0
 +    }
 +
 +    @Override
-+    public void onStart() {
-+        super.onStart();
-+        updateRestartBar();
++    @Initializer
++    public void onViewCreated(View view, @Nullable Bundle savedInstanceState) {
++        super.onViewCreated(view, savedInstanceState);
++        // Not a snackbar: Bare does not show those unless the user turns them on.
++        getLayoutInflater().inflate(R.layout.bare_restart_bar, (ViewGroup) view);
++        mRestartBar = view.findViewById(R.id.bare_restart_bar);
++        mRestartBar.setBackgroundTintList(
++                ColorStateList.valueOf(
++                        SemanticColorUtils.getSettingsContainerBackgroundColor(view.getContext())));
++        view.findViewById(R.id.bare_restart_button)
++                .setOnClickListener(button -> ApplicationLifetime.terminate(/* restart= */ true));
 +    }
 +
 +    @Override
-+    public void onStop() {
-+        super.onStop();
-+        if (mRestartBarShown) getSnackbarManager().dismissSnackbars(this);
-+        mRestartBarShown = false;
++    public void onStart() {
++        super.onStart();
++        updateRestartBar();
 +    }
 +
 +    private @StringRes int addSite(String input) {
@@ -1058,30 +1113,7 @@ index 0000000000000000000000000000000000000000..e1b32eaa50e839efc5bb341934547fc0
 +    }
 +
 +    private void updateRestartBar() {
-+        boolean show = UserAgentPresets.isRestartNeeded();
-+        if (show == mRestartBarShown) return;
-+        mRestartBarShown = show;
-+        if (!show) {
-+            getSnackbarManager().dismissSnackbars(this);
-+            return;
-+        }
-+        getSnackbarManager()
-+                .showSnackbar(
-+                        Snackbar.make(
-+                                        getString(R.string.bare_user_agent_sites_restart),
-+                                        this,
-+                                        Snackbar.TYPE_PERSISTENT,
-+                                        Snackbar.UMA_UNKNOWN)
-+                                .setAction(getString(R.string.bare_user_agent_restart), null));
-+    }
-+
-+    private SnackbarManager getSnackbarManager() {
-+        return ((SnackbarManager.SnackbarManageable) requireActivity()).getSnackbarManager();
-+    }
-+
-+    @Override
-+    public void onAction(@Nullable Object actionData) {
-+        ApplicationLifetime.terminate(/* restart= */ true);
++        mRestartBar.setVisibility(UserAgentPresets.isRestartNeeded() ? View.VISIBLE : View.GONE);
 +    }
 +
 +    @Override
