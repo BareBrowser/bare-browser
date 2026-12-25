@@ -102,8 +102,11 @@ other choices are Chrome on five platforms, Edge, Firefox and Safari, or a typed
 apply after a restart. Chrome and Edge send client hints that match; Firefox, Safari and a typed
 string send none, as those browsers don't. While one is chosen, Request desktop site is greyed
 out. Sites can still tell it isn't really that browser, from `navigator.platform` and similar signals.
-**Sites that use the Default user agent** restores Bare's normal user agent and client hints for
-listed domains and their subdomains. The list applies after a restart.
+
+**A site can have its own User-Agent.** Under By site, a listed domain and its subdomains get the
+User-Agent and client hints you choose for them. The closest listed domain wins. The choice follows
+the page in the tab: frames and requests to other sites inside that page get it too, and a listed
+site inside another page does not. The list applies after a restart.
 
 **Page translation sends the page's text where you point it.** Translate pages goes to the
 server whose address you typed in Settings, Translate pages, after you confirm each time. The
