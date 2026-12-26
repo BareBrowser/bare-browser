@@ -24,7 +24,7 @@ series on top, so the F-Droid recipe needs no build logic of Bare's own:
 
 ## Checked so far
 
-- All 438 patches apply to Chromium 159.0.8154.112.
+- All 524 patches apply to Chromium 159.0.8154.112.
 - chromium-fdroid's source changes (Cast, FIDO, Play services checks, first
   run, Credential Manager, language splits) still apply on top of them. Its
   XR module removal clashed with 0000092. `fdroid/chromium-fdroid.patch`
