@@ -1,0 +1,125 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareVerticalTabsDrawer.java b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareVerticalTabsDrawer.java
+index f85fffee4de..48367d8ff33 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bare/BareVerticalTabsDrawer.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bare/BareVerticalTabsDrawer.java
+@@ -52,6 +52,7 @@ import androidx.annotation.ColorInt;
+ import androidx.core.graphics.Insets;
+ import androidx.core.view.ViewCompat;
+ import androidx.core.view.WindowInsetsCompat;
++import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat;
+ import androidx.recyclerview.widget.DefaultItemAnimator;
+ import androidx.recyclerview.widget.DiffUtil;
+ import androidx.recyclerview.widget.GridLayoutManager;
+@@ -63,9 +64,11 @@ import org.chromium.base.Callback;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.R;
++import org.chromium.chrome.browser.incognito.IncognitoUtils;
+ import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
+ import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+ import org.chromium.chrome.browser.logo.BareAnimatedLogo;
++import org.chromium.chrome.browser.profiles.Profile;
+ import org.chromium.chrome.browser.tab.Tab;
+ import org.chromium.chrome.browser.tab_ui.TabContentManager;
+ import org.chromium.chrome.browser.app.ChromeActivity;
+@@ -458,6 +461,13 @@ public final class BareVerticalTabsDrawer {
+                     ActionHaptics.tick(v);
+                     addTab();
+                 });
++        // Holding it opens an Incognito tab, whichever tabs the drawer is showing.
++        newTab.setOnLongClickListener(v -> addIncognitoTab());
++        ViewCompat.replaceAccessibilityAction(
++                newTab,
++                AccessibilityActionCompat.ACTION_LONG_CLICK,
++                mActivity.getString(R.string.menu_new_incognito_tab),
++                /* command= */ null);
+         TextView closeAll = footerButton(R.string.bare_vtabs_close_all);
+         closeAll.setOnClickListener(
+                 v -> {
+@@ -827,6 +837,8 @@ public final class BareVerticalTabsDrawer {
+     }
+ 
+     private void dragTo(float dx) {
++        // A finger that held New tab can still be down, and moving, while the drawer closes.
++        if (!mOpen) return;
+         if (mAnimator != null) mAnimator.cancel();
+         int width = mPanelWidth > 0 ? mPanelWidth : 1;
+         applyProgress(1f + Math.min(0f, dx * mSide) / width);
+@@ -845,6 +857,7 @@ public final class BareVerticalTabsDrawer {
+     }
+ 
+     private void finishDrag(float dx, float velocityX) {
++        if (!mOpen) return;
+         int width = mPanelWidth > 0 ? mPanelWidth : 1;
+         boolean closeIt = velocityX * mSide < -dp(600) || dx * mSide < -width * 0.3f;
+         if (closeIt) {
+@@ -1039,9 +1052,22 @@ public final class BareVerticalTabsDrawer {
+ 
+     private void addTab() {
+         TabModel model = currentModel();
++        if (model != null) addTab(model.isIncognito());
++    }
++
++    /** Returns false, which leaves the hold to end as an ordinary tap, if Incognito is off. */
++    private boolean addIncognitoTab() {
++        TabModel model = currentModel();
++        Profile profile = model == null ? null : model.getProfile();
++        if (profile == null || !IncognitoUtils.isIncognitoModeEnabled(profile)) return false;
++        addTab(/* incognito= */ true);
++        return true;
++    }
++
++    private void addTab(boolean incognito) {
+         TabCreatorManager creators = mCreatorsSupplier.get();
+-        if (model == null || creators == null) return;
+-        creators.getTabCreator(model.isIncognito()).launchNtp(TabLaunchType.FROM_CHROME_UI);
++        if (creators == null) return;
++        creators.getTabCreator(incognito).launchNtp(TabLaunchType.FROM_CHROME_UI);
+         if (mActivity instanceof ChromeActivity chromeActivity
+                 && chromeActivity.getToolbarManager() != null) {
+             chromeActivity.getToolbarManager().focusAddressBarOnNewTab();
+diff --git a/chrome/android/junit/src/org/chromium/chrome/browser/bare/BareVerticalTabsDrawerUnitTest.java b/chrome/android/junit/src/org/chromium/chrome/browser/bare/BareVerticalTabsDrawerUnitTest.java
+index ae8ae63dfbe..4eea31ce166 100644
+--- a/chrome/android/junit/src/org/chromium/chrome/browser/bare/BareVerticalTabsDrawerUnitTest.java
++++ b/chrome/android/junit/src/org/chromium/chrome/browser/bare/BareVerticalTabsDrawerUnitTest.java
+@@ -33,7 +33,9 @@ import org.robolectric.Shadows;
+ import org.robolectric.shadows.ShadowLooper;
+ 
+ import org.chromium.base.test.BaseRobolectricTestRunner;
++import org.chromium.chrome.browser.incognito.IncognitoUtils;
+ import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
++import org.chromium.chrome.browser.profiles.Profile;
+ import org.chromium.chrome.browser.tab.Tab;
+ import org.chromium.chrome.browser.tab.TabFavicon;
+ import org.chromium.chrome.browser.tab.TabSelectionType;
+@@ -205,6 +207,30 @@ public class BareVerticalTabsDrawerUnitTest {
+         assertFalse(mDrawer.isOpen());
+     }
+ 
++    @Test
++    public void testHoldingNewTabOpensAnIncognitoTabAndCloses() {
++        IncognitoUtils.setEnabledForTesting(true);
++        when(mModel.getProfile()).thenReturn(mock(Profile.class));
++        TabCreator incognitoCreator = mock(TabCreator.class);
++        when(mCreators.getTabCreator(true)).thenReturn(incognitoCreator);
++        openAndGetList();
++        assertTrue(button("New tab").performLongClick());
++        verify(incognitoCreator)
++                .launchNtp(org.chromium.chrome.browser.tab.TabLaunchType.FROM_CHROME_UI);
++        verify(mCreators, never()).getTabCreator(false);
++        assertFalse(mDrawer.isOpen());
++    }
++
++    @Test
++    public void testHoldingNewTabIsNotTakenWhenIncognitoIsOff() {
++        IncognitoUtils.setEnabledForTesting(false);
++        when(mModel.getProfile()).thenReturn(mock(Profile.class));
++        openAndGetList();
++        assertFalse(button("New tab").performLongClick());
++        verify(mCreators, never()).getTabCreator(anyBoolean());
++        assertTrue(mDrawer.isOpen());
++    }
++
+     @Test
+     public void testCloseAllClosesEveryTabThroughTheTabRemover() {
+         openAndGetList();
